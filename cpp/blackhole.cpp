@@ -1,31 +1,19 @@
-// Black hole behind a flag, with a calculator fallback.
-//
-//   BLACKHOLE = true  -> renders an animated black hole, plays it in the
-//                        terminal and writes it to blackhole.gif
-//   BLACKHOLE = false -> runs an interactive calculator
-//
-// Flip the flag below and rebuild.
-//
-// Build:  g++ -std=c++17 -O2 -o blackhole blackhole.cpp
+// Animated black hole: plays in the terminal and is saved to blackhole.gif.
+// Shown when the BLACKHOLE flag in main.cpp is true.
+
+#include "blackhole.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
-
-// ---- The flag -------------------------------------------------------------
-static constexpr bool BLACKHOLE = true;
 
 // ---------------------------------------------------------------------------
 // Black hole renderer
@@ -232,7 +220,7 @@ static void playInTerminal(int frames, int loops, int delayMs) {
     std::cout << "\x1b[?25h";
 }
 
-static int runBlackHole(bool play) {
+int runBlackHole(bool play) {
     const int size = 320, frames = 40, delayCs = 5;
     BlackHole bh(size, size);
     {
@@ -242,86 +230,4 @@ static int runBlackHole(bool play) {
     if (play) playInTerminal(frames, 3, delayCs * 10);
     std::cout << "Wrote blackhole.gif (" << frames << " frames, " << size << "x" << size << ")\n";
     return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Calculator: + - * / % (percent), parentheses, unary minus
-// ---------------------------------------------------------------------------
-class Calc {
-public:
-    explicit Calc(std::string s) : s_(std::move(s)) {}
-    double eval() {
-        double v = expr();
-        skip();
-        if (i_ != s_.size()) throw std::runtime_error("unexpected '" + std::string(1, s_[i_]) + "'");
-        return v;
-    }
-
-private:
-    void skip() { while (i_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[i_]))) ++i_; }
-    bool eat(char c) { skip(); if (i_ < s_.size() && s_[i_] == c) { ++i_; return true; } return false; }
-
-    double expr() {
-        double v = term();
-        for (;;) {
-            if (eat('+')) v += term();
-            else if (eat('-')) v -= term();
-            else return v;
-        }
-    }
-    double term() {
-        double v = factor();
-        for (;;) {
-            if (eat('*')) v *= factor();
-            else if (eat('/')) {
-                double d = factor();
-                if (d == 0) throw std::runtime_error("division by zero");
-                v /= d;
-            } else return v;
-        }
-    }
-    double factor() {
-        if (eat('-')) return -factor();
-        if (eat('+')) return factor();
-        double v;
-        if (eat('(')) {
-            v = expr();
-            if (!eat(')')) throw std::runtime_error("missing ')'");
-        } else {
-            skip();
-            size_t start = i_;
-            while (i_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[i_])) || s_[i_] == '.')) ++i_;
-            if (start == i_) throw std::runtime_error("expected a number");
-            v = std::stod(s_.substr(start, i_ - start));
-        }
-        while (eat('%')) v /= 100;
-        return v;
-    }
-
-    std::string s_;
-    size_t i_ = 0;
-};
-
-static int runCalculator() {
-    std::cout << "Calculator (blackhole flag is off). Enter an expression, or 'q' to quit.\n";
-    std::string line;
-    while (std::cout << "> " << std::flush, std::getline(std::cin, line)) {
-        if (line == "q" || line == "quit" || line == "exit") break;
-        if (line.find_first_not_of(" \t") == std::string::npos) continue;
-        try {
-            double v = Calc(line).eval();
-            double rounded = std::round(v * 1e10) / 1e10;
-            char buf[64];
-            std::snprintf(buf, sizeof buf, "%.10g", rounded);
-            std::cout << buf << "\n";
-        } catch (const std::exception& e) {
-            std::cout << "Error: " << e.what() << "\n";
-        }
-    }
-    return 0;
-}
-
-int main() {
-    if constexpr (BLACKHOLE) return runBlackHole(isatty(STDOUT_FILENO));
-    else return runCalculator();
 }

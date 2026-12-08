@@ -1,0 +1,118 @@
+#include "net.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void nonBlocking(int fd) {
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+}
+
+int netListen(int port, std::string& err) {
+    std::signal(SIGPIPE, SIG_IGN);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { err = std::strerror(errno); return -1; }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = htons(uint16_t(port));
+    if (bind(fd, (sockaddr*)&a, sizeof a) < 0 || listen(fd, 8) < 0) {
+        err = std::strerror(errno);
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+int netAccept(int listenFd) {
+    int fd = accept(listenFd, nullptr, nullptr);
+    if (fd >= 0) nonBlocking(fd);
+    return fd;
+}
+
+int netConnect(const std::string& host, int port, std::string& err) {
+    std::signal(SIGPIPE, SIG_IGN);
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res);
+    if (rc != 0) { err = gai_strerror(rc); return -1; }
+    int fd = -1;
+    for (addrinfo* p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        timeval tv{5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        err = std::strerror(errno);
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd >= 0) nonBlocking(fd);
+    return fd;
+}
+
+void netPump(Conn& c) {
+    if (c.closed || c.fd < 0) return;
+    while (!c.out.empty()) {
+        ssize_t n = send(c.fd, c.out.data(), c.out.size(), MSG_NOSIGNAL);
+        if (n > 0) { c.out.erase(0, size_t(n)); continue; }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
+        c.closed = true;
+        return;
+    }
+    char buf[8192];
+    for (;;) {
+        ssize_t n = recv(c.fd, buf, sizeof buf, 0);
+        if (n > 0) { c.in.append(buf, size_t(n)); continue; }
+        if (n == 0) { c.closed = true; return; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+        c.closed = true;
+        return;
+    }
+}
+
+bool netLine(Conn& c, std::string& line) {
+    size_t nl = c.in.find('\n');
+    if (nl == std::string::npos) return false;
+    line = c.in.substr(0, nl);
+    c.in.erase(0, nl + 1);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return true;
+}
+
+void netClose(Conn& c) {
+    if (c.fd >= 0) close(c.fd);
+    c.fd = -1;
+    c.closed = true;
+}
+
+void netCloseFd(int fd) { if (fd >= 0) close(fd); }
+
+std::vector<std::string> localAddresses() {
+    std::vector<std::string> out;
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return out;
+    for (ifaddrs* p = list; p; p = p->ifa_next) {
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+        char buf[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &((sockaddr_in*)p->ifa_addr)->sin_addr, buf, sizeof buf);
+        if (std::strncmp(buf, "127.", 4) != 0) out.push_back(buf);
+    }
+    freeifaddrs(list);
+    return out;
+}

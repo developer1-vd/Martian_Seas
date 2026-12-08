@@ -1,0 +1,107 @@
+#pragma once
+// The game world: a grid map of Mars, the players (people and bots), the
+// match rules for each mode, and snapshot (de)serialisation for multiplayer.
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "rng.hpp"
+
+enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3 };
+const char* modeName(Mode m);
+
+// Wall types
+enum Cell : uint8_t { EMPTY = 0, ROCK = 1, METAL = 2, GLASS = 3, CLIFF = 4, BORDER = 5 };
+float wallHeight(int type);
+
+struct Input {
+    float move = 0, strafe = 0, turn = 0;
+    float angle = 0;
+    bool useAngle = false;  // set the facing directly (remote players own their aim)
+    bool fire = false;
+};
+
+struct Player {
+    int id = 0;
+    std::string name;
+    bool human = false;
+    float x = 0, y = 0, a = 0;
+    int hp = 100, team = 0;
+    bool alive = false;
+    float respawn = 0;
+    float cooldown = 0, flash = 0, hurt = 0, hitMark = 0, shield = 0;
+    int kills = 0, deaths = 0, lives = 3;
+    int killedBy = -1;
+    float walk = 0;  // walk cycle, for view bob
+
+    // bot brain (host only)
+    int enemy = -1;
+    float think = 0, react = 0, aimErr = 0, strafeT = 0, stuckT = 0, lastX = 0, lastY = 0;
+    int strafeDir = 1;
+    bool hasGoal = false;
+    float goalX = 0, goalY = 0;
+    std::vector<int> path;
+};
+
+struct Pickup { float x, y; float timer = 0; };
+struct Landmark { float x, y; int kind; std::string name; bool found = false; };
+struct FeedItem { std::string text; float ttl; };
+
+enum LandmarkKind { LM_BEACON, LM_ROVER, LM_LANDER, LM_MONOLITH, LM_FLAG, LM_ICE, LM_DISH, LM_SKULL };
+
+class World {
+public:
+    static constexpr int kMaxPlayers = 8;
+    static constexpr int kTarget[3] = {15, 30, 3};  // FFA kills, TDM team kills, LMS lives
+
+    Mode mode = Mode::FFA;
+    uint32_t seed = 1;
+    int W = 0, H = 0;
+    std::vector<uint8_t> cells;
+    std::vector<Player> players;
+    std::vector<Pickup> pickups;
+    std::vector<Landmark> landmarks;
+    std::deque<FeedItem> feed;
+    int teamScore[2] = {0, 0};
+    float timeLeft = 0, overTimer = 0, clock = 0;
+    std::string winner;
+    float startX = 0, startY = 0;
+
+    void generate(uint32_t seed, Mode m);
+    void setupPlayers(const std::string& humanName);  // player 0 is the local person, rest bots
+    void newMatch();
+    void step(float dt, std::vector<Input>& inputs);  // bots fill in their own inputs
+
+    uint8_t cell(int x, int y) const { return (x < 0 || y < 0 || x >= W || y >= H) ? uint8_t(BORDER) : cells[size_t(y) * W + x]; }
+    bool solid(float x, float y) const { return cell(int(std::floor(x)), int(std::floor(y))) != EMPTY; }
+    // Distance along the ray to the first wall; type/u/side describe the hit.
+    float cast(float x, float y, float ang, int* type = nullptr, float* u = nullptr, int* side = nullptr) const;
+    bool los(float x0, float y0, float x1, float y1) const;
+    bool enemies(const Player& a, const Player& b) const;
+    bool over() const { return overTimer > 0; }
+    int foundCount() const;
+    void addFeed(const std::string& s, float ttl = 5) { feed.push_back({s, ttl}); while (feed.size() > 4) feed.pop_front(); }
+
+    // Players joining / leaving a hosted game take over / give back a bot slot.
+    int humanJoin(const std::string& name);
+    void humanLeave(int id);
+
+    std::string snapshot() const;
+    void applySnapshot(const std::vector<std::string>& lines);
+
+private:
+    Rng rng_{1};
+    std::vector<int> free_;  // free cell indices
+    std::vector<std::string> botNames_;
+
+    void spawn(Player& p);
+    void botThink(Player& p, Input& in, float dt);
+    void movePlayer(Player& p, float dx, float dy);
+    void fire(Player& p);
+    void kill(Player& victim, Player* killer);
+    void checkWin();
+    bool findPath(int from, int to, std::vector<int>& out) const;
+};
+
+float wrapAngle(float a);
