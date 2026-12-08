@@ -146,7 +146,15 @@ void World::generate(uint32_t s, Mode m) {
     pickups.clear();
     landmarks.clear();
     if (!explore) {
-        for (int i = 0; i < 6; ++i) { auto p = randomFree(0); pickups.push_back({p.first, p.second, 0}); }
+        for (int i = 0; i < 6; ++i) { auto p = randomFree(0); pickups.push_back({p.first, p.second, 0, -1}); }
+        for (int i = 0; i < 8; ++i) {  // weapon crates
+            auto p = randomFree(0);
+            int total = 0;
+            for (auto& g : kGuns) total += g.crateWeight;
+            int roll = r.range(0, total - 1), gun = GUN_DUST;
+            for (int g = 0; g < GUN_COUNT; ++g) { if (roll < kGuns[g].crateWeight) { gun = g; break; } roll -= kGuns[g].crateWeight; }
+            pickups.push_back({p.first, p.second, 0, gun});
+        }
     } else {
         struct Def { int kind; const char* name; };
         const Def defs[] = {
@@ -169,7 +177,7 @@ void World::generate(uint32_t s, Mode m) {
     }
 }
 
-void World::setupPlayers(const std::string& humanName) {
+void World::setupPlayers(const std::string& humanName, bool ownerHere) {
     players.clear();
     botNames_.assign(std::begin(kBotNames), std::end(kBotNames));
     Rng r(seed ^ 0xB07);
@@ -181,6 +189,7 @@ void World::setupPlayers(const std::string& humanName) {
         p.human = i == 0;
         p.name = i == 0 ? humanName : botNames_[size_t(i - 1)];
         p.team = mode == Mode::TDM ? i % 2 : 0;
+        p.owner = i == 0 && ownerHere;
         players.push_back(p);
     }
     newMatch();
@@ -194,6 +203,7 @@ void World::newMatch() {
     winner.clear();
     winnerId = winnerTeam = -1;
     feed.clear();
+    effects.clear();
     for (auto& pk : pickups) pk.timer = 0;
     for (auto& p : players) {
         p.kills = p.deaths = 0;
@@ -230,6 +240,7 @@ void World::spawn(Player& p) {
     p.a = std::atan2(H / 2.0f - by, W / 2.0f - bx);
     p.hp = 100;
     p.alive = true;
+    armPlayer(p);
     p.respawn = 0;
     p.hurt = p.flash = 0;
     p.shield = 1.5f;  // a moment of spawn protection
@@ -285,32 +296,79 @@ void World::movePlayer(Player& p, float dx, float dy) {
     if (!blocked(p.x, p.y + dy)) p.y += dy;
 }
 
-void World::fire(Player& p) {
-    p.cooldown = p.human ? 0.22f : 0.3f;
-    p.flash = 0.09f;
-    p.shield = 0;  // shooting ends spawn protection
-    float aim = p.human ? p.a : p.a + rng_.uni(-0.05f, 0.05f);  // bots are not perfect shots
-    float dx = std::cos(aim), dy = std::sin(aim);
-    float bestT = cast(p.x, p.y, aim);
-    Player* hit = nullptr;
-    for (auto& q : players) {
-        if (!q.alive || !enemies(p, q)) continue;
-        float rx = q.x - p.x, ry = q.y - p.y;
-        float t = rx * dx + ry * dy;
-        float perp = std::fabs(rx * dy - ry * dx);
-        if (t > 0.1f && t < bestT && perp < 0.3f) { bestT = t; hit = &q; }
-    }
-    if (!hit) return;
-    p.hitMark = 0.15f;
-    if (hit->shield > 0) return;
-    hit->hp -= 25;
-    hit->hurt = 0.35f;
-    p.hitMark = 0.15f;
-    if (!hit->human && hit->enemy < 0) { hit->enemy = p.id; hit->think = 0; hit->react = 0.25f; }
-    if (hit->hp <= 0) kill(*hit, &p);
+// Everyone starts each life with the Bob Gun; the owner also gets the Owner Gun.
+void World::armPlayer(Player& p) {
+    for (int g = 0; g < GUN_COUNT; ++g) p.ammo[g] = 0;
+    p.ammo[GUN_BOB] = -1;
+    p.gun = GUN_BOB;
+    if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
 }
 
-void World::kill(Player& v, Player* k) {
+int World::rollCrate() {
+    int total = 0;
+    for (auto& g : kGuns) total += g.crateWeight;
+    int roll = rng_.range(0, total - 1);
+    for (int g = 0; g < GUN_COUNT; ++g) { if (roll < kGuns[g].crateWeight) return g; roll -= kGuns[g].crateWeight; }
+    return GUN_DUST;
+}
+
+void World::damage(Player& v, int amount, Player& p, int gun) {
+    if (!v.alive || !enemies(p, v)) return;
+    p.hitMark = 0.15f;
+    if (v.shield > 0) return;
+    v.hp -= amount;
+    v.hurt = 0.35f;
+    if (!v.human && v.enemy < 0) { v.enemy = p.id; v.think = 0; v.react = 0.25f; }
+    if (v.hp <= 0) kill(v, &p, gun);
+}
+
+void World::fire(Player& p) {
+    if (!p.has(p.gun) || (p.gun == GUN_OWNER && !p.owner)) p.gun = p.owner ? p.bestGun() : GUN_BOB;
+    const int gun = p.gun;
+    const GunInfo& g = kGuns[gun];
+    p.cooldown = g.cooldown * (p.human ? 1.0f : 1.3f);
+    p.flash = 0.09f;
+    p.shield = 0;  // shooting ends spawn protection
+    if (p.ammo[gun] > 0 && --p.ammo[gun] == 0) p.gun = p.bestGun();  // out of ammo: next best gun
+
+    for (int pellet = 0; pellet < g.pellets; ++pellet) {
+        float aim = p.a + rng_.uni(-g.spread, g.spread);
+        if (!p.human) aim += rng_.uni(-0.05f, 0.05f);  // bots are not perfect shots
+        float dx = std::cos(aim), dy = std::sin(aim);
+        float wallT = std::min(cast(p.x, p.y, aim), g.range);
+        // Everyone the shot passes through, nearest first.
+        std::vector<std::pair<float, Player*>> hits;
+        for (auto& q : players) {
+            if (!q.alive || !enemies(p, q)) continue;
+            float rx = q.x - p.x, ry = q.y - p.y;
+            float t = rx * dx + ry * dy;
+            float perp = std::fabs(rx * dy - ry * dx);
+            if (t > 0.1f && t < wallT && perp < 0.3f) hits.push_back({t, &q});
+        }
+        std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        float endT = wallT;
+        if (!g.pierce && !hits.empty()) { hits.resize(1); endT = hits[0].first; }
+        for (auto& h : hits) damage(*h.second, g.damage, p, gun);
+
+        float ex = p.x + dx * (endT - 0.05f), ey = p.y + dy * (endT - 0.05f);
+        if (g.pierce) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun});
+        if (g.blast > 0) {
+            effects.push_back({gun == GUN_BLACKHOLE ? FX_IMPLODE : FX_BLAST, ex, ey, ex, ey, 0.6f, gun});
+            for (auto& q : players) {
+                if (!q.alive || !enemies(p, q)) continue;
+                float d = std::hypot(q.x - ex, q.y - ey);
+                if (d > g.blast || !los(ex, ey, q.x, q.y)) continue;
+                if (g.pull > 0 && d > 0.01f) {  // the black hole drags you in
+                    float k = std::min(d, g.pull * (1 - d / g.blast) + 0.2f) / d;
+                    movePlayer(q, (ex - q.x) * k, (ey - q.y) * k);
+                }
+                damage(q, int(g.blastDamage * (1 - 0.5f * d / g.blast)), p, gun);
+            }
+        }
+    }
+}
+
+void World::kill(Player& v, Player* k, int gun) {
     static const char* verbs[] = {"vaporized", "zapped", "blasted", "dusted", "fried", "melted"};
     v.alive = false;
     v.hp = 0;
@@ -321,7 +379,7 @@ void World::kill(Player& v, Player* k) {
     if (k) {
         k->kills++;
         if (mode == Mode::TDM) teamScore[k->team]++;
-        addFeed(k->name + " " + verbs[rng_.range(0, 5)] + " " + v.name);
+        addFeed(k->name + " " + verbs[rng_.range(0, 5)] + " " + v.name + " [" + kGuns[gun].name + "]");
     }
     if (mode == Mode::LMS && v.lives <= 0) addFeed(v.name + " is out!");
 }
@@ -379,7 +437,13 @@ void World::step(float dt, std::vector<Input>& inputs) {
         return;
     }
     if (mode != Mode::Explore) timeLeft -= dt;
-    for (auto& pk : pickups) pk.timer = std::max(0.0f, pk.timer - dt);
+    for (auto& pk : pickups) {
+        if (pk.timer <= 0) continue;
+        pk.timer -= dt;
+        if (pk.timer <= 0 && pk.gun >= 0) pk.gun = rollCrate();  // crates come back with a new gun
+    }
+    for (auto& e : effects) e.ttl -= dt;
+    effects.erase(std::remove_if(effects.begin(), effects.end(), [](const Effect& e) { return e.ttl <= 0; }), effects.end());
     inputs.resize(players.size());
 
     for (size_t i = 0; i < players.size(); ++i) {
@@ -408,13 +472,23 @@ void World::step(float dt, std::vector<Input>& inputs) {
         float ox = p.x, oy = p.y;
         movePlayer(p, (c * mv - s * st) * speed * dt, (s * mv + c * st) * speed * dt);
         p.walk += std::hypot(p.x - ox, p.y - oy) * 2.5f;
+        if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.owner)) p.gun = in.gun;
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
 
-        for (auto& pk : pickups)
-            if (pk.timer <= 0 && p.hp < 100 && std::hypot(pk.x - p.x, pk.y - p.y) < 0.6f) {
+        for (auto& pk : pickups) {
+            if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.6f) continue;
+            if (pk.gun < 0) {
+                if (p.hp >= 100) continue;
                 p.hp = std::min(100, p.hp + 50);
                 pk.timer = 15;
+            } else {
+                bool fresh = !p.has(pk.gun);
+                p.ammo[pk.gun] = std::max(0, p.ammo[pk.gun]) + kGuns[pk.gun].ammo;
+                if (fresh && pk.gun > p.gun) p.gun = pk.gun;  // pick up something better: hold it
+                if (p.human) addFeed(p.name + " picked up the " + kGuns[pk.gun].name, 3);
+                pk.timer = 20;
             }
+        }
         for (auto& l : landmarks)
             if (!l.found && std::hypot(l.x - p.x, l.y - p.y) < 2.5f) {
                 l.found = true;
@@ -508,6 +582,8 @@ void World::botThink(Player& p, Input& in, float dt) {
         in.move = d > 7 ? 1.0f : d < 3 ? -0.6f : 0.0f;
         if (p.strafeT <= 0) { p.strafeDir = rng_.range(0, 1) ? 1 : -1; p.strafeT = rng_.uni(0.5f, 1.6f); }
         in.strafe = p.strafeDir * 0.8f;
+        in.gun = p.bestGun();
+        if (in.gun == GUN_SCATTER && d > kGuns[GUN_SCATTER].range * 0.8f) in.gun = GUN_BOB;
         if (p.react <= 0 && std::fabs(wrapAngle(trueA - na)) < 0.1f) in.fire = true;
         return;
     }
@@ -521,6 +597,15 @@ void World::botThink(Player& p, Input& in, float dt) {
                 if (d < bd) { bd = d; p.goalX = pk.x; p.goalY = pk.y; }
             }
         if (bd < 1e9f && !p.hasGoal) { p.hasGoal = true; p.path.clear(); }
+    }
+    if (!p.hasGoal && rng_.range(0, 2) == 0) {  // fetch a better gun
+        float bd = 1e9f;
+        for (auto& pk : pickups)
+            if (pk.timer <= 0 && pk.gun > p.bestGun()) {
+                float d = std::hypot(pk.x - p.x, pk.y - p.y);
+                if (d < bd) { bd = d; p.goalX = pk.x; p.goalY = pk.y; }
+            }
+        if (bd < 1e9f) { p.hasGoal = true; p.path.clear(); }
     }
     if (!p.hasGoal && !free_.empty()) {
         int c = free_[size_t(rng_.range(0, int(free_.size()) - 1))];
@@ -591,13 +676,19 @@ std::string World::snapshot() const {
     s += buf;
     s += "W " + winner + "\n";
     for (auto& p : players) {
-        std::snprintf(buf, sizeof buf, "P %d %d %d %d %.3f %.3f %.3f %d %d %d %d %.2f %.2f %.2f %.2f %.2f %d %s\n", p.id,
+        std::snprintf(buf, sizeof buf, "P %d %d %d %d %.3f %.3f %.3f %d %d %d %d %.2f %.2f %.2f %.2f %.2f %d %d %d", p.id,
                       int(p.human), p.hp, int(p.alive), p.x, p.y, p.a, p.team, p.kills, p.deaths, p.lives, p.flash,
-                      p.hurt, p.hitMark, p.shield, p.respawn, p.killedBy, p.name.c_str());
+                      p.hurt, p.hitMark, p.shield, p.respawn, p.killedBy, p.gun, int(p.owner));
         s += buf;
+        for (int g = 0; g < GUN_COUNT; ++g) s += " " + std::to_string(p.ammo[g]);
+        s += " " + p.name + "\n";
     }
     for (size_t i = 0; i < pickups.size(); ++i) {
-        std::snprintf(buf, sizeof buf, "K %zu %.1f\n", i, pickups[i].timer);
+        std::snprintf(buf, sizeof buf, "K %zu %.1f %d\n", i, pickups[i].timer, pickups[i].gun);
+        s += buf;
+    }
+    for (auto& e : effects) {
+        std::snprintf(buf, sizeof buf, "X %d %.2f %.2f %.2f %.2f %.2f %d\n", e.kind, e.x, e.y, e.x0, e.y0, e.ttl, e.gun);
         s += buf;
     }
     for (auto& f : feed) {
@@ -610,6 +701,7 @@ std::string World::snapshot() const {
 
 void World::applySnapshot(const std::vector<std::string>& lines) {
     feed.clear();
+    effects.clear();
     for (const auto& line : lines) {
         if (line.size() < 1) continue;
         std::istringstream in(line.substr(1));
@@ -628,7 +720,13 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 Player& p = players[size_t(id)];
                 p.id = id;
                 in >> human >> p.hp >> alive >> p.x >> p.y >> p.a >> p.team >> p.kills >> p.deaths >> p.lives >>
-                    p.flash >> p.hurt >> p.hitMark >> p.shield >> p.respawn >> p.killedBy >> p.name;
+                    p.flash >> p.hurt >> p.hitMark >> p.shield >> p.respawn >> p.killedBy;
+                int owner = 0;
+                in >> p.gun >> owner;
+                p.owner = owner;
+                for (int g = 0; g < GUN_COUNT; ++g) in >> p.ammo[g];
+                in >> p.name;
+                p.gun = std::clamp(p.gun, 0, GUN_COUNT - 1);
                 p.human = human;
                 p.alive = alive;
                 break;
@@ -636,8 +734,16 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             case 'K': {
                 size_t i;
                 float t;
-                in >> i >> t;
-                if (i < pickups.size()) pickups[i].timer = t;
+                int gun = -1;
+                in >> i >> t >> gun;
+                if (i < pickups.size()) { pickups[i].timer = t; pickups[i].gun = std::clamp(gun, -1, GUN_COUNT - 1); }
+                break;
+            }
+            case 'X': {
+                Effect e{};
+                in >> e.kind >> e.x >> e.y >> e.x0 >> e.y0 >> e.ttl >> e.gun;
+                e.gun = std::clamp(e.gun, 0, GUN_COUNT - 1);
+                effects.push_back(e);
                 break;
             }
             case 'F': {

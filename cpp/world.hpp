@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "guns.hpp"
 #include "rng.hpp"
 
 enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3 };
@@ -20,6 +21,7 @@ struct Input {
     float angle = 0;
     bool useAngle = false;  // set the facing directly (remote players own their aim)
     bool fire = false;
+    int gun = -1;  // switch to this gun (-1 = keep the current one)
 };
 
 struct Player {
@@ -35,6 +37,13 @@ struct Player {
     int killedBy = -1;
     float walk = 0;  // walk cycle, for view bob
 
+    // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
+    int gun = GUN_BOB;
+    int ammo[GUN_COUNT] = {};
+    bool owner = false;  // may use the Owner Gun
+    bool has(int g) const { return g >= 0 && g < GUN_COUNT && ammo[g] != 0; }
+    int bestGun() const { for (int g = GUN_COUNT - 1; g >= 0; --g) if (has(g)) return g; return GUN_BOB; }
+
     // bot brain (host only)
     int enemy = -1;
     float think = 0, react = 0, aimErr = 0, strafeT = 0, stuckT = 0, lastX = 0, lastY = 0;
@@ -44,7 +53,15 @@ struct Player {
     std::vector<int> path;
 };
 
-struct Pickup { float x, y; float timer = 0; };
+struct Pickup {
+    float x, y;
+    float timer = 0;  // > 0 while waiting to come back
+    int gun = -1;     // -1 = medkit, otherwise a weapon crate with this gun
+};
+
+// Short-lived things to draw: black hole implosions, blasts, railgun beams.
+enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM };
+struct Effect { int kind; float x, y, x0, y0, ttl; int gun; };
 struct Landmark { float x, y; int kind; std::string name; bool found = false; };
 struct FeedItem { std::string text; float ttl; };
 
@@ -61,6 +78,7 @@ public:
     std::vector<uint8_t> cells;
     std::vector<Player> players;
     std::vector<Pickup> pickups;
+    std::vector<Effect> effects;
     std::vector<Landmark> landmarks;
     std::deque<FeedItem> feed;
     int teamScore[2] = {0, 0};
@@ -70,7 +88,8 @@ public:
     float startX = 0, startY = 0;
 
     void generate(uint32_t seed, Mode m);
-    void setupPlayers(const std::string& humanName);  // player 0 is the local person, rest bots
+    // Player 0 is the local person, the rest bots. ownerHere: player 0 is the owner.
+    void setupPlayers(const std::string& humanName, bool ownerHere = false);
     void newMatch();
     void step(float dt, std::vector<Input>& inputs);  // bots fill in their own inputs
 
@@ -100,7 +119,10 @@ private:
     void botThink(Player& p, Input& in, float dt);
     void movePlayer(Player& p, float dx, float dy);
     void fire(Player& p);
-    void kill(Player& victim, Player* killer);
+    void damage(Player& victim, int amount, Player& attacker, int gun);
+    void kill(Player& victim, Player* killer, int gun);
+    void armPlayer(Player& p);
+    int rollCrate();
     void checkWin();
     bool findPath(int from, int to, std::vector<int>& out) const;
 };

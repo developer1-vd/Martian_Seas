@@ -18,7 +18,7 @@
 namespace {
 
 constexpr float PI = 3.14159265f;
-constexpr int kHud = 4;          // text lines under the picture
+constexpr int kHud = 5;          // text lines under the picture
 constexpr int kDefaultPort = 47100;
 
 enum class Next { Menu, Quit, ToSpace, ToMars };
@@ -176,6 +176,15 @@ struct Profile {
     AccountStore& store;
     std::string name = "Guest";
     bool guest = true;
+    std::string ownerAccount;  // from main.cpp; empty = nobody
+
+    // Only the owner's account, logged in on this computer, gets the Owner Gun.
+    bool isOwner() const {
+        if (guest || ownerAccount.empty() || name.size() != ownerAccount.size()) return false;
+        for (size_t i = 0; i < name.size(); ++i)
+            if (std::tolower((unsigned char)name[i]) != std::tolower((unsigned char)ownerAccount[i])) return false;
+        return true;
+    }
     Stats pending;  // earned since the last save
 
     void save() {
@@ -222,6 +231,17 @@ Input readInput(const Terminal& t) {
     return in;
 }
 
+// Number keys pick a gun; E cycles to the next one you carry.
+int gunKey(int k, const Player* me) {
+    if (k >= '1' && k < '1' + GUN_COUNT) return k - '1';
+    if ((k == 'e' || k == 'E') && me)
+        for (int i = 1; i < GUN_COUNT; ++i) {
+            int g = (me->gun + i) % GUN_COUNT;
+            if (me->has(g)) return g;
+        }
+    return -1;
+}
+
 const Player* findPlayer(const World& w, int id) {
     return (id >= 0 && size_t(id) < w.players.size()) ? &w.players[size_t(id)] : nullptr;
 }
@@ -262,7 +282,18 @@ std::vector<std::string> combatHud(const World& w, int myId, const std::string& 
     int n = 0;
     for (auto it = w.feed.rbegin(); it != w.feed.rend() && n < 3; ++it, ++n) l2 += (n ? fg(DIM) + "  |  " : "") + fg(GOLD) + it->text;
     hud.push_back(l2);
-    hud.push_back(fg(DIM) + " WASD move  ←→/J L turn  Space fire  Tab scores  Q menu");
+    // Guns you are carrying, with their number key and ammo.
+    std::string guns = " ";
+    for (int g = 0; g < GUN_COUNT; ++g) {
+        if (!me->has(g)) continue;
+        bool on = g == me->gun;
+        RGB gc{kGuns[g].r, kGuns[g].g, kGuns[g].b};
+        std::string ammo = me->ammo[g] < 0 ? "\u221e" : std::to_string(me->ammo[g]);
+        guns += (on ? fg(WHITE) + "[" : fg(DIM) + " ") + std::to_string(g + 1) + " " + fg(on ? gc : scale(gc, 0.75f)) +
+                kGuns[g].name + " " + fg(on ? WHITE : DIM) + ammo + (on ? "]" : " ") + " ";
+    }
+    hud.push_back(guns);
+    hud.push_back(fg(DIM) + " WASD move  \u2190\u2192/J L turn  Space fire  1-8/E switch gun  Tab scores  Q menu");
     hud.push_back(fg(RGB{120, 180, 220}) + " " + netInfo);
     return hud;
 }
@@ -324,7 +355,7 @@ Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
     w.generate(seed, mode);
-    w.setupPlayers(name);
+    w.setupPlayers(name, prof.isOwner() && mode != Mode::Explore);
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
@@ -350,6 +381,7 @@ Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string
     double last = nowSeconds(), lastSnap = 0;
     std::vector<Input> inputs;
     MatchTracker tracker;
+    int wantGun = -1;
 
     for (bool running = true; running;) {
         double start = nowSeconds();
@@ -364,6 +396,7 @@ Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string
         for (int k : t.poll()) {
             if (isQuit(k)) running = false;
             else if (k == KEY_TAB) scores = !scores;
+            else if (int g = gunKey(k, &w.players[0]); g >= 0) wantGun = g;
             else if ((k == 'u' || k == 'U') && nearLander) { result = Next::ToSpace; running = false; }
         }
 
@@ -383,8 +416,10 @@ Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string
                     } else if (line.rfind("IN ", 0) == 0) {
                         std::istringstream is(line.substr(3));
                         int f = 0;
-                        is >> r.input.move >> r.input.strafe >> r.input.angle >> f;
+                        int g = -1;
+                        is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g;
                         r.input.fire = f != 0;
+                        if (g >= 0) r.input.gun = g;  // kept until the next step uses it
                         r.input.useAngle = true;
                     }
                 }
@@ -404,7 +439,10 @@ Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string
         // --- simulate
         inputs.assign(w.players.size(), Input());
         inputs[0] = readInput(t);
-        for (auto& r : remotes) if (r.conn.playerId >= 0) inputs[size_t(r.conn.playerId)] = r.input;
+        inputs[0].gun = wantGun;
+        wantGun = -1;
+        for (auto& r : remotes)
+            if (r.conn.playerId >= 0) { inputs[size_t(r.conn.playerId)] = r.input; r.input.gun = -1; }
         w.step(dt, inputs);
 
         // --- account stats
@@ -531,6 +569,7 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, Profile&
     std::vector<std::string> pending;
     std::string lost;
     MatchTracker tracker;
+    int wantGun = -1;
 
     for (bool running = true; running;) {
         double start = nowSeconds();
@@ -539,6 +578,7 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, Profile&
         for (int k : t.poll()) {
             if (isQuit(k)) running = false;
             else if (k == KEY_TAB) scores = !scores;
+            else if (int g = gunKey(k, findPlayer(w, myId)); g >= 0) wantGun = g;
         }
 
         netPump(conn);
@@ -560,7 +600,8 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, Profile&
             if (me->alive) myA = wrapAngle(myA + in.turn * dt * 2.4f);
         }
         char buf[96];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d\n", in.move, in.strafe, myA, int(in.fire));
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d\n", in.move, in.strafe, myA, int(in.fire), wantGun);
+        wantGun = -1;
         conn.out += buf;
         netPump(conn);
 
@@ -717,7 +758,7 @@ bool accountMenu(MenuScreen& ms, Profile& prof) {
 
 }  // namespace
 
-int runGame() {
+int runGame(const std::string& ownerAccount) {
     Terminal t;
     if (!t.ok()) {
         std::fprintf(stderr, "Martian Seas needs an interactive terminal.\n");
@@ -727,6 +768,7 @@ int runGame() {
     MenuScreen ms(t, bg);
     AccountStore store;
     Profile prof(store);
+    prof.ownerAccount = ownerAccount;
     std::string host = "127.0.0.1";
     std::string portStr = std::to_string(kDefaultPort);
     const std::vector<std::string> modes = {"Free For All", "Team Deathmatch", "Last Man Standing"};

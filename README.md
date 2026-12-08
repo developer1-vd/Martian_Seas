@@ -43,6 +43,41 @@ Change it and run `make` again.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
 wins. Matches also end after 5-6 minutes.
 
+## Guns
+
+![The guns](guns_preview.png)
+
+From weakest to strongest:
+
+| # | Gun | How you get it | What it does |
+| --- | --- | --- | --- |
+| 1 | **Bob Gun** | Everyone starts with it | Weak, slow, never runs out |
+| 2 | Dust Pistol | Common crate | A bit stronger |
+| 3 | Regolith Rifle | Common crate | Fast automatic fire |
+| 4 | Tharsis Scattergun | Crate | 7 pellets, deadly up close, short range |
+| 5 | Plasma Repeater | Uncommon crate | Very fast stream of plasma |
+| 6 | Phobos Railgun | Rare crate | Nearly one-shot kills, beam goes through everyone in a line |
+| 7 | **Black Hole Gun** | Very rare crate (best you can find) | Makes a black hole where it lands that drags people in and crushes them |
+| 8 | **Owner Gun** | Only the owner's account | Kills anything instantly, pierces and explodes, never runs out |
+
+Weapon crates are spread around every battle map. They're striped in their
+gun's colour, and the rare ones glow. When you take one, it comes back after a
+while with a new random gun. Found guns have limited ammo; when one runs out
+you switch to your next best. You lose found guns when you die. Press **1-8**
+to pick a gun or **E** to cycle. The bots grab crates too.
+
+### Setting the owner
+
+In `cpp/main.cpp`, put your account name in `OWNER_ACCOUNT`, then run `make`:
+
+```cpp
+static constexpr const char* OWNER_ACCOUNT = "YourName";
+```
+
+Log into that account and you start every life holding the Owner Gun. It's
+empty by default, so nobody has it. In multiplayer the host's game decides who
+gets the Owner Gun: you have it in games you host, not in games you join.
+
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a
@@ -70,6 +105,7 @@ use the same name as you.
 | ← → (or J / L) | turn | turn |
 | ↑ ↓ | forward / back | nose up / down |
 | Space | fire | brake |
+| 1-8 / E | pick / cycle guns | |
 | Tab | scoreboard | |
 | Q / Esc | back to the menu | back to the menu |
 

@@ -90,7 +90,9 @@ RGB applyFog(RGB c, float dist, const Light& L, float k) {
 }
 
 // --- Sprites -----------------------------------------------------------------
-enum SpriteKind { SPR_PLAYER, SPR_MEDKIT, SPR_LANDMARK };
+enum SpriteKind { SPR_PLAYER, SPR_MEDKIT, SPR_LANDMARK, SPR_CRATE, SPR_EFFECT, SPR_BEAM };
+
+RGB gunColor(int g) { return {kGuns[g].r, kGuns[g].g, kGuns[g].b}; }
 
 struct Sprite {
     float x, y;
@@ -106,7 +108,7 @@ bool inEllipse(float u, float v, float cu, float cv, float ru, float rv) {
 }
 
 // Astronaut. front: are they facing us? Returns false for transparent.
-bool astronaut(float u, float v, RGB team, bool front, bool flash, RGB& out) {
+bool astronaut(float u, float v, RGB team, bool front, bool flash, RGB gunCol, RGB& out) {
     // helmet
     if (inEllipse(u, v, 0.5f, 0.17f, 0.2f, 0.15f)) {
         if (front && inEllipse(u, v, 0.5f, 0.18f, 0.14f, 0.09f)) out = {225, 170, 60};  // gold visor
@@ -123,14 +125,51 @@ bool astronaut(float u, float v, RGB team, bool front, bool flash, RGB& out) {
     // arms
     if (((u > 0.1f && u < 0.24f) || (u > 0.76f && u < 0.9f)) && v > 0.32f && v < 0.6f) { out = scale(team, 0.8f); return true; }
     // blaster
-    if (u > 0.64f && u < 0.98f && v > 0.48f && v < 0.56f) { out = {60, 60, 66}; return true; }
-    if (flash && inEllipse(u, v, 0.98f, 0.52f, 0.1f, 0.08f)) { out = {255, 240, 140}; return true; }
+    if (u > 0.64f && u < 0.98f && v > 0.48f && v < 0.56f) { out = scale(gunCol, 0.8f); return true; }
+    if (flash && inEllipse(u, v, 0.98f, 0.52f, 0.1f, 0.08f)) { out = mix(gunCol, RGB{255, 255, 255}, 0.6f); return true; }
     // legs and boots
     if (((u > 0.28f && u < 0.46f) || (u > 0.54f && u < 0.72f)) && v >= 0.68f) {
         out = v > 0.92f ? RGB{70, 60, 55} : RGB{225, 225, 225};
         return true;
     }
     return false;
+}
+
+// Weapon crate, striped in its gun's colour. Rare guns glow.
+bool crate(float u, float v, int gun, float clock, RGB& out) {
+    if (u < 0.08f || u > 0.92f || v < 0.2f || v > 0.95f) {
+        if (gun >= GUN_RAIL && inEllipse(u, v, 0.5f, 0.55f, 0.5f, 0.45f)) {  // glow
+            out = gunColor(gun);
+            return std::fmod(clock * 3, 1.0f) < 0.5f && hash2(int(u * 20), int(v * 20)) > 0.6f;
+        }
+        return false;
+    }
+    RGB g = gunColor(gun);
+    out = {90, 80, 70};
+    if (v > 0.45f && v < 0.65f) out = g;                                     // stripe
+    if (u < 0.14f || u > 0.86f || v < 0.26f || v > 0.89f) out = {60, 55, 50}; // frame
+    if (gun == GUN_BLACKHOLE && inEllipse(u, v, 0.5f, 0.55f, 0.12f, 0.1f)) out = {10, 0, 20};
+    return true;
+}
+
+// Short-lived effects. t goes from 1 (new) to 0 (gone).
+bool effectShape(int kind, int gun, float u, float v, float t, RGB& out) {
+    float d = std::hypot(u - 0.5f, v - 0.5f) * 2;  // 0 centre .. 1 edge
+    if (kind == FX_IMPLODE) {
+        float r = 0.25f + 0.6f * t;  // ring shrinks into the hole
+        if (d < 0.3f) { out = {0, 0, 0}; return true; }
+        if (std::fabs(d - r) < 0.08f) { out = mix(RGB{255, 160, 70}, RGB{170, 70, 255}, d); return true; }
+        return false;
+    }
+    if (kind == FX_BLAST) {
+        float r = 1 - t * 0.6f;
+        if (d > r) return false;
+        out = mix(RGB{255, 255, 230}, gunColor(gun), d / r);
+        return hash2(int(u * 24), int(v * 24 + t * 30)) > d * 0.7f;
+    }
+    if (d > 1) return false;
+    out = mix(RGB{255, 255, 255}, gunColor(gun), d);  // beam dot
+    return true;
 }
 
 bool medkit(float u, float v, RGB& out) {
@@ -298,10 +337,24 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
         if (int(i) == me.id || !p.alive) continue;
         sprites.push_back({p.x, p.y, SPR_PLAYER, int(i), 0.55f, 0.9f, 0});
     }
-    for (size_t i = 0; i < w.pickups.size(); ++i)
-        if (w.pickups[i].timer <= 0)
-            sprites.push_back({w.pickups[i].x, w.pickups[i].y, SPR_MEDKIT, int(i), 0.35f, 0.35f,
-                               0.08f + 0.05f * std::sin(w.clock * 3 + i)});
+    for (size_t i = 0; i < w.pickups.size(); ++i) {
+        const Pickup& pk = w.pickups[i];
+        if (pk.timer > 0) continue;
+        float bobLift = 0.08f + 0.05f * std::sin(w.clock * 3 + i);
+        if (pk.gun < 0) sprites.push_back({pk.x, pk.y, SPR_MEDKIT, int(i), 0.35f, 0.35f, bobLift});
+        else sprites.push_back({pk.x, pk.y, SPR_CRATE, int(i), 0.5f, 0.45f, bobLift * 0.5f});
+    }
+    for (size_t i = 0; i < w.effects.size(); ++i) {
+        const Effect& e = w.effects[i];
+        if (e.kind == FX_BEAM) {  // a line of glowing dots from the shooter
+            float len = std::hypot(e.x - e.x0, e.y - e.y0);
+            for (float d = 1.5f; d < len; d += 0.3f)
+                sprites.push_back({e.x0 + (e.x - e.x0) * d / len, e.y0 + (e.y - e.y0) * d / len, SPR_BEAM, int(i), 0.08f, 0.08f, 0.42f});
+        } else {
+            float size = e.gun == GUN_OWNER ? 2.4f : 1.6f;
+            sprites.push_back({e.x, e.y, SPR_EFFECT, int(i), size, size, 0.5f - size / 2});
+        }
+    }
     for (size_t i = 0; i < w.landmarks.size(); ++i) {
         const auto& l = w.landmarks[i];
         float sw = 1.2f, sh = 1.4f;
@@ -330,13 +383,14 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
         float top = bottom - unit * s.height;
         float left = sx - unit * s.width / 2, right = sx + unit * s.width / 2;
         bool front = false, flash = false;
-        RGB team{};
+        RGB team{}, gunCol{};
         if (s.kind == SPR_PLAYER) {
             const Player& p = w.players[size_t(s.idx)];
             float toViewer = std::atan2(py - p.y, px - p.x);
             front = std::fabs(wrapAngle(p.a - toViewer)) < PI / 2;
             flash = p.flash > 0;
             team = playerColor(w, p);
+            gunCol = gunColor(std::clamp(p.gun, 0, GUN_COUNT - 1));
             if (p.hurt > 0.2f) team = {255, 80, 80};
             if (p.shield > 0 && std::fmod(w.clock * 8, 1.0f) < 0.5f) team = {150, 230, 255};
         }
@@ -347,41 +401,83 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
                 float vv = (y + 0.5f - top) / (bottom - top);
                 RGB col;
                 bool ok = false;
-                if (s.kind == SPR_PLAYER) ok = astronaut(u, vv, team, front, flash, col);
+                bool glows = false;
+                if (s.kind == SPR_PLAYER) ok = astronaut(u, vv, team, front, flash, gunCol, col);
                 else if (s.kind == SPR_MEDKIT) ok = medkit(u, vv, col);
-                else ok = landmarkShape(w.landmarks[size_t(s.idx)].kind, u, vv, w.clock, col);
+                else if (s.kind == SPR_CRATE) ok = crate(u, vv, w.pickups[size_t(s.idx)].gun, w.clock, col);
+                else if (s.kind == SPR_EFFECT || s.kind == SPR_BEAM) {
+                    const Effect& e = w.effects[size_t(s.idx)];
+                    ok = effectShape(s.kind == SPR_BEAM ? FX_BEAM : e.kind, e.gun, u, vv, std::clamp(e.ttl / 0.6f, 0.0f, 1.0f), col);
+                    glows = true;
+                } else ok = landmarkShape(w.landmarks[size_t(s.idx)].kind, u, vv, w.clock, col);
                 if (!ok) continue;
-                if (!(s.kind == SPR_PLAYER && flash && col.r == 255)) col = applyFog(col, s.depth, L, fogK);
+                if (!glows && !(s.kind == SPR_PLAYER && flash && col.r == 255)) col = applyFog(col, s.depth, L, fogK);
                 c.set(x, y, col);
             }
         }
     }
 
-    // ----- Gun -----
+    // ----- Gun (each one looks different) -----
     if (v.gun && me.alive) {
+        const int g = std::clamp(me.gun, 0, GUN_COUNT - 1);
+        const RGB gc = gunColor(g);
         int gx = W / 2 + W / 10, gy = H - 1;
-        int recoil = me.flash > 0 ? 2 : 0;
+        int recoil = me.flash > 0 ? (g == GUN_RAIL || g == GUN_BLACKHOLE ? 4 : 2) : 0;
         int bobY = int(std::fabs(std::sin(me.walk)) * 2);
         int gw = std::max(6, W / 9), gh = std::max(5, H / 5);
+        if (g == GUN_BOB || g == GUN_DUST) { gw = gw * 3 / 4; gh = gh * 4 / 5; }
         int top = gy - gh + recoil + bobY;
+        RGB body = scale(gc, 0.55f), edge = scale(gc, 0.85f);
+        if (g == GUN_BLACKHOLE) { body = {25, 15, 35}; edge = {80, 40, 120}; }
+        if (g == GUN_OWNER) { body = {200, 160, 30}; edge = {255, 235, 120}; }
         for (int y = top; y <= gy; ++y) {
             float t = float(y - top) / gh;
             int x0 = gx - int(gw * (0.35f + t * 0.3f)), x1 = gx + int(gw * (0.2f + t * 0.35f));
             for (int x = x0; x <= x1; ++x) {
-                RGB col = {75, 75, 82};
-                if (y == top || x == x0) col = {120, 120, 130};
-                if (std::abs(y - (top + gh / 3)) <= 0) col = {210, 110, 40};
+                RGB col = body;
+                if (y == top || x == x0) col = edge;
+                if (y == top + gh / 3) col = g == GUN_BOB ? RGB{40, 40, 40} : scale(gc, 1.2f);
+                if (g == GUN_OWNER && hash2(x, y + int(w.clock * 8)) > 0.93f) col = {255, 255, 255};  // sparkle
                 c.set(x, y, col);
             }
         }
-        // barrel
-        for (int y = top - std::max(2, gh / 3); y < top; ++y)
-            for (int x = gx - std::max(1, gw / 10); x <= gx + std::max(1, gw / 10); ++x) c.set(x, y, {55, 55, 60});
+        if (g == GUN_BOB) {  // the Bob Gun has a little face
+            c.set(gx - gw / 6, top + gh / 2, {40, 40, 40});
+            c.set(gx + gw / 6, top + gh / 2, {40, 40, 40});
+            for (int dx = -gw / 6; dx <= gw / 6; ++dx) c.set(gx + dx, top + gh / 2 + 2 + (std::abs(dx) == gw / 6 ? -1 : 0), {40, 40, 40});
+        }
+        // barrel(s)
+        int blen = std::max(2, gh / 3), bw = std::max(1, gw / 10);
+        if (g == GUN_RAIL || g == GUN_OWNER) blen = gh * 2 / 3;
+        if (g == GUN_REGOLITH || g == GUN_PLASMA) blen = gh / 2;
+        int tipY = top - blen;
+        auto barrel = [&](int bx) {
+            for (int y = tipY; y < top; ++y)
+                for (int x = bx - bw; x <= bx + bw; ++x) {
+                    RGB col = scale(body, 0.8f);
+                    if (g == GUN_RAIL && (y - tipY) % 3 == 0) col = {120, 180, 255};  // coils
+                    if (g == GUN_PLASMA && x == bx) col = {150, 250, 255};
+                    c.set(x, y, col);
+                }
+        };
+        if (g == GUN_SCATTER) { barrel(gx - bw - 1); barrel(gx + bw + 1); }
+        else barrel(gx);
+        if (g == GUN_BLACKHOLE) {  // a tiny black hole sits in the muzzle
+            float pulse = 0.5f + 0.5f * std::sin(w.clock * 6);
+            int r = std::max(2, bw + 2);
+            for (int dy = -r - 1; dy <= r + 1; ++dy)
+                for (int dx = -r - 1; dx <= r + 1; ++dx) {
+                    float d = std::hypot(float(dx), float(dy));
+                    if (d < r * 0.6f) c.set(gx + dx, tipY - r + dy, {0, 0, 0});
+                    else if (d <= r + 0.8f) c.set(gx + dx, tipY - r + dy, mix(RGB{170, 70, 255}, RGB{255, 160, 70}, pulse));
+                }
+        }
         if (me.flash > 0) {
-            int fy = top - std::max(2, gh / 3) - 2;
-            for (int dy = -2; dy <= 2; ++dy)
-                for (int dx = -3; dx <= 3; ++dx)
-                    if (std::abs(dx) + std::abs(dy) <= 3) c.set(gx + dx, fy + dy, dx == 0 || dy == 0 ? RGB{255, 255, 200} : RGB{255, 170, 60});
+            RGB hot = mix(gc, RGB{255, 255, 255}, 0.6f);
+            int fy = tipY - 2, size = (g == GUN_SCATTER || g == GUN_OWNER) ? 5 : 3;
+            for (int dy = -size; dy <= size; ++dy)
+                for (int dx = -size; dx <= size; ++dx)
+                    if (std::abs(dx) + std::abs(dy) <= size) c.set(gx + dx, fy + dy, dx == 0 || dy == 0 ? RGB{255, 255, 230} : hot);
         }
     }
 
@@ -409,7 +505,7 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
             int dx = int(std::floor(wx)) - int(std::floor(px)), dy = int(std::floor(wy)) - int(std::floor(py));
             if (dx * dx + dy * dy <= R * R) c.set(ox + R + dx, oy + R + dy, col);
         };
-        for (auto& pk : w.pickups) if (pk.timer <= 0) dot(pk.x, pk.y, {80, 230, 80});
+        for (auto& pk : w.pickups) if (pk.timer <= 0) dot(pk.x, pk.y, pk.gun < 0 ? RGB{80, 230, 80} : gunColor(pk.gun));
         for (auto& l : w.landmarks) dot(l.x, l.y, l.found ? RGB{255, 220, 60} : RGB{120, 120, 120});
         for (auto& p : w.players) {
             if (p.id == me.id || !p.alive) continue;
