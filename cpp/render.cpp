@@ -425,7 +425,7 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
         int recoil = me.flash > 0 ? (g == GUN_RAIL || g == GUN_BLACKHOLE ? 4 : 2) : 0;
         int bobY = int(std::fabs(std::sin(me.walk)) * 2);
         int gw = std::max(6, W / 9), gh = std::max(5, H / 5);
-        if (g == GUN_BOB || g == GUN_DUST) { gw = gw * 3 / 4; gh = gh * 4 / 5; }
+        if (g == GUN_BOB || g == GUN_DUST || g == GUN_SPITTER) { gw = gw * 3 / 4; gh = gh * 4 / 5; }
         int top = gy - gh + recoil + bobY;
         RGB body = scale(gc, 0.55f), edge = scale(gc, 0.85f);
         if (g == GUN_BLACKHOLE) { body = {25, 15, 35}; edge = {80, 40, 120}; }
@@ -449,7 +449,8 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
         // barrel(s)
         int blen = std::max(2, gh / 3), bw = std::max(1, gw / 10);
         if (g == GUN_RAIL || g == GUN_OWNER) blen = gh * 2 / 3;
-        if (g == GUN_REGOLITH || g == GUN_PLASMA) blen = gh / 2;
+        if (g == GUN_REGOLITH || g == GUN_PLASMA || g == GUN_PULSAR) blen = gh / 2;
+        if (g == GUN_PULSAR) bw += 1;
         int tipY = top - blen;
         auto barrel = [&](int bx) {
             for (int y = tipY; y < top; ++y)
@@ -457,6 +458,8 @@ void renderWorld(Canvas& c, const World& w, const View& v) {
                     RGB col = scale(body, 0.8f);
                     if (g == GUN_RAIL && (y - tipY) % 3 == 0) col = {120, 180, 255};  // coils
                     if (g == GUN_PLASMA && x == bx) col = {150, 250, 255};
+                    if (kGuns[g].laser && g != GUN_RAIL && g != GUN_OWNER && x == bx)  // laser emitter
+                        col = (y + int(w.clock * 20)) % 4 < 2 ? mix(gc, RGB{255, 255, 255}, 0.6f) : gc;
                     c.set(x, y, col);
                 }
         };

@@ -351,7 +351,7 @@ void World::fire(Player& p) {
         for (auto& h : hits) damage(*h.second, g.damage, p, gun);
 
         float ex = p.x + dx * (endT - 0.05f), ey = p.y + dy * (endT - 0.05f);
-        if (g.pierce) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun});
+        if (g.laser) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun});
         if (g.blast > 0) {
             effects.push_back({gun == GUN_BLACKHOLE ? FX_IMPLODE : FX_BLAST, ex, ey, ex, ey, 0.6f, gun});
             for (auto& q : players) {
@@ -583,7 +583,7 @@ void World::botThink(Player& p, Input& in, float dt) {
         if (p.strafeT <= 0) { p.strafeDir = rng_.range(0, 1) ? 1 : -1; p.strafeT = rng_.uni(0.5f, 1.6f); }
         in.strafe = p.strafeDir * 0.8f;
         in.gun = p.bestGun();
-        if (in.gun == GUN_SCATTER && d > kGuns[GUN_SCATTER].range * 0.8f) in.gun = GUN_BOB;
+        if (d > kGuns[in.gun].range * 0.8f) in.gun = GUN_BOB;  // too far for this gun
         if (p.react <= 0 && std::fabs(wrapAngle(trueA - na)) < 0.1f) in.fire = true;
         return;
     }

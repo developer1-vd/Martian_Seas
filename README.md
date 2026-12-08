@@ -49,21 +49,23 @@ wins. Matches also end after 5-6 minutes.
 
 From weakest to strongest:
 
-| # | Gun | How you get it | What it does |
+| Key | Gun | How you get it | What it does |
 | --- | --- | --- | --- |
-| 1 | **Bob Gun** | Everyone starts with it | Weak, slow, never runs out |
-| 2 | Dust Pistol | Common crate | A bit stronger |
-| 3 | Regolith Rifle | Common crate | Fast automatic fire |
-| 4 | Tharsis Scattergun | Crate | 7 pellets, deadly up close, short range |
-| 5 | Plasma Repeater | Uncommon crate | Very fast stream of plasma |
-| 6 | Phobos Railgun | Rare crate | Nearly one-shot kills, beam goes through everyone in a line |
-| 7 | **Black Hole Gun** | Very rare crate (best you can find) | Makes a black hole where it lands that drags people in and crushes them |
-| 8 | **Owner Gun** | Only the owner's account | Kills anything instantly, pierces and explodes, never runs out |
+| 1 | **Bob Gun** | Everyone starts with it | Weakest gun: slow, never runs out |
+| 2 | **Dust Spitter** | Common crate | The worst laser: weak, short range beams |
+| 3 | Dust Pistol | Common crate | A bit stronger |
+| 4 | Regolith Rifle | Common crate | Fast automatic fire |
+| 5 | Tharsis Scattergun | Crate | 7 pellets, deadly up close, short range |
+| 6 | Plasma Repeater | Uncommon crate | Very fast stream of plasma |
+| 7 | Phobos Railgun | Rare crate | Nearly one-shot kills, beam goes through everyone in a line |
+| 8 | **Laser Pulsar Gun** | Very rare crate | The best laser: 3 piercing laser pulses per shot |
+| 9 | **Black Hole Gun** | Rarest crate (best you can find) | Makes a black hole where it lands that drags people in and crushes them |
+| 0 | **Owner Gun** | Only the owner's account | Kills anything instantly, pierces and explodes, never runs out |
 
 Weapon crates are spread around every battle map. They're striped in their
 gun's colour, and the rare ones glow. When you take one, it comes back after a
 while with a new random gun. Found guns have limited ammo; when one runs out
-you switch to your next best. You lose found guns when you die. Press **1-8**
+you switch to your next best. You lose found guns when you die. Press **1-9 or 0**
 to pick a gun or **E** to cycle. The bots grab crates too.
 
 ### Setting the owner
@@ -105,7 +107,7 @@ use the same name as you.
 | ← → (or J / L) | turn | turn |
 | ↑ ↓ | forward / back | nose up / down |
 | Space | fire | brake |
-| 1-8 / E | pick / cycle guns | |
+| 1-9, 0 / E | pick / cycle guns | |
 | Tab | scoreboard | |
 | Q / Esc | back to the menu | back to the menu |
 

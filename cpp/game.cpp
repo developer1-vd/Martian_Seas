@@ -233,7 +233,8 @@ Input readInput(const Terminal& t) {
 
 // Number keys pick a gun; E cycles to the next one you carry.
 int gunKey(int k, const Player* me) {
-    if (k >= '1' && k < '1' + GUN_COUNT) return k - '1';
+    if (k >= '1' && k <= '9' && k - '1' < GUN_COUNT) return k - '1';
+    if (k == '0' && GUN_COUNT >= 10) return 9;
     if ((k == 'e' || k == 'E') && me)
         for (int i = 1; i < GUN_COUNT; ++i) {
             int g = (me->gun + i) % GUN_COUNT;
@@ -289,11 +290,11 @@ std::vector<std::string> combatHud(const World& w, int myId, const std::string& 
         bool on = g == me->gun;
         RGB gc{kGuns[g].r, kGuns[g].g, kGuns[g].b};
         std::string ammo = me->ammo[g] < 0 ? "\u221e" : std::to_string(me->ammo[g]);
-        guns += (on ? fg(WHITE) + "[" : fg(DIM) + " ") + std::to_string(g + 1) + " " + fg(on ? gc : scale(gc, 0.75f)) +
+        guns += (on ? fg(WHITE) + "[" : fg(DIM) + " ") + std::to_string((g + 1) % 10) + " " + fg(on ? gc : scale(gc, 0.75f)) +
                 kGuns[g].name + " " + fg(on ? WHITE : DIM) + ammo + (on ? "]" : " ") + " ";
     }
     hud.push_back(guns);
-    hud.push_back(fg(DIM) + " WASD move  \u2190\u2192/J L turn  Space fire  1-8/E switch gun  Tab scores  Q menu");
+    hud.push_back(fg(DIM) + " WASD move  \u2190\u2192/J L turn  Space fire  1-9,0/E switch gun  Tab scores  Q menu");
     hud.push_back(fg(RGB{120, 180, 220}) + " " + netInfo);
     return hud;
 }

@@ -2,16 +2,19 @@
 // Every gun in the game, weakest first.
 //
 // Everyone starts with the Bob Gun. The others come from weapon crates on the
-// map; the higher the gun, the rarer its crate. The Black Hole Gun is the best
-// gun you can find. The Owner Gun is only for the owner's account.
+// map; the higher the gun, the rarer its crate. The lasers run from the Dust
+// Spitter (worst) to the Laser Pulsar Gun (best). The Black Hole Gun is the
+// best gun you can find. The Owner Gun is only for the owner's account.
 
 enum Gun : int {
     GUN_BOB,        // weakest: everyone starts with it, never runs out
+    GUN_SPITTER,    // Dust Spitter: the worst laser
     GUN_DUST,       // Dust Pistol
     GUN_REGOLITH,   // Regolith Rifle
     GUN_SCATTER,    // Tharsis Scattergun
     GUN_PLASMA,     // Plasma Repeater
     GUN_RAIL,       // Phobos Railgun
+    GUN_PULSAR,     // Laser Pulsar Gun: the best laser
     GUN_BLACKHOLE,  // best you can find
     GUN_OWNER,      // owner only
     GUN_COUNT
@@ -25,6 +28,7 @@ struct GunInfo {
     float spread;      // radians of random spread
     float range;       // how far a shot reaches
     bool pierce;       // goes through every target in line
+    bool laser;        // draws a laser beam
     float blast;       // radius of the blast where the shot lands (0 = none)
     int blastDamage;
     float pull;        // how hard the blast drags people into its centre
@@ -34,13 +38,15 @@ struct GunInfo {
 };
 
 inline const GunInfo kGuns[GUN_COUNT] = {
-    // name                 dmg  cool  pel spread range pierce blast bdmg pull ammo weight  colour
-    {"Bob Gun",             10, 0.38f, 1, 0.030f, 30, false, 0,    0,   0,    -1,  0,  250, 220,  60},
-    {"Dust Pistol",         18, 0.30f, 1, 0.020f, 35, false, 0,    0,   0,    40, 30,  200, 170, 120},
-    {"Regolith Rifle",      22, 0.16f, 1, 0.025f, 40, false, 0,    0,   0,    60, 25,  170,  80,  50},
-    {"Tharsis Scattergun",  14, 0.70f, 7, 0.140f, 12, false, 0,    0,   0,    16, 18,   95,  95, 105},
-    {"Plasma Repeater",     20, 0.09f, 1, 0.035f, 40, false, 0,    0,   0,    80, 14,   70, 220, 240},
-    {"Phobos Railgun",      95, 1.10f, 1, 0.000f, 60, true,  0,    0,   0,     8,  9,  190, 200, 255},
-    {"Black Hole Gun",      60, 1.40f, 1, 0.000f, 45, false, 2.8f, 70,  1.6f,  4,  4,  150,  60, 220},
-    {"Owner Gun",         1000, 0.10f, 1, 0.000f, 80, true,  3.0f, 1000, 0,   -1,  0,  255, 215,  40},
+    // name                 dmg  cool  pel spread range pierce laser blast bdmg pull ammo weight  colour
+    {"Bob Gun",             10, 0.38f, 1, 0.030f, 30, false, false, 0,    0,   0,    -1,  0,  250, 220,  60},
+    {"Dust Spitter",        12, 0.20f, 1, 0.050f, 16, false, true,  0,    0,   0,    80, 32,  230, 140,  90},
+    {"Dust Pistol",         18, 0.30f, 1, 0.020f, 35, false, false, 0,    0,   0,    40, 30,  200, 170, 120},
+    {"Regolith Rifle",      22, 0.16f, 1, 0.025f, 40, false, false, 0,    0,   0,    60, 25,  170,  80,  50},
+    {"Tharsis Scattergun",  14, 0.70f, 7, 0.140f, 12, false, false, 0,    0,   0,    16, 18,   95,  95, 105},
+    {"Plasma Repeater",     20, 0.09f, 1, 0.035f, 40, false, false, 0,    0,   0,    80, 14,   70, 220, 240},
+    {"Phobos Railgun",      95, 1.10f, 1, 0.000f, 60, true,  true,  0,    0,   0,     8,  9,  190, 200, 255},
+    {"Laser Pulsar Gun",    45, 0.30f, 3, 0.040f, 55, true,  true,  0,    0,   0,    30,  6,  255,  60, 200},
+    {"Black Hole Gun",      60, 1.40f, 1, 0.000f, 45, false, false, 2.8f, 70,  1.6f,  4,  4,  150,  60, 220},
+    {"Owner Gun",         1000, 0.10f, 1, 0.000f, 80, true,  true,  3.0f, 1000, 0,   -1,  0,  255, 215,  40},
 };
