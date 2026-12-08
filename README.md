@@ -43,6 +43,24 @@ Change it and run `make` again.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
 wins. Matches also end after 5-6 minutes.
 
+## Accounts
+
+When the game starts you can **log in**, **create an account** or **play as a
+guest**. An account keeps your stats between games: matches played and won,
+kills, deaths, kill/death ratio, landmarks found on Mars, worlds visited in
+space, and time played. See them under **Account → My stats**, where you can
+also change your password, log out or delete the account. Guests play the same
+game, but nothing is saved.
+
+Accounts are stored on your own computer in `~/.martian_seas/accounts.tsv`
+(only you can read it). Passwords are never saved, only a salted and
+stretched SHA-256 hash of them. Set `MARTIAN_SEAS_HOME` to keep accounts in a
+different folder.
+
+In multiplayer, your stats go to the account you're logged into on your own
+computer. Accounts aren't shared between computers, so another player could
+use the same name as you.
+
 ## Controls
 
 | Key | On foot | In space |

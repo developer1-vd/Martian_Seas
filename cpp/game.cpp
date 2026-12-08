@@ -8,6 +8,7 @@
 #include <sstream>
 #include <thread>
 
+#include "accounts.hpp"
 #include "net.hpp"
 #include "render.hpp"
 #include "space.hpp"
@@ -123,7 +124,7 @@ struct MenuScreen {
     }
 
     // Text entry. Returns false if cancelled.
-    bool ask(const std::string& label, std::string& value) {
+    bool ask(const std::string& label, std::string& value, bool secret = false) {
         for (;;) {
             double start = nowSeconds();
             for (int k : t.poll()) {
@@ -135,7 +136,8 @@ struct MenuScreen {
             std::vector<TextSpan> spans;
             int row = c.h / 2 / 2;
             center(spans, c, row, " " + label + " ", WHITE);
-            std::string box = " " + value + (std::fmod(nowSeconds(), 1.0) < 0.5 ? "_" : " ");
+            std::string shown = secret ? std::string(value.size(), '*') : value;
+            std::string box = " " + shown + (std::fmod(nowSeconds(), 1.0) < 0.5 ? "_" : " ");
             box.resize(std::max<size_t>(box.size(), 30), ' ');
             center(spans, c, row + 2, box, GOLD);
             draw(spans, "Type, then Enter   Esc cancel");
@@ -143,16 +145,68 @@ struct MenuScreen {
         }
     }
 
-    void tell(const std::string& text) {
+    void tell(const std::string& text) { show({text}); }
+
+    // Several lines; the first is the heading. Waits for a key.
+    void show(const std::vector<std::string>& lines) {
         t.poll();
+        size_t widest = 0;
+        for (auto& l : lines) widest = std::max(widest, l.size());
         for (;;) {
             double start = nowSeconds();
             for (int k : t.poll()) { (void)k; return; }
             std::vector<TextSpan> spans;
-            center(spans, c, c.h / 4, " " + text + " ", WHITE);
+            int row = std::max(3, c.h / 2 / 3);
+            for (size_t i = 0; i < lines.size(); ++i) {
+                std::string l = " " + lines[i];
+                l.resize(widest + 2, ' ');
+                center(spans, c, row + int(i), l, i == 0 ? GOLD : WHITE);
+            }
             draw(spans, "Press any key");
             frameWait(start, 20);
         }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Who is playing. Guests play without saving anything.
+// ---------------------------------------------------------------------------
+struct Profile {
+    explicit Profile(AccountStore& s) : store(s) {}
+    AccountStore& store;
+    std::string name = "Guest";
+    bool guest = true;
+    Stats pending;  // earned since the last save
+
+    void save() {
+        if (guest) { pending = Stats(); return; }
+        bool any = pending.kills || pending.deaths || pending.matches || pending.wins || pending.playSeconds > 0 ||
+                   !pending.landmarks.empty() || !pending.planets.empty();
+        std::string err;
+        if (any && store.addStats(name, pending, err)) pending = Stats();
+    }
+};
+
+// Turns what happens to one player in a match into account stats.
+struct MatchTracker {
+    int lastKills = 0, lastDeaths = 0;
+    bool wasOver = false;
+
+    void update(const World& w, int myId, Profile& prof) {
+        if (myId < 0 || size_t(myId) >= w.players.size()) return;
+        const Player& me = w.players[size_t(myId)];
+        if (me.kills < lastKills || me.deaths < lastDeaths) lastKills = lastDeaths = 0;  // new match
+        prof.pending.kills += me.kills - lastKills;
+        prof.pending.deaths += me.deaths - lastDeaths;
+        lastKills = me.kills;
+        lastDeaths = me.deaths;
+        bool over = w.over();
+        if (over && !wasOver) {
+            prof.pending.matches++;
+            if (w.winnerId == myId || (w.mode == Mode::TDM && w.winnerTeam == me.team)) prof.pending.wins++;
+            prof.save();
+        }
+        wasOver = over;
     }
 };
 
@@ -265,7 +319,8 @@ int viewTarget(const World& w, int myId) {
 // ---------------------------------------------------------------------------
 struct Remote { Conn conn; Input input; };
 
-Next runLocal(Terminal& t, Mode mode, const std::string& name, int port, const std::string& greeting) {
+Next runLocal(Terminal& t, Mode mode, Profile& prof, int port, const std::string& greeting) {
+    const std::string& name = prof.name;
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
     w.generate(seed, mode);
@@ -294,6 +349,7 @@ Next runLocal(Terminal& t, Mode mode, const std::string& name, int port, const s
     Next result = Next::Menu;
     double last = nowSeconds(), lastSnap = 0;
     std::vector<Input> inputs;
+    MatchTracker tracker;
 
     for (bool running = true; running;) {
         double start = nowSeconds();
@@ -350,6 +406,14 @@ Next runLocal(Terminal& t, Mode mode, const std::string& name, int port, const s
         inputs[0] = readInput(t);
         for (auto& r : remotes) if (r.conn.playerId >= 0) inputs[size_t(r.conn.playerId)] = r.input;
         w.step(dt, inputs);
+
+        // --- account stats
+        prof.pending.playSeconds += dt;
+        if (mode == Mode::Explore) {
+            for (auto& l : w.landmarks) if (l.found) prof.pending.landmarks.insert(l.name);
+        } else {
+            tracker.update(w, 0, prof);
+        }
 
         if (lfd >= 0 && start - lastSnap > 0.05) {
             lastSnap = start;
@@ -411,13 +475,15 @@ Next runLocal(Terminal& t, Mode mode, const std::string& name, int port, const s
     t.setGameKeys(false);
     for (auto& r : remotes) netClose(r.conn);
     netCloseFd(lfd);
+    prof.save();
     return result;
 }
 
 // ---------------------------------------------------------------------------
 // Joining someone else's game
 // ---------------------------------------------------------------------------
-Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, const std::string& name) {
+Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, Profile& prof) {
+    const std::string& name = prof.name;
     MenuScreen ms(t, bg);
     {
         std::vector<TextSpan> s;
@@ -464,6 +530,7 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, const st
     double last = nowSeconds();
     std::vector<std::string> pending;
     std::string lost;
+    MatchTracker tracker;
 
     for (bool running = true; running;) {
         double start = nowSeconds();
@@ -484,6 +551,8 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, const st
 
         const Player* me = findPlayer(w, myId);
         Input in = readInput(t);
+        prof.pending.playSeconds += dt;
+        tracker.update(w, myId, prof);
         if (me) {
             if (!haveAngle || (me->alive && !wasAlive)) myA = me->a;  // take the server's facing on (re)spawn
             haveAngle = true;
@@ -513,6 +582,7 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, const st
     }
     t.setGameKeys(false);
     netClose(conn);
+    prof.save();
     if (!lost.empty()) ms.tell(lost);
     return Next::Menu;
 }
@@ -520,7 +590,7 @@ Next runJoin(Terminal& t, Space& bg, const std::string& host, int port, const st
 // ---------------------------------------------------------------------------
 // Explore Space
 // ---------------------------------------------------------------------------
-Next runSpace(Terminal& t) {
+Next runSpace(Terminal& t, Profile& prof) {
     Space s;
     t.setGameKeys(true);
     Canvas c;
@@ -537,6 +607,8 @@ Next runSpace(Terminal& t) {
         in.pitch = float(t.held(KEY_UP) - t.held(KEY_DOWN));
         in.brake = t.held(' ');
         s.update(dt, in);
+        prof.pending.playSeconds += dt;
+        for (auto& n : s.foundNames()) prof.pending.planets.insert(n);
         if (s.landed) { result = Next::ToMars; break; }
 
         fitCanvas(t, c, kHud);
@@ -556,7 +628,91 @@ Next runSpace(Terminal& t) {
         frameWait(start);
     }
     t.setGameKeys(false);
+    prof.save();
     return result;
+}
+
+}  // namespace
+
+namespace {
+
+std::string playTime(double s) {
+    int m = int(s / 60);
+    char b[32];
+    std::snprintf(b, sizeof b, "%dh %02dm", m / 60, m % 60);
+    return b;
+}
+
+// Log in, create an account, or play as a guest. Returns false to quit.
+bool welcome(MenuScreen& ms, Profile& prof) {
+    for (;;) {
+        int c = ms.choose("Welcome to Mars", {"Log in", "Create account", "Play as guest", "Quit"});
+        if (c < 0 || c == 3) return false;
+        if (c == 2) { prof.name = "Guest"; prof.guest = true; return true; }
+        std::string name, pw, pw2, err;
+        if (!ms.ask(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)", name)) continue;
+        if (!ms.ask("Password", pw, true)) continue;
+        if (c == 0) {
+            if (!prof.store.login(name, pw, err)) { ms.tell(err); continue; }
+        } else {
+            if (!ms.ask("Type the password again", pw2, true)) continue;
+            if (pw != pw2) { ms.tell("The passwords did not match."); continue; }
+            if (!prof.store.create(name, pw, err)) { ms.tell(err); continue; }
+            ms.tell("Account created. Welcome, " + name + "!");
+        }
+        prof.name = prof.store.canonicalName(name);
+        prof.guest = false;
+        prof.pending = Stats();
+        return true;
+    }
+}
+
+// Returns false when the player logged out (or deleted the account).
+bool accountMenu(MenuScreen& ms, Profile& prof) {
+    if (prof.guest) {
+        int c = ms.choose("Playing as a guest - nothing is saved", {"Log in or create an account", "Back"});
+        return c != 0;
+    }
+    for (;;) {
+        int c = ms.choose("Account: " + prof.name, {"My stats", "Change password", "Log out", "Delete account", "Back"});
+        if (c < 0 || c == 4) return true;
+        std::string err;
+        if (c == 0) {
+            prof.save();
+            const Account* a = prof.store.get(prof.name);
+            if (!a) { ms.tell("Could not read your account."); continue; }
+            const Stats& s = a->stats;
+            char kd[32];
+            std::snprintf(kd, sizeof kd, "%.2f", s.deaths ? double(s.kills) / double(s.deaths) : double(s.kills));
+            ms.show({"Stats for " + a->name,
+                     "",
+                     "Matches played    " + std::to_string(s.matches),
+                     "Matches won       " + std::to_string(s.wins),
+                     "Kills             " + std::to_string(s.kills),
+                     "Deaths            " + std::to_string(s.deaths),
+                     "Kill/death ratio  " + std::string(kd),
+                     "Landmarks found   " + std::to_string(s.landmarks.size()) + " / 8",
+                     "Worlds visited    " + std::to_string(s.planets.size()) + " / 7",
+                     "Time played       " + playTime(s.playSeconds)});
+        } else if (c == 1) {
+            std::string oldPw, newPw, again;
+            if (!ms.ask("Current password", oldPw, true) || !ms.ask("New password", newPw, true) ||
+                !ms.ask("New password again", again, true))
+                continue;
+            if (newPw != again) { ms.tell("The new passwords did not match."); continue; }
+            ms.tell(prof.store.changePassword(prof.name, oldPw, newPw, err) ? "Password changed." : err);
+        } else if (c == 2) {
+            prof.save();
+            return false;
+        } else if (c == 3) {
+            std::string pw;
+            if (!ms.ask("Type your password to delete " + prof.name + " for good", pw, true)) continue;
+            if (!prof.store.remove(prof.name, pw, err)) { ms.tell(err); continue; }
+            prof.pending = Stats();
+            ms.tell("Account deleted.");
+            return false;
+        }
+    }
 }
 
 }  // namespace
@@ -569,42 +725,51 @@ int runGame() {
     }
     Space bg;
     MenuScreen ms(t, bg);
-    std::string name = "Player";
+    AccountStore store;
+    Profile prof(store);
     std::string host = "127.0.0.1";
     std::string portStr = std::to_string(kDefaultPort);
     const std::vector<std::string> modes = {"Free For All", "Team Deathmatch", "Last Man Standing"};
 
+    if (!welcome(ms, prof)) return 0;
     Next next = Next::Menu;
     for (;;) {
-        if (next == Next::ToSpace) { next = runSpace(t); continue; }
-        if (next == Next::ToMars) { next = runLocal(t, Mode::Explore, name, -1, "Touchdown on Mars!"); continue; }
+        if (next == Next::ToSpace) { next = runSpace(t, prof); continue; }
+        if (next == Next::ToMars) { next = runLocal(t, Mode::Explore, prof, -1, "Touchdown on Mars!"); continue; }
         if (next == Next::Quit) return 0;
 
-        int top = ms.choose("Main menu", {"Singleplayer (bots)", "Multiplayer", "Explore Mars", "Explore Space", "Quit"});
+        std::string who = prof.guest ? "Account (guest)" : "Account (" + prof.name + ")";
+        int top = ms.choose("Main menu", {"Singleplayer (bots)", "Multiplayer", "Explore Mars", "Explore Space", who, "Quit"});
         switch (top) {
             case 0: {
                 int m = ms.choose("Singleplayer - pick a mode", modes);
-                if (m >= 0) next = runLocal(t, Mode(m), name, -1, "");
+                if (m >= 0) next = runLocal(t, Mode(m), prof, -1, "");
                 break;
             }
             case 1: {
                 int how = ms.choose("Multiplayer", {"Host a game (bots fill empty slots)", "Join a game"});
                 if (how < 0) break;
-                if (!ms.ask("Your name", name)) break;
-                name = sanitizeName(name);
+                if (prof.guest) {  // guests pick a name for the match; accounts use their own
+                    std::string n = prof.name;
+                    if (!ms.ask("Your name in this game", n)) break;
+                    prof.name = sanitizeName(n);
+                }
                 if (how == 0) {
                     int m = ms.choose("Host - pick a mode", modes);
                     if (m < 0 || !ms.ask("Port", portStr)) break;
-                    next = runLocal(t, Mode(m), name, std::atoi(portStr.c_str()), "");
+                    next = runLocal(t, Mode(m), prof, std::atoi(portStr.c_str()), "");
                 } else {
                     if (!ms.ask("Host address", host) || !ms.ask("Port", portStr)) break;
-                    next = runJoin(t, bg, host, std::atoi(portStr.c_str()), name);
+                    next = runJoin(t, bg, host, std::atoi(portStr.c_str()), prof);
                 }
                 break;
             }
-            case 2: next = runLocal(t, Mode::Explore, name, -1, ""); break;
-            case 3: next = runSpace(t); break;
-            default: return 0;
+            case 2: next = runLocal(t, Mode::Explore, prof, -1, ""); break;
+            case 3: next = runSpace(t, prof); break;
+            case 4:
+                if (!accountMenu(ms, prof) && !welcome(ms, prof)) return 0;
+                break;
+            default: prof.save(); return 0;
         }
     }
 }

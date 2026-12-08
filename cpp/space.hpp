@@ -36,6 +36,7 @@ public:
     float messageT = 0;
     float speed() const;
     int found() const;
+    std::vector<std::string> foundNames() const;
     int total() const { return int(bodies_.size()) - asteroidCount_; }
     std::string nearestInfo() const;
 

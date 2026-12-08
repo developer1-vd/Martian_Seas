@@ -66,6 +66,7 @@ public:
     int teamScore[2] = {0, 0};
     float timeLeft = 0, overTimer = 0, clock = 0;
     std::string winner;
+    int winnerId = -1, winnerTeam = -1;  // who won the last match (-1: nobody / draw)
     float startX = 0, startY = 0;
 
     void generate(uint32_t seed, Mode m);

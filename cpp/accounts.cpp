@@ -1,0 +1,289 @@
+#include "accounts.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// ---------------------------------------------------------------------------
+// SHA-256
+// ---------------------------------------------------------------------------
+namespace {
+const uint32_t K[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+    0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+    0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+
+inline uint32_t rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::vector<uint8_t> m(data, data + len);
+    uint64_t bits = uint64_t(len) * 8;
+    m.push_back(0x80);
+    while (m.size() % 64 != 56) m.push_back(0);
+    for (int i = 7; i >= 0; --i) m.push_back(uint8_t(bits >> (i * 8)));
+    for (size_t off = 0; off < m.size(); off += 64) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = uint32_t(m[off + i * 4]) << 24 | uint32_t(m[off + i * 4 + 1]) << 16 | uint32_t(m[off + i * 4 + 2]) << 8 |
+                   uint32_t(m[off + i * 4 + 3]);
+        for (int i = 16; i < 64; ++i) {
+            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            uint32_t ch = (e & f) ^ (~e & g);
+            uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+            uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = S0 + mj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 4; ++j) out[i * 4 + j] = uint8_t(h[i] >> (24 - j * 8));
+}
+
+std::string hex(const uint8_t* d, size_t n) {
+    static const char* x = "0123456789abcdef";
+    std::string s;
+    for (size_t i = 0; i < n; ++i) { s += x[d[i] >> 4]; s += x[d[i] & 15]; }
+    return s;
+}
+
+// Salted and stretched, so a stolen accounts file is slow to crack.
+std::string hashPassword(const std::string& salt, const std::string& password) {
+    uint8_t buf[32];
+    std::string first = salt + ":" + password;
+    sha256(reinterpret_cast<const uint8_t*>(first.data()), first.size(), buf);
+    for (int i = 0; i < 20000; ++i) {
+        std::string next(reinterpret_cast<char*>(buf), 32);
+        next += salt;
+        sha256(reinterpret_cast<const uint8_t*>(next.data()), next.size(), buf);
+    }
+    return hex(buf, 32);
+}
+
+std::string newSalt() {
+    uint8_t b[16] = {};
+    if (FILE* f = std::fopen("/dev/urandom", "rb")) {
+        if (std::fread(b, 1, sizeof b, f) != sizeof b) std::memset(b, 0, sizeof b);
+        std::fclose(f);
+    }
+    return hex(b, sizeof b);
+}
+
+// Compare without stopping at the first difference.
+bool sameHash(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) diff |= unsigned(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower((unsigned char)c));
+    return s;
+}
+
+std::string joinSet(const std::set<std::string>& s) {
+    std::string out;
+    for (auto& v : s) { if (!out.empty()) out += ','; out += v; }
+    return out;
+}
+
+std::set<std::string> splitSet(const std::string& s) {
+    std::set<std::string> out;
+    std::stringstream ss(s);
+    std::string item;
+    while (std::getline(ss, item, ',')) if (!item.empty()) out.insert(item);
+    return out;
+}
+}  // namespace
+
+// mkdir -p
+void makeDirs(const std::string& dir) {
+    for (size_t i = 1; i <= dir.size(); ++i)
+        if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0700);
+}
+
+// Holds an exclusive lock on the accounts folder while a change is made.
+class FileLock {
+public:
+    explicit FileLock(const std::string& dir) {
+        makeDirs(dir);
+        fd_ = open((dir + "/accounts.lock").c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd_ >= 0) flock(fd_, LOCK_EX);
+    }
+    ~FileLock() { if (fd_ >= 0) { flock(fd_, LOCK_UN); close(fd_); } }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
+
+std::string sha256Hex(const std::string& data) {
+    uint8_t out[32];
+    sha256(reinterpret_cast<const uint8_t*>(data.data()), data.size(), out);
+    return hex(out, 32);
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+AccountStore::AccountStore() {
+    if (const char* custom = std::getenv("MARTIAN_SEAS_HOME")) dir_ = custom;
+    else dir_ = std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.martian_seas";
+    path_ = dir_ + "/accounts.tsv";
+}
+
+Account* AccountStore::find(const std::string& name) {
+    std::string n = lower(name);
+    for (auto& a : accounts_) if (lower(a.name) == n) return &a;
+    return nullptr;
+}
+
+// One account per line, tab separated:
+// name salt hash kills deaths matches wins playSeconds landmarks planets
+bool AccountStore::load(std::string& err) {
+    accounts_.clear();
+    std::ifstream in(path_);
+    if (!in) return true;  // no file yet
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::vector<std::string> f;
+        std::stringstream ss(line);
+        std::string field;
+        while (std::getline(ss, field, '\t')) f.push_back(field);
+        if (f.size() < 3) continue;
+        f.resize(10);
+        Account a;
+        a.name = f[0];
+        a.salt = f[1];
+        a.hash = f[2];
+        a.stats.kills = std::atol(f[3].c_str());
+        a.stats.deaths = std::atol(f[4].c_str());
+        a.stats.matches = std::atol(f[5].c_str());
+        a.stats.wins = std::atol(f[6].c_str());
+        a.stats.playSeconds = std::atof(f[7].c_str());
+        a.stats.landmarks = splitSet(f[8]);
+        a.stats.planets = splitSet(f[9]);
+        accounts_.push_back(a);
+    }
+    if (in.bad()) { err = "could not read " + path_; return false; }
+    return true;
+}
+
+bool AccountStore::save(std::string& err) const {
+    makeDirs(dir_);
+    std::string tmp = path_ + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) { err = "could not write " + tmp; return false; }
+        out << "# Martian Seas accounts. Passwords are stored only as salted hashes.\n";
+        for (auto& a : accounts_) {
+            char nums[128];
+            std::snprintf(nums, sizeof nums, "%ld\t%ld\t%ld\t%ld\t%.0f", a.stats.kills, a.stats.deaths, a.stats.matches,
+                          a.stats.wins, a.stats.playSeconds);
+            out << a.name << '\t' << a.salt << '\t' << a.hash << '\t' << nums << '\t' << joinSet(a.stats.landmarks) << '\t'
+                << joinSet(a.stats.planets) << '\n';
+        }
+        if (!out) { err = "could not write " + tmp; return false; }
+    }
+    chmod(tmp.c_str(), 0600);
+    if (std::rename(tmp.c_str(), path_.c_str()) != 0) { err = "could not save " + path_; return false; }
+    return true;
+}
+
+bool AccountStore::create(const std::string& name, const std::string& password, std::string& err) {
+    if (name.size() < 3 || name.size() > 12) { err = "Name must be 3 to 12 characters."; return false; }
+    for (char c : name)
+        if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') { err = "Use only letters, numbers, _ and -."; return false; }
+    if (lower(name) == "guest" || lower(name) == "player") { err = "That name is reserved."; return false; }
+    if (password.size() < 4) { err = "Password must be at least 4 characters."; return false; }
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    if (find(name)) { err = "That name is taken."; return false; }
+    Account a;
+    a.name = name;
+    a.salt = newSalt();
+    a.hash = hashPassword(a.salt, password);
+    accounts_.push_back(a);
+    return save(err);
+}
+
+bool AccountStore::login(const std::string& name, const std::string& password, std::string& err) {
+    if (!load(err)) return false;
+    Account* a = find(name);
+    // Same message either way, so it does not reveal which names exist.
+    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = "Wrong name or password."; return false; }
+    return true;
+}
+
+bool AccountStore::changePassword(const std::string& name, const std::string& oldPw, const std::string& newPw, std::string& err) {
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    Account* a = find(name);
+    if (!a) { err = "Account not found."; return false; }
+    if (!sameHash(a->hash, hashPassword(a->salt, oldPw))) { err = "Current password is wrong."; return false; }
+    if (newPw.size() < 4) { err = "New password must be at least 4 characters."; return false; }
+    a->salt = newSalt();
+    a->hash = hashPassword(a->salt, newPw);
+    return save(err);
+}
+
+bool AccountStore::remove(const std::string& name, const std::string& password, std::string& err) {
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    Account* a = find(name);
+    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = "Wrong password."; return false; }
+    std::string n = lower(name);
+    accounts_.erase(std::remove_if(accounts_.begin(), accounts_.end(), [&](const Account& x) { return lower(x.name) == n; }),
+                    accounts_.end());
+    return save(err);
+}
+
+bool AccountStore::addStats(const std::string& name, const Stats& d, std::string& err) {
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    Account* a = find(name);
+    if (!a) { err = "Account not found."; return false; }
+    a->stats.kills += d.kills;
+    a->stats.deaths += d.deaths;
+    a->stats.matches += d.matches;
+    a->stats.wins += d.wins;
+    a->stats.playSeconds += d.playSeconds;
+    a->stats.landmarks.insert(d.landmarks.begin(), d.landmarks.end());
+    a->stats.planets.insert(d.planets.begin(), d.planets.end());
+    return save(err);
+}
+
+const Account* AccountStore::get(const std::string& name) {
+    std::string err;
+    load(err);
+    return find(name);
+}
+
+std::string AccountStore::canonicalName(const std::string& name) {
+    const Account* a = get(name);
+    return a ? a->name : name;
+}

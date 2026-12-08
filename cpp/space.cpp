@@ -75,6 +75,12 @@ int Space::found() const {
     return n;
 }
 
+std::vector<std::string> Space::foundNames() const {
+    std::vector<std::string> out;
+    for (auto& b : bodies_) if (b.kind != ASTEROID && b.found) out.push_back(b.name);
+    return out;
+}
+
 std::string Space::nearestInfo() const {
     const Body* best = nullptr;
     float bd = 1e30f;

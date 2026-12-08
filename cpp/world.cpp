@@ -192,6 +192,7 @@ void World::newMatch() {
     timeLeft = mode == Mode::LMS ? 360 : 300;
     overTimer = 0;
     winner.clear();
+    winnerId = winnerTeam = -1;
     feed.clear();
     for (auto& pk : pickups) pk.timer = 0;
     for (auto& p : players) {
@@ -334,13 +335,17 @@ void World::checkWin() {
             const Player* best = &players[0];
             for (auto& p : players) if (p.kills > best->kills) best = &p;
             winner = best->name + " wins with " + std::to_string(best->kills) + " kills!";
+            winnerId = best->id;
             done = true;
         }
     } else if (mode == Mode::TDM) {
         if (teamScore[0] >= kTarget[1] || teamScore[1] >= kTarget[1] || timeLeft <= 0) {
             done = true;
             if (teamScore[0] == teamScore[1]) winner = "It's a draw!";
-            else winner = std::string("Team ") + (teamScore[0] > teamScore[1] ? "Ares" : "Olympus") + " wins!";
+            else {
+                winnerTeam = teamScore[0] > teamScore[1] ? 0 : 1;
+                winner = std::string("Team ") + (winnerTeam == 0 ? "Ares" : "Olympus") + " wins!";
+            }
         }
     } else if (mode == Mode::LMS) {
         int standing = 0;
@@ -348,12 +353,13 @@ void World::checkWin() {
         for (auto& p : players) if (p.alive || p.lives > 0) { standing++; last = &p; }
         if (standing <= 1 || timeLeft <= 0) {
             done = true;
-            if (standing == 1) winner = last->name + " is the last one standing!";
+            if (standing == 1) { winner = last->name + " is the last one standing!"; winnerId = last->id; }
             else {
                 const Player* best = &players[0];
                 for (auto& p : players)
                     if (p.lives > best->lives || (p.lives == best->lives && p.kills > best->kills)) best = &p;
                 winner = "Time! " + best->name + " wins.";
+                winnerId = best->id;
             }
         }
     }
@@ -580,8 +586,8 @@ void World::humanLeave(int id) {
 std::string World::snapshot() const {
     std::string s;
     char buf[256];
-    std::snprintf(buf, sizeof buf, "S %d %.2f %.2f %d %d %.2f\n", int(mode), timeLeft, overTimer, teamScore[0],
-                  teamScore[1], clock);
+    std::snprintf(buf, sizeof buf, "S %d %.2f %.2f %d %d %.2f %d %d\n", int(mode), timeLeft, overTimer, teamScore[0],
+                  teamScore[1], clock, winnerId, winnerTeam);
     s += buf;
     s += "W " + winner + "\n";
     for (auto& p : players) {
@@ -610,7 +616,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
         switch (line[0]) {
             case 'S': {
                 int m;
-                in >> m >> timeLeft >> overTimer >> teamScore[0] >> teamScore[1] >> clock;
+                in >> m >> timeLeft >> overTimer >> teamScore[0] >> teamScore[1] >> clock >> winnerId >> winnerTeam;
                 break;
             }
             case 'W': winner = line.size() > 2 ? line.substr(2) : ""; break;
