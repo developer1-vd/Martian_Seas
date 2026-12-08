@@ -31,6 +31,12 @@ float wallHeight(int type) {
     }
 }
 
+float wallTop(int type) {
+    if (type == EMPTY) return 0;
+    if (type == BORDER) return 1e6f;
+    return wallHeight(type) * 1.6f;
+}
+
 float wrapAngle(float a) {
     while (a > PI) a -= 2 * PI;
     while (a < -PI) a += 2 * PI;
@@ -175,6 +181,7 @@ void World::generate(uint32_t s, Mode m) {
             landmarks.push_back({p.first, p.second, d.kind, d.name, false});
         }
     }
+    placeVehicles(r);
 }
 
 void World::setupPlayers(const std::string& humanName, bool ownerHere) {
@@ -212,9 +219,14 @@ void World::newMatch() {
         p.killedBy = -1;
         spawn(p);
     }
+    for (auto& v : vehicles) {
+        v.x = v.spawnX; v.y = v.spawnY; v.a = v.spawnA; v.z = 0; v.speed = v.vz = 0;
+        v.hp = float(kVehicles[v.kind].hp); v.alive = true; v.respawn = 0;
+        for (int& s : v.seats) s = -1;
+    }
     if (mode == Mode::Explore) {
         Player& p = players[0];
-        p.x = startX; p.y = startY; p.a = -PI / 2;
+        p.x = startX; p.y = startY; p.a = -PI / 2; p.z = 0;
         clock = 40;  // start mid-morning
     }
 }
@@ -238,6 +250,9 @@ void World::spawn(Player& p) {
     }
     p.x = bx; p.y = by;
     p.a = std::atan2(H / 2.0f - by, W / 2.0f - bx);
+    p.z = groundAt(bx, by); p.vz = p.vx = p.vy = 0; p.pitch = 0;
+    p.fuel = 1; p.gliding = false; p.thrusting = false;
+    p.vehicle = p.seat = -1;
     p.hp = 100;
     p.alive = true;
     armPlayer(p);
@@ -288,12 +303,10 @@ bool World::los(float x0, float y0, float x1, float y1) const {
 // Simulation
 // ---------------------------------------------------------------------------
 void World::movePlayer(Player& p, float dx, float dy) {
-    const float r = 0.25f;
-    auto blocked = [&](float x, float y) {
-        return solid(x - r, y - r) || solid(x + r, y - r) || solid(x - r, y + r) || solid(x + r, y + r);
-    };
-    if (!blocked(p.x + dx, p.y)) p.x += dx;
-    if (!blocked(p.x, p.y + dy)) p.y += dy;
+    if (!blockedAt(p.x + dx, p.y, p.z, 0.25f)) p.x += dx;
+    else p.vx = 0;
+    if (!blockedAt(p.x, p.y + dy, p.z, 0.25f)) p.y += dy;
+    else p.vy = 0;
 }
 
 // Everyone starts each life with the Bob Gun; the owner also gets the Owner Gun.
@@ -331,38 +344,81 @@ void World::fire(Player& p) {
     p.shield = 0;  // shooting ends spawn protection
     if (p.ammo[gun] > 0 && --p.ammo[gun] == 0) p.gun = p.bestGun();  // out of ammo: next best gun
 
+    const float eye = p.z + kEye;
     for (int pellet = 0; pellet < g.pellets; ++pellet) {
         float aim = p.a + rng_.uni(-g.spread, g.spread);
-        if (!p.human) aim += rng_.uni(-0.05f, 0.05f);  // bots are not perfect shots
-        float dx = std::cos(aim), dy = std::sin(aim);
-        float wallT = std::min(cast(p.x, p.y, aim), g.range);
-        // Everyone the shot passes through, nearest first.
-        std::vector<std::pair<float, Player*>> hits;
+        float pitch = p.pitch + rng_.uni(-g.spread, g.spread) * 0.6f;
+        if (!p.human) { aim += rng_.uni(-0.05f, 0.05f); pitch += rng_.uni(-0.04f, 0.04f); }  // bots are not perfect shots
+        float cp = std::cos(pitch), sp = std::sin(pitch);
+        float dx = std::cos(aim) * cp, dy = std::sin(aim) * cp, dz = sp;  // 3D direction
+        float wallT = castShot(p.x, p.y, eye, aim, pitch, g.range);
+        // Everyone (and every vehicle) the shot passes through, nearest first.
+        struct Hit { float t; Player* pl; Vehicle* v; };
+        std::vector<Hit> hits;
+        auto test = [&](float cx, float cy, float z0, float h, float rad, float& tOut) {
+            float rx = cx - p.x, ry = cy - p.y;
+            float hlen = std::hypot(dx, dy);
+            if (hlen < 1e-4f) return false;
+            float th = (rx * dx + ry * dy) / (hlen * hlen);  // t where the ray passes closest (2D)
+            if (th < 0.1f || th > wallT) return false;
+            float px = p.x + dx * th - cx, py = p.y + dy * th - cy;
+            if (px * px + py * py > rad * rad) return false;
+            float hz = eye + dz * th;
+            if (hz < z0 - 0.1f || hz > z0 + h + 0.1f) return false;
+            tOut = th;
+            return true;
+        };
         for (auto& q : players) {
             if (!q.alive || !enemies(p, q)) continue;
-            float rx = q.x - p.x, ry = q.y - p.y;
-            float t = rx * dx + ry * dy;
-            float perp = std::fabs(rx * dy - ry * dx);
-            if (t > 0.1f && t < wallT && perp < 0.3f) hits.push_back({t, &q});
+            if (q.vehicle >= 0 && kVehicles[vehicles[size_t(q.vehicle)].kind].armored) continue;
+            float t;
+            if (test(q.x, q.y, q.z, 1.0f, 0.32f, t)) hits.push_back({t, &q, nullptr});
         }
-        std::sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        for (auto& v : vehicles) {
+            if (!v.alive || (v.seats[0] < 0 && v.seats[1] < 0 && v.seats[2] < 0 && v.seats[3] < 0)) continue;
+            bool foe = false;
+            for (int sIdx : v.seats) if (sIdx >= 0 && enemies(p, players[size_t(sIdx)])) foe = true;
+            if (!foe || p.vehicle == v.id) continue;
+            const VehicleInfo& vi = kVehicles[v.kind];
+            float t;
+            if (test(v.x, v.y, v.z, vi.height, vi.radius, t)) hits.push_back({t, nullptr, &v});
+        }
+        std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.t < b.t; });
         float endT = wallT;
-        if (!g.pierce && !hits.empty()) { hits.resize(1); endT = hits[0].first; }
-        for (auto& h : hits) damage(*h.second, g.damage, p, gun);
+        if (!g.pierce && !hits.empty()) { hits.resize(1); endT = hits[0].t; }
+        for (auto& h : hits) {
+            if (h.pl) damage(*h.pl, g.damage, p, gun);
+            else if (h.v->alive) {
+                h.v->hp -= g.damage;
+                p.hitMark = 0.15f;
+                if (h.v->hp <= 0) destroyVehicle(*h.v, &p);
+            }
+        }
 
-        float ex = p.x + dx * (endT - 0.05f), ey = p.y + dy * (endT - 0.05f);
-        if (g.laser) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun});
+        float et = endT - 0.05f;
+        float ex = p.x + dx * et, ey = p.y + dy * et, ez = eye + dz * et;
+        if (g.laser) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun, ez, eye});
         if (g.blast > 0) {
-            effects.push_back({gun == GUN_BLACKHOLE ? FX_IMPLODE : FX_BLAST, ex, ey, ex, ey, 0.6f, gun});
+            effects.push_back({gun == GUN_BLACKHOLE ? FX_IMPLODE : FX_BLAST, ex, ey, ex, ey, 0.6f, gun, ez, ez});
             for (auto& q : players) {
                 if (!q.alive || !enemies(p, q)) continue;
-                float d = std::hypot(q.x - ex, q.y - ey);
-                if (d > g.blast || !los(ex, ey, q.x, q.y)) continue;
-                if (g.pull > 0 && d > 0.01f) {  // the black hole drags you in
+                float d = std::sqrt((q.x - ex) * (q.x - ex) + (q.y - ey) * (q.y - ey) + (q.z + 0.5f - ez) * (q.z + 0.5f - ez));
+                if (d > g.blast || !los3(ex, ey, ez, q.x, q.y, q.z + 0.5f)) continue;
+                if (g.pull > 0 && d > 0.01f && q.vehicle < 0) {  // the black hole drags you in
                     float k = std::min(d, g.pull * (1 - d / g.blast) + 0.2f) / d;
                     movePlayer(q, (ex - q.x) * k, (ey - q.y) * k);
                 }
                 damage(q, int(g.blastDamage * (1 - 0.5f * d / g.blast)), p, gun);
+            }
+            for (auto& v : vehicles) {
+                if (!v.alive) continue;
+                float d = std::hypot(v.x - ex, v.y - ey);
+                if (d > g.blast + kVehicles[v.kind].radius) continue;
+                bool foe = false;
+                for (int sIdx : v.seats) if (sIdx >= 0 && enemies(p, players[size_t(sIdx)])) foe = true;
+                if (!foe) continue;
+                v.hp -= g.blastDamage;
+                if (v.hp <= 0) destroyVehicle(v, &p);
             }
         }
     }
@@ -375,11 +431,15 @@ void World::kill(Player& v, Player* k, int gun) {
     v.deaths++;
     v.respawn = 3;
     v.killedBy = k ? k->id : -1;
+    leaveVehicle(v);
+    v.gliding = false;
     if (mode == Mode::LMS) v.lives--;
     if (k) {
         k->kills++;
         if (mode == Mode::TDM) teamScore[k->team]++;
-        addFeed(k->name + " " + verbs[rng_.range(0, 5)] + " " + v.name + " [" + kGuns[gun].name + "]");
+        const char* how = gun >= 0 ? kGuns[gun].name : kVehicles[std::clamp(-1 - gun, 0, VEH_COUNT - 1)].name;
+        if (gun < 0) addFeed(k->name + " ran over " + v.name + " [" + how + "]");
+        else addFeed(k->name + " " + verbs[rng_.range(0, 5)] + " " + v.name + " [" + how + "]");
     }
     if (mode == Mode::LMS && v.lives <= 0) addFeed(v.name + " is out!");
 }
@@ -464,19 +524,15 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (in.useAngle) p.a = in.angle;
         else p.a += in.turn * dt * 2.4f;
         p.a = wrapAngle(p.a);
-        float mv = std::clamp(in.move, -1.0f, 1.0f), st = std::clamp(in.strafe, -1.0f, 1.0f);
-        float len = std::hypot(mv, st);
-        if (len > 1) { mv /= len; st /= len; }
-        const float speed = mode == Mode::Explore ? 4.0f : 3.4f;
-        float c = std::cos(p.a), s = std::sin(p.a);
-        float ox = p.x, oy = p.y;
-        movePlayer(p, (c * mv - s * st) * speed * dt, (s * mv + c * st) * speed * dt);
-        p.walk += std::hypot(p.x - ox, p.y - oy) * 2.5f;
+        p.pitch = std::clamp(in.pitch, -1.45f, 1.45f);
+        if (in.use) enterOrExit(p);
+        if (p.vehicle < 0) movePerson(p, in, dt);
+        if (!p.alive) continue;  // a hard landing can kill
         if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.owner)) p.gun = in.gun;
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
 
         for (auto& pk : pickups) {
-            if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.6f) continue;
+            if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.7f || p.z > 0.9f) continue;
             if (pk.gun < 0) {
                 if (p.hp >= 100) continue;
                 p.hp = std::min(100, p.hp + 50);
@@ -490,11 +546,12 @@ void World::step(float dt, std::vector<Input>& inputs) {
             }
         }
         for (auto& l : landmarks)
-            if (!l.found && std::hypot(l.x - p.x, l.y - p.y) < 2.5f) {
+            if (!l.found && std::hypot(l.x - p.x, l.y - p.y) < 3.0f) {
                 l.found = true;
                 addFeed("Discovered: " + l.name, 6);
             }
     }
+    for (auto& v : vehicles) stepVehicle(v, dt, inputs);
     checkWin();
 }
 
@@ -558,7 +615,7 @@ void World::botThink(Player& p, Input& in, float dt) {
             if (d > 22) continue;
             float off = std::fabs(wrapAngle(std::atan2(q.y - p.y, q.x - p.x) - p.a));
             bool aware = off < 1.2f || d < 4 || (q.flash > 0 && d < 15) || q.id == p.enemy;
-            if (!aware || !los(p.x, p.y, q.x, q.y)) continue;
+            if (!aware || !los3(p.x, p.y, p.z + kEye, q.x, q.y, q.z + 0.6f)) continue;
             if (d < bd) { bd = d; best = q.id; }
         }
         if (best >= 0 && best != p.enemy) {
@@ -579,6 +636,8 @@ void World::botThink(Player& p, Input& in, float dt) {
         float na = turnToward(p.a, trueA + p.aimErr, 2.6f * dt);
         in.angle = na;
         float d = std::hypot(q.x - p.x, q.y - p.y);
+        in.pitch = std::atan2(q.z + 0.55f - (p.z + kEye), std::max(d, 0.1f)) + p.aimErr * 0.3f;
+        if (p.strafeT > 1.4f && p.fuel > 0.6f) in.up = true;  // a jetpack hop now and then
         in.move = d > 7 ? 1.0f : d < 3 ? -0.6f : 0.0f;
         if (p.strafeT <= 0) { p.strafeDir = rng_.range(0, 1) ? 1 : -1; p.strafeT = rng_.uni(0.5f, 1.6f); }
         in.strafe = p.strafeDir * 0.8f;
@@ -632,6 +691,7 @@ void World::botThink(Player& p, Input& in, float dt) {
     in.angle = turnToward(p.a, want, 4.5f * dt);
     in.move = std::fabs(wrapAngle(want - in.angle)) < 0.7f ? 1.0f : 0.15f;
 
+    if (p.z > 0.05f && p.vz == 0 && p.path.size() > 0) in.move = 1.0f;  // walk off wall tops
     if (p.stuckT > 1.2f) {
         if (std::hypot(p.x - p.lastX, p.y - p.lastY) < 0.3f) { p.hasGoal = false; p.path.clear(); }
         p.stuckT = 0;
@@ -661,6 +721,7 @@ void World::humanLeave(int id) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
     addFeed(p.name + " left");
+    leaveVehicle(p);
     p.human = false;
     p.name = botNames_[size_t(id - 1) % botNames_.size()];
 }
@@ -680,6 +741,9 @@ std::string World::snapshot() const {
                       int(p.human), p.hp, int(p.alive), p.x, p.y, p.a, p.team, p.kills, p.deaths, p.lives, p.flash,
                       p.hurt, p.hitMark, p.shield, p.respawn, p.killedBy, p.gun, int(p.owner));
         s += buf;
+        std::snprintf(buf, sizeof buf, " %.3f %.3f %.2f %d %d %d %.2f %.2f %d", p.z, p.pitch, p.fuel, int(p.gliding),
+                      p.vehicle, p.seat, p.walk, p.glideSpeed, int(p.thrusting));
+        s += buf;
         for (int g = 0; g < GUN_COUNT; ++g) s += " " + std::to_string(p.ammo[g]);
         s += " " + p.name + "\n";
     }
@@ -688,7 +752,14 @@ std::string World::snapshot() const {
         s += buf;
     }
     for (auto& e : effects) {
-        std::snprintf(buf, sizeof buf, "X %d %.2f %.2f %.2f %.2f %.2f %d\n", e.kind, e.x, e.y, e.x0, e.y0, e.ttl, e.gun);
+        std::snprintf(buf, sizeof buf, "X %d %.2f %.2f %.2f %.2f %.2f %d %.2f %.2f\n", e.kind, e.x, e.y, e.x0, e.y0, e.ttl,
+                      e.gun, e.z, e.z0);
+        s += buf;
+    }
+    for (auto& v : vehicles) {
+        std::snprintf(buf, sizeof buf, "V %d %d %.3f %.3f %.3f %.3f %.2f %.1f %d %.1f %d %d %d %d %.2f %.2f\n", v.id, v.kind,
+                      v.x, v.y, v.z, v.a, v.speed, v.hp, int(v.alive), v.respawn, v.seats[0], v.seats[1], v.seats[2],
+                      v.seats[3], v.wheel, v.steer);
         s += buf;
     }
     for (auto& f : feed) {
@@ -725,6 +796,10 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 in >> p.gun >> owner;
                 p.owner = owner;
                 for (int g = 0; g < GUN_COUNT; ++g) in >> p.ammo[g];
+                int gliding = 0, thrust = 0;
+                in >> p.z >> p.pitch >> p.fuel >> gliding >> p.vehicle >> p.seat >> p.walk >> p.glideSpeed >> thrust;
+                p.gliding = gliding;
+                p.thrusting = thrust;
                 in >> p.name;
                 p.gun = std::clamp(p.gun, 0, GUN_COUNT - 1);
                 p.human = human;
@@ -741,9 +816,21 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             }
             case 'X': {
                 Effect e{};
-                in >> e.kind >> e.x >> e.y >> e.x0 >> e.y0 >> e.ttl >> e.gun;
+                in >> e.kind >> e.x >> e.y >> e.x0 >> e.y0 >> e.ttl >> e.gun >> e.z >> e.z0;
                 e.gun = std::clamp(e.gun, 0, GUN_COUNT - 1);
                 effects.push_back(e);
+                break;
+            }
+            case 'V': {
+                Vehicle v;
+                int alive = 1;
+                in >> v.id >> v.kind >> v.x >> v.y >> v.z >> v.a >> v.speed >> v.hp >> alive >> v.respawn >> v.seats[0] >>
+                    v.seats[1] >> v.seats[2] >> v.seats[3] >> v.wheel >> v.steer;
+                if (v.id < 0 || v.id > 64) break;
+                v.kind = std::clamp(v.kind, 0, VEH_COUNT - 1);
+                v.alive = alive;
+                if (size_t(v.id) >= vehicles.size()) vehicles.resize(size_t(v.id) + 1);
+                vehicles[size_t(v.id)] = v;
                 break;
             }
             case 'F': {

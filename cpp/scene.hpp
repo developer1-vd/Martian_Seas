@@ -1,0 +1,73 @@
+#pragma once
+// The two 3D scenes: the surface of Mars (every combat mode and Explore Mars)
+// and Explore Space. Both draw into the supersampled target in gfx.
+#include <vector>
+
+#include "gfx.hpp"
+#include "space.hpp"
+#include "world.hpp"
+
+enum CamMode { CAM_FIRST, CAM_SHOULDER, CAM_CHASE, CAM_ORBIT, CAM_TOP, CAM_COUNT };
+const char* camName(int mode);
+enum SpaceCam { SCAM_COCKPIT, SCAM_CHASE, SCAM_ORBIT, SCAM_COUNT };
+const char* spaceCamName(int mode);
+
+struct Particle {
+    Vector3 p, v;
+    float life, maxLife, size;
+    Color c;
+    bool additive;
+};
+
+class SurfaceView {
+public:
+    ~SurfaceView();
+    void build(const World& w);  // after World::generate
+    // yaw/pitch: where the viewer is looking (their aim)
+    void render(const World& w, int viewId, int camMode, float yaw, float pitch, float time, float dt);
+    Camera3D camera{};
+    bool built = false;
+    float orbitYaw = 0;
+    Texture2D minimap{};
+    int mapW = 0, mapH = 0;
+    SceneLight light;
+
+private:
+    Mesh ground_{};
+    Mesh walls_[6]{};
+    bool hasWalls_[6]{};
+    std::vector<Mesh> boulderMeshes_;
+    struct Boulder { float x, y, rot, sx, sy, sz; int mesh; };
+    std::vector<Boulder> boulders_;
+    std::vector<Particle> particles_;
+    Mesh moonMesh_[2]{};
+    Texture2D moonTex_{};
+    float puff_ = 0;
+    void clear();
+    void computeCamera(const World& w, int viewId, int camMode, float yaw, float pitch, float time);
+    void setLight(const World& w);
+    void drawPlayers(const World& w, int viewId, int camMode, float time);
+    void drawEffects(const World& w);
+    void updateParticles(const World& w, float dt);
+    void drawParticles();
+    void drawViewModel(const World& w, int viewId, float time);
+    void drawSkyBodies(float time);
+};
+
+class SpaceView {
+public:
+    ~SpaceView();
+    void build(const Space& s);
+    void render(const Space& s, int camMode, float time, bool showShip, float thrust, float dt);
+    Camera3D camera{};
+    bool built = false;
+    float orbitYaw = 0;
+
+private:
+    std::vector<Texture2D> tex_;     // per body (0 = none)
+    std::vector<Mesh> lumpy_;        // per body: moons and asteroids get their own shape
+    std::vector<int> lumpyIndex_;
+    Mesh ring_{};
+    Texture2D ringTex_{}, diskTex_{}, moonTex_{};
+    void clear();
+};

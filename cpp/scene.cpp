@@ -1,0 +1,915 @@
+// The 3D scenes: the surface of Mars and Explore Space.
+#include "scene.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "models.hpp"
+#include "rlgl.h"
+#include "rng.hpp"
+
+#if defined(_WIN32)
+#define MS_GLAPI __stdcall
+#else
+#define MS_GLAPI
+#endif
+extern "C" void MS_GLAPI glClear(unsigned int mask);  // only used to clear depth before the gun is drawn
+
+const char* camName(int m) {
+    static const char* n[] = {"First person", "Over the shoulder", "Chase", "Orbit", "Top down"};
+    return n[std::clamp(m, 0, CAM_COUNT - 1)];
+}
+const char* spaceCamName(int m) {
+    static const char* n[] = {"Cockpit", "Chase", "Orbit"};
+    return n[std::clamp(m, 0, SCAM_COUNT - 1)];
+}
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Noise
+// ---------------------------------------------------------------------------
+float vnoise3(float x, float y, float z) {
+    int ix = int(std::floor(x)), iy = int(std::floor(y)), iz = int(std::floor(z));
+    float fx = x - ix, fy = y - iy, fz = z - iz;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    auto l = [](float a, float b, float t) { return a + (b - a) * t; };
+    float c[2][2][2];
+    for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b)
+            for (int d = 0; d < 2; ++d) c[a][b][d] = hash3(ix + a, iy + b, iz + d);
+    return l(l(l(c[0][0][0], c[1][0][0], fx), l(c[0][1][0], c[1][1][0], fx), fy),
+             l(l(c[0][0][1], c[1][0][1], fx), l(c[0][1][1], c[1][1][1], fx), fy), fz);
+}
+float fbm3(Vector3 p, int oct) {
+    float v = 0, a = 0.5f;
+    for (int i = 0; i < oct; ++i) { v += a * vnoise3(p.x, p.y, p.z); p = Vector3Scale(p, 2.03f); a *= 0.5f; }
+    return v / (1 - std::pow(0.5f, float(oct)));
+}
+float fbm2(float x, float y, int oct) {
+    float v = 0, a = 0.5f;
+    for (int i = 0; i < oct; ++i) { v += a * vnoise(x, y); x *= 2.03f; y *= 2.03f; a *= 0.5f; }
+    return v;
+}
+float smooth(float a, float b, float x) {
+    float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+Vector3 lerp3(Vector3 a, Vector3 b, float t) { return Vector3Lerp(a, b, t); }
+Color lerpC(Color a, Color b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return {(unsigned char)(a.r + (b.r - a.r) * t), (unsigned char)(a.g + (b.g - a.g) * t), (unsigned char)(a.b + (b.b - a.b) * t),
+            (unsigned char)(a.a + (b.a - a.a) * t)};
+}
+
+float rockBump(Vector3 n, unsigned seed) { return 0.78f + 0.4f * fbm3(Vector3Add(Vector3Scale(n, 1.7f), {seed * 7.1f, seed * 3.3f, 0}), 3); }
+float moonBump(Vector3 n, unsigned seed) {
+    float b = 0.72f + 0.42f * fbm3(Vector3Add(Vector3Scale(n, 1.3f), {seed * 5.7f, 1.3f, seed * 2.1f}), 4);
+    // a couple of big craters
+    for (int i = 0; i < 4; ++i) {
+        Vector3 c = Vector3Normalize({hash3(int(seed), i, 1) - 0.5f, hash3(int(seed), i, 2) - 0.5f, hash3(int(seed), i, 3) - 0.5f});
+        float d = Vector3Distance(n, c), r = 0.25f + 0.2f * hash3(int(seed), i, 4);
+        if (d < r) b -= 0.1f * (1 - (d / r) * (d / r));
+        else if (d < r * 1.25f) b += 0.03f;
+    }
+    return b;
+}
+
+// Sphere texture u,v -> the direction it maps to (matches buildSphere).
+Vector3 sphereDir(float u, float v) {
+    float theta = v * PI, phi = (1 - u) * 2 * PI;
+    return {std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi)};
+}
+
+Texture2D moonTexture() {
+    const int W = 512, H = 256;
+    Image img = GenImageColor(W, H, BLACK);
+    Color* px = (Color*)img.data;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            Vector3 n = sphereDir((x + 0.5f) / W, (y + 0.5f) / H);
+            float k = 0.45f + 0.45f * fbm3(Vector3Scale(n, 6), 5);
+            float c = fbm3(Vector3Add(Vector3Scale(n, 14), {9, 9, 9}), 2);
+            if (c > 0.68f) k *= 0.75f;
+            px[y * W + x] = rgba(int(150 * k), int(132 * k), int(118 * k));
+        }
+    return finishTexture(img, true);
+}
+
+// ---------------------------------------------------------------------------
+// Building non-indexed meshes
+// ---------------------------------------------------------------------------
+struct MB {
+    std::vector<float> v, n, t;
+    void vert(Vector3 p, Vector3 nn, Vector2 uv) {
+        v.insert(v.end(), {p.x, p.y, p.z});
+        n.insert(n.end(), {nn.x, nn.y, nn.z});
+        t.insert(t.end(), {uv.x, uv.y});
+    }
+    void quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 nn, Vector2 ta, Vector2 tb, Vector2 tc, Vector2 td) {
+        Vector3 cr = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+        if (Vector3DotProduct(cr, nn) >= 0) {
+            vert(a, nn, ta); vert(b, nn, tb); vert(c, nn, tc);
+            vert(a, nn, ta); vert(c, nn, tc); vert(d, nn, td);
+        } else {
+            vert(a, nn, ta); vert(c, nn, tc); vert(b, nn, tb);
+            vert(a, nn, ta); vert(d, nn, td); vert(c, nn, tc);
+        }
+    }
+    bool empty() const { return v.empty(); }
+    Mesh upload() {
+        Mesh m{};
+        m.vertexCount = int(v.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc(unsigned(v.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc(unsigned(n.size() * sizeof(float)));
+        m.texcoords = (float*)MemAlloc(unsigned(t.size() * sizeof(float)));
+        std::copy(v.begin(), v.end(), m.vertices);
+        std::copy(n.begin(), n.end(), m.normals);
+        std::copy(t.begin(), t.end(), m.texcoords);
+        UploadMesh(&m, false);
+        return m;
+    }
+};
+
+constexpr float kBorderTop = 5.2f;
+float renderTop(int c) { return c == BORDER ? kBorderTop : wallTop(c); }
+
+// The ground: flat where you play, rising into hills beyond the border.
+float terrainHeight(float x, float y, int W, int H) {
+    float out = std::max(std::max(-x, x - W), std::max(-y, y - H));
+    if (out <= 0.5f) return 0;
+    float hills = 5 + 26 * fbm2(x * 0.018f + 3.1f, y * 0.018f + 7.7f, 5);
+    float dunes = 1.2f * std::sin(x * 0.11f + 2 * fbm2(x * 0.05f, y * 0.05f, 2)) ;
+    return smooth(0.5f, 28, out) * (hills + dunes) + out * 0.05f;
+}
+
+Color teamColor(const World& w, const Player& p) {
+    if (w.mode == Mode::TDM) return p.team == 0 ? Color{230, 90, 50, 255} : Color{70, 140, 240, 255};
+    static const Color pal[] = {{240, 190, 60, 255}, {220, 70, 70, 255}, {80, 170, 240, 255}, {110, 210, 110, 255},
+                                {200, 110, 230, 255}, {240, 140, 60, 255}, {70, 210, 200, 255}, {235, 235, 235, 255}};
+    return pal[p.id % 8];
+}
+
+Matrix basisMatrix(Vector3 pos, Vector3 fwd, Vector3 up, Vector3 right) {
+    Matrix m = MatrixIdentity();
+    m.m0 = fwd.x; m.m1 = fwd.y; m.m2 = fwd.z;
+    m.m4 = up.x; m.m5 = up.y; m.m6 = up.z;
+    m.m8 = right.x; m.m9 = right.y; m.m10 = right.z;
+    m.m12 = pos.x; m.m13 = pos.y; m.m14 = pos.z;
+    return m;
+}
+
+// A unit cylinder (base at 0, height 1) stretched from a to b.
+Matrix stretch(Vector3 a, Vector3 b, float radius) {
+    Vector3 d = Vector3Subtract(b, a);
+    float len = Vector3Length(d);
+    if (len < 1e-4f) return MatrixScale(0, 0, 0);
+    Vector3 dir = Vector3Scale(d, 1 / len);
+    Vector3 axis = Vector3CrossProduct({0, 1, 0}, dir);
+    float ang = std::acos(std::clamp(dir.y, -1.0f, 1.0f));
+    Matrix rot = Vector3Length(axis) < 1e-5f ? (dir.y > 0 ? MatrixIdentity() : MatrixRotateX(PI)) : MatrixRotate(Vector3Normalize(axis), ang);
+    return MatrixMultiply(MatrixMultiply(MatrixScale(radius, len, radius), rot), MatrixTranslate(a.x, a.y, a.z));
+}
+
+}  // namespace
+
+// ===========================================================================
+// Surface
+// ===========================================================================
+SurfaceView::~SurfaceView() { clear(); }
+
+void SurfaceView::clear() {
+    if (!built) return;
+    UnloadMesh(ground_);
+    for (int i = 0; i < 6; ++i) if (hasWalls_[i]) UnloadMesh(walls_[i]);
+    for (auto& m : boulderMeshes_) UnloadMesh(m);
+    boulderMeshes_.clear();
+    UnloadMesh(moonMesh_[0]); UnloadMesh(moonMesh_[1]);
+    UnloadTexture(moonTex_);
+    UnloadTexture(minimap);
+    built = false;
+}
+
+void SurfaceView::build(const World& w) {
+    clear();
+    const int W = w.W, H = w.H;
+    // Walls: one mesh per kind; only faces you can see are made.
+    MB mb[6];
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            int c = w.cell(x, y);
+            if (c == EMPTY || c == ROCK) continue;
+            float h = renderTop(c);
+            MB& m = mb[c];
+            const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
+            for (int k = 0; k < 4; ++k) {
+                int nx = x + dx[k], ny = y + dy[k];
+                bool outside = nx < 0 || ny < 0 || nx >= W || ny >= H;
+                float nh = outside ? kBorderTop : renderTop(w.cell(nx, ny));
+                if (w.cell(nx, ny) == ROCK) nh = 0;  // boulders do not hide walls
+                if (nh >= h) continue;
+                float lo = nh;
+                // the shared edge
+                float ax, ay, bx, by;
+                if (dx[k] == 1) { ax = x + 1.f; ay = float(y); bx = x + 1.f; by = y + 1.f; }
+                else if (dx[k] == -1) { ax = float(x); ay = float(y); bx = float(x); by = y + 1.f; }
+                else if (dy[k] == 1) { ax = float(x); ay = y + 1.f; bx = x + 1.f; by = y + 1.f; }
+                else { ax = float(x); ay = float(y); bx = x + 1.f; by = float(y); }
+                float u0 = (dx[k] != 0 ? ay : ax) * 0.5f, u1 = (dx[k] != 0 ? by : bx) * 0.5f;
+                Vector3 nn{float(dx[k]), 0, float(dy[k])};
+                m.quad({ax, lo, ay}, {bx, lo, by}, {bx, h, by}, {ax, h, ay}, nn, {u0, -lo * 0.5f}, {u1, -lo * 0.5f}, {u1, -h * 0.5f},
+                       {u0, -h * 0.5f});
+            }
+            m.quad({float(x), h, float(y)}, {x + 1.f, h, float(y)}, {x + 1.f, h, y + 1.f}, {float(x), h, y + 1.f}, {0, 1, 0},
+                   {x * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, (y + 1) * 0.5f}, {x * 0.5f, (y + 1) * 0.5f});
+        }
+    for (int i = 0; i < 6; ++i) {
+        hasWalls_[i] = !mb[i].empty();
+        if (hasWalls_[i]) walls_[i] = mb[i].upload();
+    }
+
+    // Boulders for rock cells: lumpy, each turned and sized a little differently.
+    for (unsigned s = 0; s < 5; ++s) boulderMeshes_.push_back(buildSphere(10, 16, rockBump, s + 1));
+    boulders_.clear();
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (w.cell(x, y) == ROCK) {
+                float j = hash2(x, y);
+                boulders_.push_back({x + 0.5f + (j - 0.5f) * 0.1f, y + 0.5f + (hash2(y, x) - 0.5f) * 0.1f, j * 6.28f,
+                                     0.62f + 0.08f * hash2(x + 7, y), 0.85f + 0.12f * hash2(x, y + 9), 0.62f + 0.08f * hash2(x + 3, y + 5),
+                                     int(hash2(x + 1, y + 1) * 5) % 5});
+            }
+
+    // Ground heightfield
+    {
+        const float pad = 120, step = 2;
+        int nx = int((W + 2 * pad) / step) + 1, ny = int((H + 2 * pad) / step) + 1;
+        Mesh m{};
+        m.vertexCount = nx * ny;
+        m.triangleCount = (nx - 1) * (ny - 1) * 2;
+        m.vertices = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+        m.normals = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+        m.texcoords = (float*)MemAlloc(m.vertexCount * 2 * sizeof(float));
+        m.indices = (unsigned short*)MemAlloc(m.triangleCount * 3 * sizeof(unsigned short));
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                float x = -pad + i * step, y = -pad + j * step;
+                float h = terrainHeight(x, y, W, H);
+                int k = j * nx + i;
+                m.vertices[k * 3] = x; m.vertices[k * 3 + 1] = h; m.vertices[k * 3 + 2] = y;
+                float hx = terrainHeight(x + 0.5f, y, W, H) - terrainHeight(x - 0.5f, y, W, H);
+                float hy = terrainHeight(x, y + 0.5f, W, H) - terrainHeight(x, y - 0.5f, W, H);
+                Vector3 n = Vector3Normalize({-hx, 1, -hy});
+                m.normals[k * 3] = n.x; m.normals[k * 3 + 1] = n.y; m.normals[k * 3 + 2] = n.z;
+                m.texcoords[k * 2] = x / 3; m.texcoords[k * 2 + 1] = y / 3;
+            }
+        int t = 0;
+        for (int j = 0; j < ny - 1; ++j)
+            for (int i = 0; i < nx - 1; ++i) {
+                unsigned short a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                m.indices[t++] = a; m.indices[t++] = c; m.indices[t++] = b;
+                m.indices[t++] = b; m.indices[t++] = c; m.indices[t++] = d;
+            }
+        UploadMesh(&m, false);
+        ground_ = m;
+    }
+
+    moonMesh_[0] = buildSphere(24, 40, moonBump, 11);
+    moonMesh_[1] = buildSphere(24, 40, moonBump, 22);
+    moonTex_ = moonTexture();
+
+    // Minimap
+    {
+        const int S = 4;
+        Image img = GenImageColor(W * S, H * S, BLANK);
+        Color* px = (Color*)img.data;
+        for (int y = 0; y < H * S; ++y)
+            for (int x = 0; x < W * S; ++x) {
+                int c = w.cell(x / S, y / S);
+                Color col = c == EMPTY ? Color{120, 62, 38, 200} : c == ROCK ? Color{80, 40, 26, 230} : c == METAL ? Color{170, 172, 180, 240}
+                            : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? Color{60, 28, 18, 240} : Color{30, 14, 10, 240};
+                px[y * W * S + x] = col;
+            }
+        minimap = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(minimap, TEXTURE_FILTER_BILINEAR);
+        mapW = W; mapH = H;
+    }
+    particles_.clear();
+    built = true;
+}
+
+void SurfaceView::setLight(const World& w) {
+    float el, az;
+    if (w.mode == Mode::Explore) {
+        float tod = std::fmod(w.clock / 240.0f + 0.25f, 1.0f);
+        float ang = (tod - 0.25f) * 2 * PI;  // 6:00 sunrise, 18:00 sunset
+        el = std::asin(std::sin(ang) * 0.95f);
+        az = ang * 0.5f + 0.6f;
+    } else {
+        el = 0.62f; az = 2.2f;
+    }
+    Vector3 toSun{std::cos(az) * std::cos(el), std::sin(el), std::sin(az) * std::cos(el)};
+    float day = smooth(-0.12f, 0.22f, std::sin(el));
+    float low = 1 - smooth(0.05f, 0.5f, std::sin(el));  // sunrise / sunset tint
+    light.space = false;
+    light.night = 1 - day;
+    light.skySun = Vector3Negate(toSun);
+    // At night the light comes softly from high up (Phobos, stars and the Milky Way).
+    Vector3 moonDir{-0.3f, -0.9f, 0.3f};
+    light.sunDir = Vector3Normalize(lerp3(moonDir, Vector3Negate(toSun), day));
+    Vector3 dayCol = lerp3({1.0f, 0.92f, 0.8f}, {1.0f, 0.62f, 0.38f}, low);
+    light.sunColor = lerp3({0.16f, 0.18f, 0.28f}, dayCol, day);
+    light.ambient = lerp3({0.08f, 0.09f, 0.15f}, {0.42f, 0.31f, 0.26f}, day);
+    light.skyTop = lerp3({0.01f, 0.012f, 0.03f}, lerp3({0.52f, 0.38f, 0.29f}, {0.3f, 0.22f, 0.26f}, low), day);
+    light.skyHorizon = lerp3({0.04f, 0.035f, 0.06f}, lerp3({0.86f, 0.67f, 0.5f}, {0.85f, 0.5f, 0.32f}, low), day);
+    light.fogColor = Vector3Scale(light.skyHorizon, 0.92f);
+    light.fogDensity = 0.011f;
+}
+
+void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw, float pitch, float time) {
+    const Player& p = w.players[size_t(viewId)];
+    Vector3 fwd{std::cos(yaw) * std::cos(pitch), std::sin(pitch), std::sin(yaw) * std::cos(pitch)};
+    Vector3 right{-std::sin(yaw), 0, std::cos(yaw)};
+    Vector3 up{0, 1, 0};
+    Vector3 eye = to3(p.x, p.y, p.z + (p.gliding ? 0.45f : kEye));
+    const Vehicle* veh = nullptr;
+    if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
+        veh = &w.vehicles[size_t(p.vehicle)];
+        Vector3 so = seatOffset(veh->kind, std::max(0, p.seat));
+        so.y += 0.75f;
+        eye = Vector3Transform(so, place(veh->x, veh->y, veh->z, veh->a));
+    }
+    if (!p.alive) eye = to3(p.x, p.y, p.z + 0.3f);
+    Vector3 center = veh ? to3(veh->x, veh->y, veh->z + 0.8f) : to3(p.x, p.y, p.z + 0.6f);
+    Vector3 pos = eye, target = Vector3Add(eye, fwd), pivot = eye;
+    camera.fovy = 72;
+    switch (mode) {
+        case CAM_FIRST: break;
+        case CAM_SHOULDER:
+            pivot = Vector3Add(Vector3Add(eye, Vector3Scale(right, 0.5f)), {0, 0.15f, 0});
+            pos = Vector3Subtract(pivot, Vector3Scale(fwd, 1.8f));
+            target = Vector3Add(pivot, Vector3Scale(fwd, 12));
+            camera.fovy = 65;
+            break;
+        case CAM_CHASE: {
+            float dist = veh ? (veh->kind == VEH_SUV ? 6.0f : 5.0f) : 3.4f;
+            pivot = Vector3Add(center, {0, veh ? 0.9f : 0.5f, 0});
+            pos = Vector3Add(Vector3Subtract(pivot, Vector3Scale(fwd, dist)), {0, 0.8f, 0});
+            target = Vector3Add(pivot, Vector3Scale(fwd, 6));
+            camera.fovy = 68;
+            break;
+        }
+        case CAM_ORBIT: {
+            float d = veh ? 7.0f : 4.5f;
+            pivot = center;
+            pos = Vector3Add(center, {std::cos(orbitYaw) * d, 1.6f + 0.6f * std::sin(time * 0.2f), std::sin(orbitYaw) * d});
+            target = Vector3Add(center, {0, 0.2f, 0});
+            camera.fovy = 60;
+            break;
+        }
+        case CAM_TOP:
+            pivot = center;
+            pos = Vector3Add(center, {-std::cos(yaw) * 4.0f, 16, -std::sin(yaw) * 4.0f});
+            target = center;
+            camera.fovy = 60;
+            break;
+    }
+    // Keep the camera out of walls and above the ground.
+    if (mode != CAM_FIRST) {
+        Vector3 d = Vector3Subtract(pos, pivot);
+        float len = Vector3Length(d);
+        if (len > 1e-3f) {
+            float hd = std::hypot(d.x, d.z);
+            float ang = std::atan2(d.z, d.x), pt = std::atan2(d.y, hd);
+            float hit = w.castShot(pivot.x, pivot.z, pivot.y, ang, pt, len + 0.3f);
+            if (hit < len + 0.3f) pos = Vector3Add(pivot, Vector3Scale(d, std::max(0.25f, hit - 0.3f) / len));
+        }
+        pos.y = std::max(pos.y, w.groundAt(pos.x, pos.z, 0.1f) + 0.25f);
+    }
+    camera.position = pos;
+    camera.target = target;
+    camera.up = up;
+    camera.projection = CAMERA_PERSPECTIVE;
+}
+
+void SurfaceView::drawSkyBodies(float time) {
+    // Phobos races across the sky; Deimos drifts slowly.
+    struct M { int i; float az, el, dist, r; Color c; } moons[2] = {
+        {0, time * 0.02f + 1.0f, 0.45f + 0.25f * std::sin(time * 0.013f), 330, 3.4f, {200, 185, 170, 255}},
+        {1, -time * 0.004f + 3.2f, 0.75f, 340, 1.5f, {215, 200, 185, 255}},
+    };
+    SceneLight ml = light;
+    ml.fogDensity = 0;
+    ml.sunDir = Vector3Normalize(light.skySun);
+    ml.sunColor = {1, 0.95f, 0.9f};
+    ml.ambient = Vector3Scale(light.skyHorizon, 0.9f);  // daylight washes the dark side out
+    gfx.applyLight(ml, camera.position);
+    for (auto& m : moons) {
+        Vector3 dir{std::cos(m.az) * std::cos(m.el), std::sin(m.el), std::sin(m.az) * std::cos(m.el)};
+        Vector3 p = Vector3Add(camera.position, Vector3Scale(dir, m.dist));
+        gfx.drawTextured(moonMesh_[m.i], TRS(p, {0.3f, time * 0.01f, 0.2f}, {m.r * 1.3f, m.r, m.r}), moonTex_, m.c, 0.1f);
+    }
+    gfx.applyLight(light, camera.position);
+}
+
+void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float time) {
+    for (const auto& p : w.players) {
+        if (!p.alive) continue;
+        if (p.id == viewId && camMode == CAM_FIRST) continue;
+        AstroPose pose;
+        pose.time = time + p.id;
+        pose.walk = p.walk;
+        static float lastWalk[World::kMaxPlayers] = {}, moving[World::kMaxPlayers] = {};
+        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
+        float dw = p.walk - lastWalk[id];
+        lastWalk[id] = p.walk;
+        moving[id] += (std::clamp(dw * 20, 0.0f, 1.0f) - moving[id]) * 0.2f;
+        pose.moving = moving[id];
+        pose.aimPitch = p.pitch;
+        pose.gliding = p.gliding;
+        pose.thrusting = p.thrusting;
+        pose.airborne = p.z > w.groundAt(p.x, p.y) + 0.05f;
+        pose.team = teamColor(w, p);
+        pose.gun = p.gun;
+        pose.hurt = p.hurt;
+        pose.shield = p.shield;
+        pose.showGun = w.mode != Mode::Explore;
+        Matrix base = place(p.x, p.y, p.z, p.a);
+        if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
+            const Vehicle& v = w.vehicles[size_t(p.vehicle)];
+            if (kVehicles[v.kind].armored) continue;  // inside the SUV
+            pose.seated = true;
+            pose.moving = 0;
+            pose.showGun = p.seat != 0 && w.mode != Mode::Explore;
+            Vector3 so = seatOffset(v.kind, std::max(0, p.seat));
+            Matrix vb = place(v.x, v.y, v.z, v.a);
+            base = MatrixMultiply(MatrixTranslate(so.x, so.y, so.z), vb);
+        }
+        drawAstronaut(pose, base);
+        if (p.flash > 0 && !p.gliding && pose.showGun) {
+            float cp = std::cos(p.pitch);
+            Vector3 m = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
+            const GunInfo& g = kGuns[p.gun];
+            BeginBlendMode(BLEND_ADDITIVE);
+            DrawBillboard(camera, gfx.glow, m, 0.6f, Color{g.r, g.g, g.b, 255});
+            EndBlendMode();
+        }
+    }
+    // spawn shields
+    BeginBlendMode(BLEND_ALPHA);
+    for (const auto& p : w.players)
+        if (w.mode != Mode::Explore && p.alive && p.shield > 0 && p.vehicle < 0 && !(p.id == viewId && camMode == CAM_FIRST))
+            gfx.draw(gfx.sphereLow, TRS(to3(p.x, p.y, p.z + 0.5f), {0, time, 0}, {0.7f, 0.75f, 0.7f}), {110, 200, 255, 60}, 0.8f);
+    EndBlendMode();
+}
+
+void SurfaceView::drawEffects(const World& w) {
+    BeginBlendMode(BLEND_ADDITIVE);
+    rlDisableDepthMask();
+    for (const auto& e : w.effects) {
+        const GunInfo& g = kGuns[std::clamp(e.gun, 0, GUN_COUNT - 1)];
+        Color c{g.r, g.g, g.b, 255};
+        if (e.kind == FX_BEAM) {
+            float k = std::clamp(e.ttl / 0.25f, 0.0f, 1.0f);
+            Vector3 a = to3(e.x0, e.y0, e.z0 - 0.08f), b = to3(e.x, e.y, e.z);
+            Color cc = c;
+            cc.a = (unsigned char)(255 * k);
+            gfx.draw(gfx.cylinder, stretch(a, b, 0.035f * k + 0.01f), cc, 1);
+            gfx.draw(gfx.cylinder, stretch(a, b, 0.012f), {255, 255, 255, (unsigned char)(255 * k)}, 1);
+            DrawBillboard(camera, gfx.glow, b, 0.8f * k, cc);
+        } else {
+            float k = std::clamp(e.ttl / 0.6f, 0.0f, 1.0f);
+            Vector3 p = to3(e.x, e.y, e.z);
+            if (e.kind == FX_IMPLODE) {
+                float r = 0.3f + 2.4f * k;
+                gfx.draw(gfx.sphereLow, TRS(p, {0, k * 6, 0}, {r, r, r}), {150, 60, 220, (unsigned char)(160 * k)}, 1);
+                gfx.draw(gfx.sphereLow, TRS(p, {0, 0, 0}, {r * 1.3f, 0.05f, r * 1.3f}), {200, 120, 255, (unsigned char)(200 * k)}, 1);
+                DrawBillboard(camera, gfx.glow, p, 3 * k + 0.5f, {120, 40, 200, 255});
+            } else {
+                float r = 0.3f + 3.0f * (1 - k);
+                gfx.draw(gfx.sphereLow, TRS(p, {0, 0, 0}, {r, r, r}), {255, 150, 50, (unsigned char)(200 * k)}, 1);
+                DrawBillboard(camera, gfx.glow, p, r * 3, {255, 200, 120, (unsigned char)(255 * k)});
+            }
+        }
+    }
+    rlEnableDepthMask();
+    EndBlendMode();
+}
+
+void SurfaceView::updateParticles(const World& w, float dt) {
+    puff_ += dt;
+    bool emit = puff_ > 1.0f / 40;
+    if (emit) puff_ = 0;
+    auto add = [&](Vector3 p, Vector3 v, float life, float size, Color c, bool add) {
+        if (particles_.size() < 1500) particles_.push_back({p, v, life, life, size, c, add});
+    };
+    if (emit) {
+        for (const auto& p : w.players) {
+            if (!p.alive || !p.thrusting || p.vehicle >= 0) continue;
+            float bx = p.x - std::cos(p.a) * 0.22f, by = p.y - std::sin(p.a) * 0.22f;
+            for (int s = -1; s <= 1; s += 2) {
+                Vector3 at = to3(bx - std::sin(p.a) * 0.08f * s, by + std::cos(p.a) * 0.08f * s, p.z + 0.38f);
+                add(at, {GetRandomValue(-10, 10) / 60.0f, -2.5f, GetRandomValue(-10, 10) / 60.0f}, 0.35f, 0.35f, {255, 150, 60, 255}, true);
+            }
+            if (p.z - w.groundAt(p.x, p.y) < 2.0f)  // the jet kicks up dust
+                add(to3(p.x, p.y, w.groundAt(p.x, p.y) + 0.1f), {GetRandomValue(-60, 60) / 60.0f, 0.3f, GetRandomValue(-60, 60) / 60.0f},
+                    1.2f, 0.8f, {170, 110, 80, 120}, false);
+        }
+        for (const auto& v : w.vehicles) {
+            if (!v.alive) continue;
+            const VehicleInfo& vi = kVehicles[v.kind];
+            float back = -vi.radius;
+            Vector3 at = to3(v.x + std::cos(v.a) * back, v.y + std::sin(v.a) * back, v.z + 0.15f);
+            if (!vi.flies && std::fabs(v.speed) > 2)
+                add(at, {GetRandomValue(-30, 30) / 60.0f, 0.6f, GetRandomValue(-30, 30) / 60.0f}, 1.4f, 0.7f + std::fabs(v.speed) * 0.05f,
+                    {175, 110, 75, 110}, false);
+            if (vi.flies && v.driver() >= 0 && v.z - w.groundAt(v.x, v.y) < 3)
+                add(to3(v.x, v.y, w.groundAt(v.x, v.y) + 0.1f), {GetRandomValue(-90, 90) / 60.0f, 0.2f, GetRandomValue(-90, 90) / 60.0f},
+                    1.0f, 1.0f, {175, 115, 80, 90}, false);
+        }
+    }
+    for (auto& q : particles_) {
+        q.life -= dt;
+        q.p = Vector3Add(q.p, Vector3Scale(q.v, dt));
+        q.v = Vector3Scale(q.v, 1 - 1.5f * dt);
+    }
+    particles_.erase(std::remove_if(particles_.begin(), particles_.end(), [](const Particle& q) { return q.life <= 0; }), particles_.end());
+}
+
+void SurfaceView::drawParticles() {
+    rlDisableDepthMask();
+    for (int pass = 0; pass < 2; ++pass) {
+        BeginBlendMode(pass == 0 ? BLEND_ALPHA : BLEND_ADDITIVE);
+        for (auto& q : particles_) {
+            if (q.additive != (pass == 1)) continue;
+            float k = q.life / q.maxLife;
+            Color c = q.c;
+            c.a = (unsigned char)(c.a * (q.additive ? k : k * (1 - k) * 4 > 1 ? 1 : k * (1 - k) * 4));
+            float size = q.additive ? q.size * (0.5f + k * 0.5f) : q.size * (1.5f - k);
+            DrawBillboard(camera, gfx.glow, q.p, size, c);
+        }
+        EndBlendMode();
+    }
+    rlEnableDepthMask();
+}
+
+void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
+    const Player& p = w.players[size_t(viewId)];
+    if (!p.alive || p.gliding || w.mode == Mode::Explore) return;
+    if (p.vehicle >= 0 && p.seat == 0) return;  // hands on the wheel
+    rlDrawRenderBatchActive();
+    glClear(0x00000100);  // GL_DEPTH_BUFFER_BIT: the gun is never inside a wall
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    float bob = std::sin(p.walk * 3) * 0.012f, sway = std::cos(p.walk * 1.5f) * 0.01f;
+    float recoil = p.flash > 0 ? p.flash * 0.6f : 0;
+    Vector3 at = camera.position;
+    at = Vector3Add(at, Vector3Scale(fwd, 0.3f - recoil * 0.5f));
+    at = Vector3Add(at, Vector3Scale(right, 0.19f + sway));
+    at = Vector3Add(at, Vector3Scale(up, -0.17f + bob + recoil * 0.1f));
+    Matrix m = MatrixMultiply(MatrixScale(0.48f, 0.48f, 0.48f), basisMatrix(at, fwd, up, right));
+    Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f), m);
+    drawGunModel(p.gun, gunM, time, p.flash);
+    // gloved hand on the grip, sleeve going back
+    gfx.draw(gfx.cube, MatrixMultiply(TRS({0.0f, -0.08f, 0.0f}, {0, 0, -0.25f}, {0.09f, 0.08f, 0.08f}), gunM), {88, 84, 80, 255});
+    gfx.draw(gfx.cube, MatrixMultiply(TRS({-0.25f, -0.15f, 0.02f}, {0, 0.1f, 0.15f}, {0.4f, 0.11f, 0.11f}), gunM), {236, 234, 228, 255});
+    Color tc = teamColor(w, p);
+    gfx.draw(gfx.cube, MatrixMultiply(TRS({-0.08f, -0.13f, 0.02f}, {0, 0.1f, 0.15f}, {0.05f, 0.12f, 0.12f}), gunM), tc);
+}
+
+void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, float pitch, float time, float dt) {
+    if (!built) build(w);
+    orbitYaw += dt * 0.35f;
+    setLight(w);
+    computeCamera(w, viewId, camMode, yaw, pitch, time);
+    updateParticles(w, dt);
+
+    gfx.beginScene(BLACK);
+    rlSetClipPlanes(0.04, 1500);
+    BeginMode3D(camera);
+    gfx.applyLight(light, camera.position);
+    gfx.drawSky(camera.position, light);
+    Vector3 sunDir = light.sunDir;
+    drawSkyBodies(time);
+    (void)sunDir;
+
+    gfx.drawTextured(ground_, MatrixIdentity(), gfx.sand);
+    for (int c : {METAL, CLIFF, BORDER})
+        if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? Color{220, 205, 200, 255} : WHITE);
+    for (auto& b : boulders_)
+        gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock);
+
+    for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, 0, hash2(int(l.x), int(l.y)) * 6.28f), time);
+    for (const auto& pk : w.pickups)
+        if (pk.timer <= 0) drawPickup(pk.gun, place(pk.x, pk.y, 0, 0), time);
+    const Player& viewer = w.players[size_t(viewId)];
+    for (const auto& v : w.vehicles) {
+        if (!v.alive && v.respawn <= 12) continue;
+        Matrix vm = place(v.x, v.y, v.z, v.a);
+        if (camMode == CAM_FIRST && viewer.vehicle == v.id && kVehicles[v.kind].armored) {
+            // from the driver's seat you see the bonnet through the windscreen
+            gfx.draw(gfx.cube, MatrixMultiply(TRS({0.75f, 0.7f, 0}, {0, 0, -0.08f}, {0.6f, 0.08f, 1.05f}), vm), {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
+            continue;
+        }
+        drawVehicle(v, vm, time, !v.alive);
+    }
+    drawPlayers(w, viewId, camMode, time);
+
+    // glass last, see-through from both sides
+    if (hasWalls_[GLASS]) {
+        rlDisableBackfaceCulling();
+        BeginBlendMode(BLEND_ALPHA);
+        gfx.drawTextured(walls_[GLASS], MatrixIdentity(), gfx.glass, WHITE, 0.1f);
+        EndBlendMode();
+        rlEnableBackfaceCulling();
+    }
+    drawEffects(w);
+    drawParticles();
+    if (camMode == CAM_FIRST) drawViewModel(w, viewId, time);
+    EndMode3D();
+    gfx.endScene();
+}
+
+// ===========================================================================
+// Space
+// ===========================================================================
+namespace {
+
+struct Palette { Color a, b, c; };
+
+Color mixC(Color a, Color b, float t) { return lerpC(a, b, t); }
+
+Texture2D planetTexture(int style, uint32_t seed) {
+    const int W = 512, H = 256;
+    Rng r(seed);
+    auto rc = [&](int lo, int hi) { return (unsigned char)r.range(lo, hi); };
+    Palette pal{{rc(150, 240), rc(100, 220), rc(60, 200), 255}, {rc(60, 200), rc(50, 160), rc(40, 160), 255},
+                {rc(180, 255), rc(170, 250), rc(150, 240), 255}};
+    float off = float(seed % 1000);
+    Image img = GenImageColor(W, H, BLACK);
+    Color* px = (Color*)img.data;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            Vector3 n = sphereDir((x + 0.5f) / W, (y + 0.5f) / H);
+            Vector3 q = Vector3Add(n, {off, off * 0.7f, off * 0.3f});
+            float lat = std::asin(std::clamp(n.y, -1.0f, 1.0f));
+            Color c;
+            switch (style) {
+                case STYLE_GAS: {
+                    float turb = fbm3(Vector3Scale(q, 3), 5);
+                    float band = 0.5f + 0.5f * std::sin(lat * 14 + turb * 5);
+                    float band2 = 0.5f + 0.5f * std::sin(lat * 31 + turb * 3);
+                    c = mixC(mixC(pal.a, pal.b, band), pal.c, band2 * 0.35f);
+                    // a great storm
+                    float sd = Vector3Distance(n, Vector3Normalize({0.7f, -0.35f, 0.6f}));
+                    if (sd < 0.22f) c = mixC(c, {220, 120, 80, 255}, (1 - sd / 0.22f) * (0.6f + 0.4f * turb));
+                    break;
+                }
+                case STYLE_ICE: {
+                    float h = fbm3(Vector3Scale(q, 4), 5);
+                    c = mixC({170, 200, 225, 255}, {245, 250, 255, 255}, h);
+                    float crack = std::fabs(fbm3(Vector3Scale(q, 7), 4) - 0.5f);
+                    if (crack < 0.018f) c = {90, 140, 190, 255};
+                    break;
+                }
+                case STYLE_LAVA: {
+                    float h = fbm3(Vector3Scale(q, 4), 5);
+                    c = mixC({28, 22, 22, 255}, {70, 55, 50, 255}, h);
+                    float vein = std::fabs(fbm3(Vector3Scale(q, 5), 4) - 0.5f);
+                    if (vein < 0.035f) c = mixC({255, 220, 90, 255}, {230, 70, 20, 255}, vein / 0.035f);
+                    break;
+                }
+                case STYLE_OCEAN: {
+                    float h = fbm3(Vector3Scale(q, 2.5f), 6);
+                    if (h > 0.56f) c = mixC({70, 120, 50, 255}, {150, 120, 80, 255}, (h - 0.56f) * 5);
+                    else c = mixC({10, 30, 90, 255}, {30, 90, 160, 255}, h / 0.56f);
+                    if (std::fabs(lat) > 1.2f + 0.1f * fbm3(Vector3Scale(q, 6), 2)) c = {235, 240, 245, 255};
+                    float cloud = fbm3(Vector3Add(Vector3Scale(q, 5), {50, 0, 0}), 5);
+                    if (cloud > 0.55f) c = mixC(c, WHITE, std::min(1.0f, (cloud - 0.55f) * 5));
+                    break;
+                }
+                default: {  // rocky
+                    float h = fbm3(Vector3Scale(q, 4), 6);
+                    c = mixC(mixC(pal.b, {90, 85, 80, 255}, 0.5f), mixC(pal.a, {200, 190, 175, 255}, 0.4f), h);
+                    float cr = fbm3(Vector3Scale(q, 12), 2);
+                    if (cr > 0.66f) c = mixC(c, BLACK, 0.3f);
+                    break;
+                }
+            }
+            px[y * W + x] = c;
+        }
+    return finishTexture(img, true);
+}
+
+Vector3 atmoColor(const Body& b) {
+    switch (b.style) {
+        case STYLE_GAS: return {0.9f, 0.75f, 0.55f};
+        case STYLE_ICE: return {0.6f, 0.8f, 1.0f};
+        case STYLE_LAVA: return {1.0f, 0.4f, 0.1f};
+        case STYLE_OCEAN: return {0.4f, 0.65f, 1.0f};
+        default: return {0.6f, 0.5f, 0.4f};
+    }
+}
+
+Vector3 v3(V3 a) { return {a.x, a.y, a.z}; }
+
+}  // namespace
+
+SpaceView::~SpaceView() { clear(); }
+
+void SpaceView::clear() {
+    if (!built) return;
+    for (auto& t : tex_) if (t.id && t.id != gfx.mars.id && t.id != moonTex_.id) UnloadTexture(t);
+    for (auto& m : lumpy_) UnloadMesh(m);
+    tex_.clear(); lumpy_.clear(); lumpyIndex_.clear();
+    UnloadMesh(ring_);
+    UnloadTexture(ringTex_); UnloadTexture(diskTex_); UnloadTexture(moonTex_);
+    built = false;
+}
+
+void SpaceView::build(const Space& s) {
+    clear();
+    moonTex_ = moonTexture();
+    for (unsigned i = 0; i < 6; ++i) lumpy_.push_back(buildSphere(10, 16, moonBump, 300 + i));  // asteroid shapes
+    lumpy_.push_back(buildSphere(32, 48, moonBump, 11));  // Phobos
+    lumpy_.push_back(buildSphere(32, 48, moonBump, 22));  // Deimos
+    for (const auto& b : s.bodies()) {
+        Texture2D t{};
+        int li = -1;
+        if (b.kind == BODY_MARS) t = gfx.mars;
+        else if (b.kind == BODY_MOON) { t = moonTex_; li = b.seed == 11 ? 6 : 7; }
+        else if (b.kind == BODY_ASTEROID) { t = moonTex_; li = int(b.seed % 6); }
+        else if (b.kind == BODY_PLANET) t = planetTexture(b.style, b.seed);
+        tex_.push_back(t);
+        lumpyIndex_.push_back(li);
+    }
+    ring_ = buildRing(1.0f, 2.0f, 128);
+    {
+        Image img = GenImageColor(512, 4, BLANK);
+        Color* px = (Color*)img.data;
+        for (int x = 0; x < 512; ++x) {
+            float u = x / 511.0f;
+            float band = 0.55f + 0.45f * std::sin(u * 60 + std::sin(u * 13) * 3) * std::sin(u * 23);
+            float a = smooth(0.0f, 0.08f, u) * smooth(1.0f, 0.85f, u) * band;
+            if (u > 0.55f && u < 0.6f) a *= 0.15f;  // a gap
+            for (int y = 0; y < 4; ++y) px[y * 512 + x] = rgba(int(210 + 30 * band), int(190 + 20 * band), int(160 + 20 * band), int(a * 230));
+        }
+        ringTex_ = finishTexture(img, false);
+    }
+    {
+        Image img = GenImageColor(512, 4, BLANK);
+        Color* px = (Color*)img.data;
+        for (int x = 0; x < 512; ++x) {
+            float u = x / 511.0f;  // 0 inner (hottest) .. 1 outer
+            Color c = u < 0.3f ? lerpC({255, 250, 235, 255}, {255, 190, 90, 255}, u / 0.3f) : lerpC({255, 190, 90, 255}, {200, 60, 30, 255}, (u - 0.3f) / 0.7f);
+            float a = smooth(0.0f, 0.04f, u) * (1 - u) * (0.75f + 0.25f * std::sin(u * 90));
+            c.a = (unsigned char)(255 * std::clamp(a, 0.0f, 1.0f));
+            for (int y = 0; y < 4; ++y) px[y * 512 + x] = c;
+        }
+        diskTex_ = finishTexture(img, false);
+    }
+    built = true;
+}
+
+void SpaceView::render(const Space& s, int camMode, float time, bool showShip, float thrust, float dt) {
+    if (!built) build(s);
+    orbitYaw += dt * 0.3f;
+    Vector3 pos = v3(s.pos()), fwd = v3(s.forward());
+    float yaw = s.yaw(), pitch = s.pitch();
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Matrix shipM = MatrixMultiply(MatrixMultiply(MatrixRotateZ(pitch), MatrixRotateY(yaw - PI / 2)), MatrixTranslate(pos.x, pos.y, pos.z));
+
+    camera.up = {0, 1, 0};
+    camera.fovy = 65;
+    camera.projection = CAMERA_PERSPECTIVE;
+    if (!showShip || camMode == SCAM_COCKPIT) {
+        camera.position = Vector3Add(Vector3Add(pos, Vector3Scale(fwd, showShip ? 2.4f : 0)), Vector3Scale(up, showShip ? 0.55f : 0));
+        camera.target = Vector3Add(camera.position, fwd);
+        camera.up = up;
+    } else if (camMode == SCAM_CHASE) {
+        camera.position = Vector3Add(Vector3Subtract(pos, Vector3Scale(fwd, 16)), Vector3Scale(up, 4.5f));
+        camera.target = Vector3Add(pos, Vector3Scale(fwd, 20));
+        camera.up = up;
+    } else {
+        camera.position = Vector3Add(pos, {std::cos(orbitYaw) * 18, 5 + 3 * std::sin(time * 0.15f), std::sin(orbitYaw) * 18});
+        camera.target = pos;
+    }
+    Vector3 cam = camera.position;
+
+    SceneLight L;
+    L.space = true;
+    L.ambient = {0.035f, 0.035f, 0.05f};
+    L.sunColor = {1.15f, 1.08f, 0.98f};
+    L.fogDensity = 0;
+    L.sunDir = Vector3Normalize(Vector3Subtract(cam, v3(Space::sunPos())));
+
+    gfx.beginScene(BLACK);
+    rlSetClipPlanes(0.3, 30000);
+    BeginMode3D(camera);
+    gfx.applyLight(L, cam);
+    gfx.drawSky(cam, L);
+
+    // Far bodies are pulled closer (and shrunk to match) so the depth buffer copes.
+    auto squeeze = [&](Vector3 c, float r, Vector3& outC, float& outR) {
+        Vector3 d = Vector3Subtract(c, cam);
+        float dist = Vector3Length(d);
+        const float near = 6000;
+        if (dist < near) { outC = c; outR = r; return dist; }
+        float nd = near + 20000 * (1 - std::exp(-(dist - near) / 40000));
+        outC = Vector3Add(cam, Vector3Scale(d, nd / dist));
+        outR = r * nd / dist;
+        return dist;
+    };
+    // draw far to near
+    const auto& bodies = s.bodies();
+    std::vector<int> order(bodies.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = int(i);
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        return Vector3Distance(v3(bodies[size_t(a)].c), cam) > Vector3Distance(v3(bodies[size_t(b)].c), cam);
+    });
+    Vector3 sun = v3(Space::sunPos());
+    for (int i : order) {
+        const Body& b = bodies[size_t(i)];
+        Vector3 c;
+        float r;
+        squeeze(v3(b.c), b.r, c, r);
+        SceneLight bl = L;
+        bl.sunDir = Vector3Normalize(Vector3Subtract(v3(b.c), sun));
+        gfx.applyLight(bl, cam);
+        float spin = time * b.spin;
+        switch (b.kind) {
+            case BODY_SUN: {
+                gfx.draw(gfx.sphere, TRS(c, {0, 0, 0}, {r, r, r}), {255, 244, 214, 255}, 1);
+                BeginBlendMode(BLEND_ADDITIVE);
+                rlDisableDepthMask();
+                DrawBillboard(camera, gfx.glow, c, r * 7, {255, 150, 60, 200});
+                DrawBillboard(camera, gfx.glow, c, r * 3.2f, {255, 230, 180, 255});
+                rlEnableDepthMask();
+                EndBlendMode();
+                break;
+            }
+            case BODY_BLACKHOLE: {
+                BeginBlendMode(BLEND_ADDITIVE);
+                rlDisableDepthMask();
+                DrawBillboard(camera, gfx.glow, c, r * 9, {120, 60, 200, 120});
+                rlDisableBackfaceCulling();
+                gfx.drawTextured(ring_, TRS(c, {0.35f, spin * 3, 0.15f}, {r * 1.4f, r, r * 1.4f}), diskTex_, WHITE, 1);
+                // light bent over the top of the hole: a disk seen edge on, facing you
+                Vector3 toCam = Vector3Normalize(Vector3Subtract(cam, c));
+                float yawc = std::atan2(toCam.x, toCam.z);
+                gfx.drawTextured(ring_, MatrixMultiply(MatrixMultiply(MatrixScale(r * 0.75f, r, r * 0.75f), MatrixRotateX(PI / 2)),
+                                                       MatrixMultiply(MatrixRotateY(yawc), MatrixTranslate(c.x, c.y, c.z))),
+                                 diskTex_, {255, 220, 180, 200}, 1);
+                rlEnableBackfaceCulling();
+                rlEnableDepthMask();
+                EndBlendMode();
+                gfx.draw(gfx.sphere, TRS(c, {0, 0, 0}, {r, r, r}), BLACK, 1);
+                break;
+            }
+            case BODY_MARS:
+            case BODY_PLANET: {
+                Vector3 ac = b.kind == BODY_MARS ? Vector3{0.95f, 0.6f, 0.4f} : atmoColor(b);
+                float atmo = b.kind == BODY_MARS ? 0.5f : (b.style == STYLE_ROCKY ? 0.25f : 0.8f);
+                float em = b.style == STYLE_LAVA && b.kind == BODY_PLANET ? 0.12f : 0.0f;
+                SetShaderValue(gfx.planet, gfx.plAtmo, &atmo, SHADER_UNIFORM_FLOAT);
+                SetShaderValue(gfx.planet, gfx.plAtmoColor, &ac, SHADER_UNIFORM_VEC3);
+                SetShaderValue(gfx.planet, gfx.plEmissive, &em, SHADER_UNIFORM_FLOAT);
+                gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].texture = tex_[size_t(i)];
+                gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+                float tilt = b.kind == BODY_MARS ? 0.44f : (b.seed % 100) / 300.0f;
+                DrawMesh(gfx.sphere, gfx.planetMat, TRS(c, {tilt, spin, 0}, {r, r, r}));
+                if (b.ring) {
+                    rlDisableBackfaceCulling();
+                    BeginBlendMode(BLEND_ALPHA);
+                    gfx.drawTextured(ring_, TRS(c, {tilt + 0.1f, 0, 0.1f}, {r * 1.25f, r, r * 1.25f}), ringTex_, WHITE, 0.15f);
+                    EndBlendMode();
+                    rlEnableBackfaceCulling();
+                }
+                break;
+            }
+            default: {  // moons and asteroids
+                float zero = 0;
+                SetShaderValue(gfx.planet, gfx.plAtmo, &zero, SHADER_UNIFORM_FLOAT);
+                SetShaderValue(gfx.planet, gfx.plEmissive, &zero, SHADER_UNIFORM_FLOAT);
+                gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].texture = tex_[size_t(i)];
+                gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].color = b.kind == BODY_MOON ? Color{205, 190, 175, 255} : Color{170, 160, 150, 255};
+                int li = lumpyIndex_[size_t(i)];
+                float sq = b.kind == BODY_MOON && b.seed == 11 ? 1.35f : 1.15f;  // Phobos is a potato
+                DrawMesh(lumpy_[size_t(std::max(0, li))], gfx.planetMat, TRS(c, {b.seed * 0.7f, spin + b.seed, 0.3f}, {r * sq, r, r}));
+                break;
+            }
+        }
+    }
+    if (showShip && camMode != SCAM_COCKPIT) {
+        SceneLight sl = L;
+        sl.sunDir = Vector3Normalize(Vector3Subtract(pos, sun));
+        gfx.applyLight(sl, cam);
+        drawShip(shipM, thrust, time);
+    }
+    EndMode3D();
+    gfx.endScene();
+}

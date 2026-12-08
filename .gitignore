@@ -70,3 +70,4 @@ Testing/
 # Build output
 cpp/martian_seas
 blackhole.gif
+build/

@@ -3,19 +3,27 @@ Cool game taking place on Mars.
 
 ![Martian Seas screenshots](martian_seas_preview.png)
 
-A 3D shooter drawn in full colour right in your terminal, written in C++ with
-no extra libraries.
+A 3D shooter on Mars, written in C++ with [raylib](https://www.raylib.com)
+(OpenGL 3.3). Astronauts, guns, rovers, SUVs and spaceships are all modelled
+in code; Mars and the sky use the Mars texture and the nebula skybox in
+`assets/textures`.
 
 ## Build and run
 
+You need CMake 3.16+, a C++17 compiler and an OpenGL 3.3 graphics driver.
+raylib is downloaded automatically the first time (or install it and CMake
+uses yours).
+
 ```bash
-cd cpp
-make
-./martian_seas
+cmake -S . -B build
+cmake --build build -j
+./build/martian_seas
 ```
 
-Use a terminal with 24-bit colour (most modern ones). A bigger window gives a
-sharper picture.
+On Linux you also need the usual X11/OpenGL development packages, for example
+`sudo apt install libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
+The build copies `assets/` next to the program; set `MARTIAN_SEAS_ASSETS` to
+point somewhere else.
 
 ## The flag
 
@@ -25,10 +33,29 @@ At the top of `cpp/main.cpp`:
 static constexpr bool BLACKHOLE = true;
 ```
 
-- `true`: plays the animated black hole and saves it as `blackhole.gif`
+- `true`: plays the animated black hole in the terminal and saves it as `blackhole.gif`
 - `false`: starts **Martian Seas**
 
-Change it and run `make` again.
+Change it and build again.
+
+## Graphics
+
+- **Sharp at any size.** The 3D scene is drawn at up to twice the window's
+  resolution (4K for a 1080p window) and scaled down smoothly, so edges and
+  textures stay crisp. The window can be resized or made fullscreen (F11) and
+  everything, including the text and HUD, rebuilds itself for the new size.
+  Text uses real fonts drawn large and scaled down, never stretched pixels.
+- **Quality settings:** Ultra (4K supersampled), High, Standard. With *Auto
+  quality* on, the game steps down by itself if your computer can't keep up.
+- Textures use mipmaps and 16x anisotropic filtering, so the ground stays
+  sharp into the distance.
+- **Mars** in space uses the real Mars map with a glowing atmosphere edge.
+  **Phobos** and **Deimos** are lumpy cratered moons, and you can also see them
+  crossing the sky from the surface.
+- **Procedural planets:** every launch into space makes a new solar system with
+  5-7 randomly generated worlds: gas giants with storms and rings, rocky,
+  icy, lava and ocean planets, each with its own name.
+- Day and night on Mars, blue Martian sunsets, and stars and the nebula at night.
 
 ## Modes
 
@@ -36,12 +63,40 @@ Change it and run `make` again.
 | --- | --- |
 | Singleplayer | You against 7 bots: Free For All, Team Deathmatch or Last Man Standing |
 | Multiplayer | Host or join a game over the network. Bots fill every empty slot and step aside when people join |
-| Explore Mars | Walk the surface, find 8 landmarks, watch day turn to night. At the lander, press U to launch into space |
-| Explore Space | Fly around Mars, Phobos, Deimos, Earth, Jupiter, the Sun... and something strange far away. Fly into Mars to land |
+| Explore Mars | Find 8 landmarks on a big map while the sun rises and sets. At the lander, press U to launch into space |
+| Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars to land |
 
 **Free For All:** first to 15 kills wins. **Team Deathmatch:** team Ares vs.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
 wins. Matches also end after 5-6 minutes.
+
+## Flying and vehicles
+
+| | How it works |
+| --- | --- |
+| **Jump** | Space. Gravity on Mars is light, so jumps are floaty |
+| **Jetpack** | Hold Space in the air. Fuel runs out and refills when you land. Hop onto walls and cliffs |
+| **Wingsuit** | Press G in the air. Look down to dive and pick up speed, look up to climb; go too slow and you stall. Space boosts with the jetpack. Hitting a wall fast hurts. Landing while gliding is safe, a long fall without it is not |
+| **Rover** | Fast and light. 2 seats: the driver steers, the passenger shoots |
+| **SUV** | A pressurised truck. 4 seats, tough, and people inside can't be shot (shoot the SUV instead) |
+| **Sky Skiff** | A hover flyer with 2 seats. W/S throttle, A/D turn, Space up, Ctrl down |
+
+Walk up to a vehicle and press **F** to get in (drivers take the first seat),
+**F** again to get out. You can get out of a Sky Skiff in mid-air and open your
+wingsuit. Vehicles run people over, can be shot to pieces, and come back to
+where they started a little later. Explore Mars has two of each.
+
+## Cameras
+
+Press **V** to switch between:
+
+- **First person** - through your helmet, with your gun in view
+- **Over the shoulder** - close behind and to the right
+- **Chase** - further back; best for driving and flying
+- **Orbit** - slowly circles you (great for looking at your astronaut)
+- **Top down** - a view from high above
+
+In Explore Space, **V** switches between **Cockpit**, **Chase** and **Orbit**.
 
 ## Guns
 
@@ -70,11 +125,11 @@ gun's colour, and the rare ones glow. When you take one, it comes back after a
 while with a new random gun. Found guns have limited ammo; when one runs out
 you switch to your next best. You lose found guns when you die. The number keys pick
 from the guns you're carrying: **1** is your weakest, **2** the next, and so
-on. **E** and **R** step to the next and previous gun. The bots grab crates too.
+on. **E** / **R** or the mouse wheel step to the next and previous gun. The bots grab crates too.
 
 ### Setting the owner
 
-In `cpp/main.cpp`, put your account name in `OWNER_ACCOUNT`, then run `make`:
+In `cpp/main.cpp`, put your account name in `OWNER_ACCOUNT`, then build again:
 
 ```cpp
 static constexpr const char* OWNER_ACCOUNT = "YourName";
@@ -104,24 +159,30 @@ use the same name as you.
 
 ## Controls
 
-| Key | On foot | In space |
-| --- | --- | --- |
-| W / S | forward / back | thrust forward / back |
-| A / D | step sideways | turn |
-| ← → (or J / L) | turn | turn |
-| ↑ ↓ | forward / back | nose up / down |
-| Space | fire | brake |
-| 1-9, 0 | pick a gun you carry (1 = weakest) | |
-| E / R | next / previous gun | |
-| Tab | scoreboard | |
-| Q / Esc | back to the menu | back to the menu |
+| Key | On foot | Driving | In space |
+| --- | --- | --- | --- |
+| Mouse | look and aim | look and aim | steer |
+| Left click | fire | fire (passengers) | |
+| W / S | forward / back | throttle / brake | thrust |
+| A / D | step sideways | steer | turn |
+| Space | jump, hold for jetpack | Sky Skiff: up | brake |
+| Ctrl or C | | handbrake / Sky Skiff: down | |
+| Shift | | | boost |
+| Alt | | | drift (no flight assist) |
+| G | wingsuit | | |
+| F | get in a vehicle | get out | |
+| 1-9, 0, wheel, E, R | pick a gun | | |
+| V | camera | camera | camera |
+| Tab | scoreboard | scoreboard | |
+| U | launch at the lander (Explore Mars) | | |
+| Esc | menu (settings, leave) | menu | menu |
+| F11 / F1 | fullscreen / FPS counter | | |
 
-Terminals that support the kitty keyboard protocol (kitty, WezTerm, foot,
-Ghostty) report real key releases, so you can hold several keys at once.
-Other terminals only repeat the last key you pressed.
+Click the window to grab the mouse again after leaving the menu.
 
 ## Multiplayer
 
 One person picks **Multiplayer → Host a game**. The game shows the address and
 port (default 47100) to share. Everyone else picks **Join a game** and types
 those in. Players on another network need the host's port forwarded.
+Everyone needs the same version of the game.

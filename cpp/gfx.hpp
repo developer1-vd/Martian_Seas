@@ -1,0 +1,81 @@
+#pragma once
+// Graphics core: window-sized supersampled rendering, shaders, textures,
+// meshes built in code, fonts and small drawing helpers.
+#include <string>
+
+#include "raylib.h"
+#include "raymath.h"
+
+// Lighting for one scene.
+struct SceneLight {
+    Vector3 sunDir{-0.4f, -0.7f, 0.3f};  // the direction sunlight travels
+    Vector3 sunColor{1.0f, 0.92f, 0.82f};
+    Vector3 ambient{0.35f, 0.25f, 0.22f};
+    Vector3 fogColor{0.85f, 0.65f, 0.5f};
+    float fogDensity = 0.02f;
+    // sky
+    Vector3 skyTop{0.6f, 0.42f, 0.3f}, skyHorizon{0.88f, 0.68f, 0.5f};
+    float night = 0;  // 0 day .. 1 night (nebula and stars show through)
+    Vector3 skySun{0, 0, 0};  // where the sun disk is drawn (defaults to sunDir)
+    bool space = false;
+};
+
+struct Gfx {
+    // shaders
+    Shader lit{}, sky{}, planet{};
+    int litSun, litSunColor, litAmbient, litFogColor, litFogDensity, litViewPos, litEmissive, litSpecular;
+    int skyViewPos, skyTop, skyHorizon, skySunDir, skyNight, skySpace;
+    int plSunDir, plViewPos, plAtmo, plAtmoColor, plEmissive;
+
+    // textures
+    Texture2D mars{}, nebula{}, sand{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
+    // meshes (unit sized; scale with matrices)
+    Mesh cube{}, cylinder{}, sphere{}, sphereLow{};
+    Material mat{};       // lit material, colour set per draw
+    Material skyMat{}, planetMat{};
+    Font font{}, bold{};
+
+    // supersampling: the 3D scene is drawn at up to 2x the window size
+    RenderTexture2D target{};
+    float ssaa = 2.0f;
+
+    bool init();  // after InitWindow
+    void unload();
+
+    void beginScene(Color clear);            // start drawing the 3D scene into the big target
+    void endScene();                         // finish; then call present() inside BeginDrawing
+    void present();                          // draw the scene scaled down to the window
+    void adaptQuality(float frameSeconds);   // lower supersampling if frames are slow
+    void applyLight(const SceneLight& L, Vector3 viewPos);
+
+    // UI helpers, sizes in 1080p pixels (scaled to the window)
+    float ui() const { return GetScreenHeight() / 1080.0f; }
+    void text(const std::string& s, float x, float y, float size, Color c, bool isBold = false) const;
+    float textWidth(const std::string& s, float size, bool isBold = false) const;
+    void textCentered(const std::string& s, float cx, float y, float size, Color c, bool isBold = false) const;
+    void panel(float x, float y, float w, float h, Color c = {10, 8, 14, 190}) const;
+
+    // draw a unit mesh with a transform and colour using the lit shader
+    void draw(const Mesh& m, Matrix t, Color c, float emissive = 0, float specular = 0.2f);
+    void drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c = WHITE, float emissive = 0);
+    void drawSky(Vector3 camPos, const SceneLight& L);
+
+    std::string assetPath(const std::string& rel) const { return assets + "/" + rel; }
+    std::string assets;
+private:
+    int targetW = 0, targetH = 0;
+    float slowTime = 0;
+    void ensureTarget();
+};
+
+extern Gfx gfx;
+
+// Mesh builders
+Mesh buildSphere(int rings, int slices, float (*bump)(Vector3 n, unsigned seed) = nullptr, unsigned seed = 0);
+Mesh buildRing(float inner, float outer, int segments);
+Texture2D finishTexture(Image img, bool repeat);  // upload with mipmaps + anisotropic filtering
+
+inline Matrix TRS(Vector3 t, Vector3 euler, Vector3 s) {
+    return MatrixMultiply(MatrixMultiply(MatrixScale(s.x, s.y, s.z), MatrixRotateXYZ(euler)), MatrixTranslate(t.x, t.y, t.z));
+}
+inline Color rgba(int r, int g, int b, int a = 255) { return {(unsigned char)r, (unsigned char)g, (unsigned char)b, (unsigned char)a}; }

@@ -1,5 +1,5 @@
 #pragma once
-// Martian Seas: a 3D shooter on Mars, drawn in the terminal.
+// Martian Seas: a 3D shooter on Mars (raylib / OpenGL window).
 // Runs the menus and every mode; returns the process exit code.
 #include <string>
 

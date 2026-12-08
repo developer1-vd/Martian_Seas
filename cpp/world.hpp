@@ -15,6 +15,24 @@ const char* modeName(Mode m);
 // Wall types
 enum Cell : uint8_t { EMPTY = 0, ROCK = 1, METAL = 2, GLASS = 3, CLIFF = 4, BORDER = 5 };
 float wallHeight(int type);
+// Height of a wall's top in world units (the border can never be crossed).
+float wallTop(int type);
+
+// Movement constants (world units: one map cell = 1, an astronaut is 1 tall)
+constexpr float kGravity = 4.5f;      // Mars is light: jumps are floaty
+constexpr float kJump = 3.3f;
+constexpr float kEye = 0.8f;
+constexpr float kMaxAltitude = 40.0f;
+
+enum VehicleKind { VEH_ROVER, VEH_SUV, VEH_SKIFF, VEH_COUNT };
+struct VehicleInfo {
+    const char* name;
+    int seats, hp;
+    float maxSpeed, accel, turn, radius, height;
+    bool flies, armored;  // armored: people inside cannot be shot
+    unsigned char r, g, b;
+};
+extern const VehicleInfo kVehicles[VEH_COUNT];
 
 struct Input {
     float move = 0, strafe = 0, turn = 0;
@@ -22,6 +40,11 @@ struct Input {
     bool useAngle = false;  // set the facing directly (remote players own their aim)
     bool fire = false;
     int gun = -1;  // switch to this gun (-1 = keep the current one)
+    float pitch = 0;       // aim up/down
+    bool up = false;       // jump / jetpack / climb
+    bool down = false;     // descend (Sky Skiff) / brake
+    bool glide = false;    // pressed: open or close the wingsuit
+    bool use = false;      // pressed: get in or out of a vehicle
 };
 
 struct Player {
@@ -36,6 +59,14 @@ struct Player {
     int kills = 0, deaths = 0, lives = 3;
     int killedBy = -1;
     float walk = 0;  // walk cycle, for view bob
+
+    // height and flight
+    float z = 0, vz = 0, vx = 0, vy = 0, pitch = 0;
+    float fuel = 1;        // jetpack fuel 0..1
+    bool gliding = false;  // wingsuit open
+    float glideSpeed = 0;
+    bool thrusting = false;
+    int vehicle = -1, seat = -1;
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
@@ -61,8 +92,16 @@ struct Pickup {
 
 // Short-lived things to draw: black hole implosions, blasts, railgun beams.
 enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM };
-struct Effect { int kind; float x, y, x0, y0, ttl; int gun; };
+struct Effect { int kind; float x, y, x0, y0, ttl; int gun; float z = 0.5f, z0 = 0.5f; };
 struct Landmark { float x, y; int kind; std::string name; bool found = false; };
+struct Vehicle {
+    int id = 0, kind = VEH_ROVER;
+    float x = 0, y = 0, z = 0, a = 0, speed = 0, vz = 0, hp = 0;
+    float spawnX = 0, spawnY = 0, spawnA = 0, respawn = 0, wheel = 0, steer = 0;
+    bool alive = true;
+    int seats[4] = {-1, -1, -1, -1};
+    int driver() const { return seats[0]; }
+};
 struct FeedItem { std::string text; float ttl; };
 
 enum LandmarkKind { LM_BEACON, LM_ROVER, LM_LANDER, LM_MONOLITH, LM_FLAG, LM_ICE, LM_DISH, LM_SKULL };
@@ -80,6 +119,7 @@ public:
     std::vector<Pickup> pickups;
     std::vector<Effect> effects;
     std::vector<Landmark> landmarks;
+    std::vector<Vehicle> vehicles;
     std::deque<FeedItem> feed;
     int teamScore[2] = {0, 0};
     float timeLeft = 0, overTimer = 0, clock = 0;
@@ -98,6 +138,12 @@ public:
     // Distance along the ray to the first wall; type/u/side describe the hit.
     float cast(float x, float y, float ang, int* type = nullptr, float* u = nullptr, int* side = nullptr) const;
     bool los(float x0, float y0, float x1, float y1) const;
+    // 3D: height of the ground (or the wall top you stand on) under a footprint of radius r
+    float groundAt(float x, float y, float r = 0.25f) const;
+    // 3D shot: distance along a ray with this heading and pitch until it hits a wall or the ground
+    float castShot(float x, float y, float z, float ang, float pitch, float maxD) const;
+    bool los3(float x0, float y0, float z0, float x1, float y1, float z1) const;
+    bool blockedAt(float x, float y, float z, float r) const;
     bool enemies(const Player& a, const Player& b) const;
     bool over() const { return overTimer > 0; }
     int foundCount() const;
@@ -118,6 +164,12 @@ private:
     void spawn(Player& p);
     void botThink(Player& p, Input& in, float dt);
     void movePlayer(Player& p, float dx, float dy);
+    void movePerson(Player& p, Input& in, float dt);
+    void stepVehicle(Vehicle& v, float dt, std::vector<Input>& inputs);
+    void enterOrExit(Player& p);
+    void leaveVehicle(Player& p);
+    void destroyVehicle(Vehicle& v, Player* by);
+    void placeVehicles(Rng& r);
     void fire(Player& p);
     void damage(Player& victim, int amount, Player& attacker, int gun);
     void kill(Player& victim, Player* killer, int gun);
