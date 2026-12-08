@@ -231,16 +231,26 @@ Input readInput(const Terminal& t) {
     return in;
 }
 
-// Number keys pick a gun; E cycles to the next one you carry.
+// The guns you carry, weakest first. Number key n picks the n-th one.
+std::vector<int> carried(const Player& me) {
+    std::vector<int> out;
+    for (int g = 0; g < GUN_COUNT; ++g)
+        if (me.has(g) && (g != GUN_OWNER || me.owner)) out.push_back(g);
+    return out;
+}
+
+// 1-9 and 0 pick a carried gun; E is the next one, R the one before.
 int gunKey(int k, const Player* me) {
-    if (k >= '1' && k <= '9' && k - '1' < GUN_COUNT) return k - '1';
-    if (k == '0' && GUN_COUNT >= 10) return 9;
-    if ((k == 'e' || k == 'E') && me)
-        for (int i = 1; i < GUN_COUNT; ++i) {
-            int g = (me->gun + i) % GUN_COUNT;
-            if (me->has(g)) return g;
-        }
-    return -1;
+    if (!me) return -1;
+    std::vector<int> mine = carried(*me);
+    if (mine.empty()) return -1;
+    int slot = k >= '1' && k <= '9' ? k - '1' : k == '0' ? 9 : -1;
+    if (slot >= 0) return slot < int(mine.size()) ? mine[size_t(slot)] : -1;
+    int step = (k == 'e' || k == 'E') ? 1 : (k == 'r' || k == 'R') ? -1 : 0;
+    if (!step) return -1;
+    int at = int(std::find(mine.begin(), mine.end(), me->gun) - mine.begin());
+    int n = int(mine.size());
+    return mine[size_t(((at + step) % n + n) % n)];
 }
 
 const Player* findPlayer(const World& w, int id) {
@@ -285,16 +295,17 @@ std::vector<std::string> combatHud(const World& w, int myId, const std::string& 
     hud.push_back(l2);
     // Guns you are carrying, with their number key and ammo.
     std::string guns = " ";
-    for (int g = 0; g < GUN_COUNT; ++g) {
-        if (!me->has(g)) continue;
+    std::vector<int> mine = carried(*me);
+    for (size_t slot = 0; slot < mine.size(); ++slot) {
+        int g = mine[slot];
         bool on = g == me->gun;
         RGB gc{kGuns[g].r, kGuns[g].g, kGuns[g].b};
         std::string ammo = me->ammo[g] < 0 ? "\u221e" : std::to_string(me->ammo[g]);
-        guns += (on ? fg(WHITE) + "[" : fg(DIM) + " ") + std::to_string((g + 1) % 10) + " " + fg(on ? gc : scale(gc, 0.75f)) +
+        guns += (on ? fg(WHITE) + "[" : fg(DIM) + " ") + std::to_string((slot + 1) % 10) + " " + fg(on ? gc : scale(gc, 0.75f)) +
                 kGuns[g].name + " " + fg(on ? WHITE : DIM) + ammo + (on ? "]" : " ") + " ";
     }
     hud.push_back(guns);
-    hud.push_back(fg(DIM) + " WASD move  \u2190\u2192/J L turn  Space fire  1-9,0/E switch gun  Tab scores  Q menu");
+    hud.push_back(fg(DIM) + " WASD move  \u2190\u2192/J L turn  Space fire  1-9 pick gun  E/R next/prev  Tab scores  Q menu");
     hud.push_back(fg(RGB{120, 180, 220}) + " " + netInfo);
     return hud;
 }
