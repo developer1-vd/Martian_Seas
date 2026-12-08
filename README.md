@@ -1,6 +1,8 @@
 # Martian_Seas
 Cool game taking place on Mars.
 
+![Martian Seas screenshots](martian_seas_preview.png)
+
 A 3D shooter drawn in full colour right in your terminal, written in C++ with
 no extra libraries.
 
