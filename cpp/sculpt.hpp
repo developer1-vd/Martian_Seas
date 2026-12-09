@@ -95,6 +95,7 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
                 cells.push_back(C_(i, j, k));
             }
     std::vector<Vector3> pos(cells.size()), nrm(cells.size());
+    std::vector<Color> col(cells.size());
     {
         std::vector<std::thread> pool;
         for (int t = 0; t < threads; ++t)
@@ -120,6 +121,15 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
                     for (int it = 0; it < 3; ++it) p = Vector3Subtract(p, Vector3Scale(grad(p), d(p)));  // onto the surface
                     pos[n] = p;
                     nrm[n] = grad(p);
+                    // colour: averaged over a small neighbourhood so painted edges are smooth, not stair-stepped
+                    float r = 0, g = 0, bl = 0, al = 0;
+                    const float o = cell * 0.8f;
+                    const Vector3 offs[7] = {{0, 0, 0}, {o, 0, 0}, {-o, 0, 0}, {0, o, 0}, {0, -o, 0}, {0, 0, o}, {0, 0, -o}};
+                    for (auto& of : offs) {
+                        Color cc = colour(Vector3Add(p, of));
+                        r += cc.r; g += cc.g; bl += cc.b; al += cc.a;
+                    }
+                    col[n] = {(unsigned char)(r / 7 + 0.5f), (unsigned char)(g / 7 + 0.5f), (unsigned char)(bl / 7 + 0.5f), (unsigned char)(al / 7 + 0.5f)};
                 }
             });
         for (auto& th : pool) th.join();
@@ -134,8 +144,8 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
             Vector3 p = pos[size_t(q)], n = nrm[size_t(q)];
             V.insert(V.end(), {p.x, p.y, p.z});
             N.insert(N.end(), {n.x, n.y, n.z});
-            Color col = colour(p);
-            Cc.insert(Cc.end(), {col.r, col.g, col.b, col.a});
+            Color cq = col[size_t(q)];
+            Cc.insert(Cc.end(), {cq.r, cq.g, cq.b, cq.a});
         }
     };
     auto quad = [&](int a, int b, int c, int e) {

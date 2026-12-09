@@ -62,7 +62,8 @@ Change it and build again.
   smooth distance-field shape (torso, chest, shoulders and backpack with its
   oxygen tanks blended into one piece; tapered arms and legs with cloth folds
   and pleated knee and elbow joints; boots with toe caps and tread; gloves
-  with jointed fingers; the helmet with lamp housings and camera) meshed at
+  with jointed fingers; an EVA helmet with a big curved gold visor set into a
+  raised rim, brow lamps, side comms pods and a camera) meshed at
   start-up into a dense, seamless surface with smooth normals and painted
   colours. Details on top: chest control module with screen and dials, hoses,
   rocket nozzles, team shoulder pads, wrist computer and a mirrored gold

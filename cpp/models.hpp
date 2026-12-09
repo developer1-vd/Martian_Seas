@@ -19,6 +19,7 @@ struct AstroPose {
     float hurt = 0;
     float shield = 0;
     bool fine = true;      // small details (off far away and in the shadow pass)
+    int lod = 0;           // body mesh: 0 dense (near), 1 light (far)
 };
 
 void drawAstronaut(const AstroPose& pose, Matrix base);

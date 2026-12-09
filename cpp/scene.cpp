@@ -552,7 +552,9 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
-        pose.fine = !shadow && Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 16;
+        bool near = Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 16;
+        pose.fine = !shadow && near;
+        pose.lod = near ? 0 : 1;  // shadows use the same body mesh, so folds don't shadow themselves
         Matrix base = place(p.x, p.y, p.z, p.a);
         if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(p.vehicle)];

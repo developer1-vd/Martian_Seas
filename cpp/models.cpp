@@ -161,7 +161,9 @@ inline Vector3 rotZ(Vector3 p, float a) {
 inline float ang(Vector3 p) { return std::atan2(p.z, p.x); }
 // soft cloth folds: small ripples running round a limb, fading in where w > 0
 inline float folds(Vector3 p, float freq, float amp, float w) {
-    return amp * w * std::sin(p.y * freq + 2.5f * std::sin(ang(p) * 2 + p.y * 30));
+    float a = ang(p);
+    float wave = std::sin(p.y * freq + 1.2f * std::sin(a * 2 + p.y * 25));
+    return amp * 0.65f * w * wave * (0.6f + 0.4f * std::sin(a * 3 + 1.0f));  // gentler, varying round the limb
 }
 
 // ---- torso, belt, chest module and backpack (hip frame) ----
@@ -272,24 +274,48 @@ float gloveD(Vector3 p, bool open) {
     d = smin(d, smin(capsule(p, tb, tj, 0.012f), capsule(p, tj, tt, 0.0105f), 0.004f), 0.01f);
     return d;
 }
-// ---- helmet shell (head frame), the visor is drawn over it ----
+// ---- helmet (head frame, centre of the head at the origin, face toward +X) ----
+// The front of the shell is carved into a shallow dish for the visor, with a
+// raised rim round the opening; the visor is a separate curved lens inside it.
+float visorHole(Vector3 p) { return ellipsoid(p, {0.152f, -0.012f, 0}, {0.118f, 0.104f, 0.142f}); }
+float helmetShell(Vector3 p) { return ellipsoid(p, {-0.004f, 0.008f, 0}, {0.14f, 0.146f, 0.136f}); }
+float lampPod(Vector3 p, float s) { return capsule(p, {0.06f, 0.104f, 0.058f * s}, {0.093f, 0.093f, 0.062f * s}, 0.012f); }
+float earPod(Vector3 p, float s) {
+    Vector3 q = Vector3Subtract(p, {-0.01f, -0.01f, 0.133f * s});
+    float r = length2(q.x, q.y) - 0.04f, h = std::fabs(q.z) - 0.012f;  // a short rounded disc along Z
+    return std::min(std::max(r, h), 0.0f) + length2(std::max(r, 0.0f), std::max(h, 0.0f)) - 0.008f;
+}
+float helmetCam(Vector3 p) { return roundBox(p, {-0.035f, 0.045f, -0.142f}, {0.036f, 0.017f, 0.012f}, 0.007f); }
 float helmetD(Vector3 p) {
-    float d = sphere(p, {0, 0, 0}, 0.135f);
-    for (int s = -1; s <= 1; s += 2)
-        d = smin(d, roundBox(p, {0.07f, 0.075f, 0.09f * s}, {0.028f, 0.016f, 0.02f}, 0.009f), 0.012f);  // lamp housings
-    d = smin(d, roundBox(p, {-0.03f, 0.05f, -0.133f}, {0.034f, 0.018f, 0.014f}, 0.006f), 0.008f);         // camera
-    d = smin(d, torusY(p, {0, -0.112f, 0}, 0.088f, 0.02f), 0.012f);                                       // neck seal
-    return d;
+    float shell = helmetShell(p);
+    float d = smax(shell, -(visorHole(p) + 0.004f), 0.012f);                                         // visor opening
+    d = smin(d, smax(std::fabs(visorHole(p)) - 0.0095f, shell - 0.006f, 0.006f), 0.008f);            // raised rim
+    d += ridge(p.z, 0, 0.004f, 0.0018f) * std::clamp((p.y - 0.06f) / 0.02f, 0.0f, 1.0f) * (p.x < 0.08f ? 1.0f : 0.0f);  // crest groove
+    for (int s = -1; s <= 1; s += 2) {
+        d = smin(d, lampPod(p, float(s)), 0.014f);
+        d = smin(d, earPod(p, float(s)), 0.012f);
+    }
+    d = smin(d, helmetCam(p), 0.008f);
+    return smin(d, torusY(p, {0, -0.112f, 0}, 0.088f, 0.02f), 0.014f);                              // neck seal
 }
 Color helmetC(Vector3 p) {
     if (p.y < -0.095f) return JOINT;
-    if (p.y > 0.055f && std::fabs(std::fabs(p.z) - 0.09f) < 0.03f && p.x > 0.035f) return JOINT;
-    if (p.z < -0.115f) return JOINT;
+    if (std::fabs(visorHole(p)) < 0.011f && p.x > 0.05f) return SEAM;  // rim
+    for (int s = -1; s <= 1; s += 2) {
+        if (lampPod(p, float(s)) < 0.003f) return JOINT;
+        if (earPod(p, float(s)) < 0.003f) return std::fabs(p.z) > 0.143f ? Color{178, 181, 188, 255} : SEAM;
+    }
+    if (helmetCam(p) < 0.003f) return JOINT;
     return SUIT;
+}
+// the visor: a curved lens filling the opening, a little behind the rim
+float visorD(Vector3 p) {
+    float lens = ellipsoid(p, {0.0f, 0.004f, 0}, {0.141f, 0.14f, 0.131f});  // bulges very slightly proud of the shell
+    return smax(lens, visorHole(p) - 0.012f, 0.004f);                      // tucked under the rim
 }
 
 struct AstroKit {
-    Mesh torso, upper, fore[2], thigh[2], shin, grip, open, helmet;
+    Mesh torso, upper, fore[2], thigh[2], shin, grip, open, helmet, visor;
 };
 AstroKit kit[2];  // 0 fine, 1 coarse
 bool kitMade = false;
@@ -312,7 +338,8 @@ void makeKit() {
         auto bootC = [](Vector3) { return BOOT; };
         k.grip = mesh([](Vector3 p) { return gloveD(p, false); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
         k.open = mesh([](Vector3 p) { return gloveD(p, true); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
-        k.helmet = mesh(helmetD, helmetC, {-0.17f, -0.16f, -0.17f}, {0.17f, 0.17f, 0.17f}, c * 0.8f);
+        k.helmet = mesh(helmetD, helmetC, {-0.17f, -0.16f, -0.18f}, {0.17f, 0.18f, 0.18f}, c * 0.45f);
+        k.visor = mesh(visorD, [](Vector3) { return WHITE; }, {0.0f, -0.14f, -0.15f}, {0.16f, 0.13f, 0.15f}, c * 0.5f);
     }
     kitMade = true;
 }
@@ -330,7 +357,7 @@ void drawGlove(Matrix base, Color cuff, bool fine) { glove(Rig{base}, cuff, fine
 
 void drawAstronaut(const AstroPose& p, Matrix base) {
     makeKit();
-    const AstroKit& K = kit[p.fine ? 0 : 1];
+    const AstroKit& K = kit[p.lod];
     Rig body{base};
     float t = p.time;
     bool fine = p.fine;
@@ -426,14 +453,15 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
 
     // ---- helmet ----
     Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0, p.gliding ? 1.0f : aim * 0.4f});
-    head.mesh(K.helmet, tint, 0.62f);                                                  // glossy shell
-    head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR_GOLD, 0.0f, 1.0f);      // gold visor (mirror)
-    head.ring({0.085f, 0.0f, 0}, {0.2f, 0.024f, 0.235f}, SEAM, {0, 0, PI / 2}, 0, 0.5f);  // visor frame
-    for (int s = -1; s <= 1; s += 2) head.ball({0.099f, 0.075f, 0.09f * s}, {0.01f, 0.024f, 0.03f}, LAMP, {0, 0, 0}, 1);  // lamps
+    head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
+    head.mesh(K.visor, VISOR_GOLD, 1.0f);                              // gold visor (mirror)
+    for (int s = -1; s <= 1; s += 2)
+        head.ball({0.1045f, 0.092f, 0.062f * s}, {0.005f, 0.019f, 0.019f}, LAMP, {0, 0, -0.35f}, 1);  // lamp lenses
     if (fine) {
-        head.cyl({-0.0f, 0.05f, -0.133f}, {0.02f, 0.012f, 0.02f}, {20, 20, 24, 255}, {0, 0, PI / 2}, 0, 0.95f);  // camera lens
-        head.cyl({-0.05f, 0.14f, 0.09f}, {0.012f, 0.12f, 0.012f}, JOINT);  // antenna
-        head.ball({-0.05f, 0.2f, 0.09f}, {0.025f, 0.025f, 0.025f}, p.team, {0, 0, 0}, 0.8f);
+        head.cyl({-0.035f, 0.045f, -0.155f}, {0.018f, 0.006f, 0.018f}, {20, 20, 24, 255}, {PI / 2, 0, 0}, 0, 0.95f);  // camera lens
+        head.cyl({-0.06f, 0.13f, 0.08f}, {0.01f, 0.12f, 0.01f}, JOINT);  // antenna
+        head.ball({-0.06f, 0.19f, 0.08f}, {0.022f, 0.022f, 0.022f}, p.team, {0, 0, 0}, 0.8f);
+        for (int s = -1; s <= 1; s += 2) head.ring({-0.01f, -0.01f, 0.147f * s}, {0.06f, 0.008f, 0.06f}, p.team, {PI / 2, 0, 0}, 0, 0.4f);  // ear rings
     }
     if (p.shield > 0) {
         Color sh{120, 200, 255, 255};
