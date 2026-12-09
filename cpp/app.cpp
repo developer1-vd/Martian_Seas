@@ -108,7 +108,9 @@ void freshFrame() {
 
 struct Menu {
     // Returns the chosen index, or -1 to go back.
-    static int choose(const std::string& title, const std::vector<std::string>& items, int sel = 0) {
+    // notes: an optional line per item, shown beside the one picked
+    static int choose(const std::string& title, const std::vector<std::string>& items, int sel = 0,
+                      const std::vector<std::string>& notes = {}) {
         EnableCursor();
         freshFrame();
         while (!closing()) {
@@ -132,6 +134,7 @@ struct Menu {
                     rect(x - 10, y + i * 62 - 6, 6, 56, kGold);
                 }
                 gfx.text(items[size_t(i)], x + 16, y + i * 62, 34, on ? kGold : kText, on);
+                if (on && size_t(i) < notes.size()) gfx.text(notes[size_t(i)], x + 650, y + i * 62 + 8, 26, kDim);
             }
             gfx.text("Up/Down or mouse to choose    Enter select    Esc back", 90, 1080 - 70, 22, kDim);
             EndDrawing();
@@ -697,11 +700,47 @@ void loadingFrame(const std::string& what) {
     }
 }
 
-Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting) {
+// Where on Mars a game takes place: one of the named sites, or any lat/lon.
+struct Where {
+    int site = -1;
+    float lat = 0, lon = 0;
+};
+
+Where randomWhere() {
+    // even over the globe: latitude from the arcsine of a uniform number
+    float u = GetRandomValue(-10000, 10000) / 10000.0f;
+    Where wh;
+    wh.lat = std::round(std::asin(u) * 180 / PI * 10) / 10;
+    wh.lon = GetRandomValue(-1800, 1799) / 10.0f;
+    return wh;
+}
+
+// Returns false if cancelled.
+bool pickWhere(Where& out) {
+    std::vector<std::string> items, notes;
+    for (int i = 0; i < kSiteCount; ++i) {
+        items.push_back(kSites[i].name);
+        notes.push_back(std::string(kSites[i].blurb) + "  (" + siteLabel(kSites[i].lat, kSites[i].lon) + ")");
+    }
+    items.push_back("Anywhere - a random spot");
+    notes.push_back("any latitude and longitude on the planet");
+    int c = Menu::choose("Where on Mars?", items, 0, notes);
+    if (c < 0) return false;
+    if (c < kSiteCount) { out = Where{}; out.site = c; }
+    else out = randomWhere();
+    return true;
+}
+
+Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
     loadingFrame(mode == Mode::Explore ? "Landing on Mars..." : "Building the arena...");
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
-    w.generate(seed, mode);
+    w.generate(seed, mode, where.site, where.lat, where.lon);
+    {
+        std::string at = w.siteName;
+        if (where.site >= 0) at += " (" + siteLabel(w.lat, w.lon) + ")";
+        w.addFeed((mode == Mode::Explore ? "Landed at " : "Battle at ") + at + " - " + w.style.blurb, 8);
+    }
     w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
@@ -751,7 +790,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting) {
                         int id = w.humanJoin(sanitizeName(line.substr(5)));
                         if (id < 0) { r.conn.out += "FULL\n"; continue; }
                         r.conn.playerId = id;
-                        r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + "\n";
+                        r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + " " +
+                                      std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + "\n";
                     } else if (line.rfind("IN ", 0) == 0) {
                         std::istringstream is(line.substr(3));
                         int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0;
@@ -834,7 +874,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
 
     int myId = -1;
     uint32_t seed = 0;
-    int mode = 0;
+    int mode = 0, site = 0;
+    float lat = 0, lon = 0;
     double deadline = GetTime() + 6;
     while (myId < 0) {
         netPump(conn);
@@ -844,6 +885,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             if (line.rfind("HELLO ", 0) == 0) {
                 std::istringstream is(line.substr(6));
                 is >> myId >> seed >> mode;
+                if (!(is >> site >> lat >> lon)) { site = 0; lat = lon = 0; }  // an older host
                 break;
             }
         }
@@ -855,7 +897,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     }
 
     World w;
-    w.generate(seed, Mode(std::clamp(mode, 0, 2)));
+    w.generate(seed, Mode(std::clamp(mode, 0, 2)), std::clamp(site, -1, kSiteCount - 1), lat, lon);
     w.setupPlayers("x");
     SurfaceView sv;
     sv.build(w);
@@ -1129,7 +1171,8 @@ int runGame(const std::string& ownerAccount) {
                 if (top < 0 && !gQuit) continue;
                 if (top == 0) {
                     int m = Menu::choose("Singleplayer - pick a mode", modes);
-                    if (m >= 0) next = runLocal(Mode(m), prof, -1, "");
+                    Where wh;
+                    if (m >= 0 && pickWhere(wh)) next = runLocal(Mode(m), prof, -1, "", wh);
                 } else if (top == 1) {
                     int how = Menu::choose("Multiplayer", {"Host a game (bots fill empty slots)", "Join a game"});
                     if (how < 0) continue;
@@ -1140,13 +1183,17 @@ int runGame(const std::string& ownerAccount) {
                     }
                     if (how == 0) {
                         int m = Menu::choose("Host - pick a mode", modes);
-                        if (m < 0 || !Menu::ask("Port", portStr)) continue;
-                        next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "");
+                        Where wh;
+                        if (m < 0 || !pickWhere(wh) || !Menu::ask("Port", portStr)) continue;
+                        next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "", wh);
                     } else {
                         if (!Menu::ask("Host address", host) || !Menu::ask("Port", portStr)) continue;
                         next = runJoin(host, std::atoi(portStr.c_str()), prof);
                     }
-                } else if (top == 2) next = runLocal(Mode::Explore, prof, -1, "");
+                } else if (top == 2) {
+                    Where wh;
+                    if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
+                }
                 else if (top == 3) next = runSpace(prof);
                 else if (top == 4) { if (!accountMenu(prof) && !welcome(prof)) break; }
                 else if (top == 5) settingsMenu();

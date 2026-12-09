@@ -42,6 +42,7 @@ uniform float emissive; uniform float specular;
 uniform vec3 skyTop; uniform vec3 skyHorizon; uniform float space;
 uniform mat4 lightVP; uniform float shadowOn; uniform float shadowTexel;
 uniform float bump; uniform float contactAO;
+uniform sampler2D groundMap; uniform vec4 groundRect;
 out vec4 finalColor;
 const float PI = 3.14159265;
 const float SUN = 2.5, AMB = 1.9;
@@ -124,7 +125,10 @@ void main() {
     vec3 bounce = skyAmb * vec3(0.95, 0.62, 0.46) * 0.5 + lin(sunColor) * max(L.y, 0.0) * vec3(0.32, 0.17, 0.1) * (1.0 - space);
     vec3 amb = mix(bounce, skyAmb, hemi);
     float ao = 0.78 + 0.22 * hemi;
-    if (contactAO > 0.5) ao *= mix(0.5, 1.0, smoothstep(0.0, 0.6, fragPos.y));
+    if (contactAO > 0.5) {  // darker where things meet the ground, which follows the terrain
+        float gh = groundRect.z > 0.0 ? texture(groundMap, (fragPos.xz + groundRect.xy) * groundRect.z).r * groundRect.w : 0.0;
+        ao *= mix(0.5, 1.0, smoothstep(0.0, 0.6, fragPos.y - gh));
+    }
     vec3 Fa = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
     vec3 R = normalize(mix(reflect(-V, n), n, rough * rough));
     float horizon = clamp(1.0 + dot(reflect(-V, n), n), 0.0, 1.0);
@@ -330,6 +334,16 @@ Color sandFn(float u, float v) {
     float k = 0.72f + n * 0.4f + d * 0.12f + ripple * 0.05f;
     if (tileNoise(u * 64, v * 64, 64, 1) > 0.86f) k *= 0.72f;  // pebbles
     return rgba(int(std::min(255.f, 172 * k)), int(std::min(255.f, 92 * k)), int(std::min(255.f, 56 * k)));
+}
+// Polar ice: bright frost, patches of wind-blown red dust and faint layering.
+Color iceFn(float u, float v) {
+    float n = tileNoise(u * 4, v * 4, 4, 5), d = tileNoise(u * 24, v * 24, 24, 3), f = tileNoise(u * 64, v * 64, 64, 2);
+    float layers = 0.5f + 0.5f * std::sin((v + tileNoise(u * 3, v * 3, 3, 3) * 0.4f) * 2 * PI * 6);
+    float dust = std::clamp((n - 0.52f) * 3.0f, 0.0f, 1.0f) * 0.55f + layers * 0.08f;
+    float k = 0.9f + d * 0.08f + f * 0.05f;
+    float r = 232 * k, g = 236 * k, b = 246 * k;
+    r += (196 * k - r) * dust; g += (140 * k - g) * dust; b += (112 * k - b) * dust;
+    return rgba(int(std::min(255.f, r)), int(std::min(255.f, g)), int(std::min(255.f, b)));
 }
 Color rockFn(float u, float v) {
     float n = tileNoise(u * 6, v * 6, 6, 6), c = tileNoise(u * 20, v * 20, 20, 2);
@@ -633,6 +647,8 @@ bool Gfx::init() {
     post = LoadShaderFromMemory(kQuadVS, kPostFS);
     litLocations(lit); litLocations(sky); litLocations(planet);
     lit.locs[SHADER_LOC_MAP_METALNESS] = GetShaderLocation(lit, "shadowMap");
+    lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
+    litGroundRect = GetShaderLocation(lit, "groundRect");
     litSkyTop = GetShaderLocation(lit, "skyTop"); litSkyHorizon = GetShaderLocation(lit, "skyHorizon");
     litSpace = GetShaderLocation(lit, "space"); litLightVP = GetShaderLocation(lit, "lightVP");
     litShadowOn = GetShaderLocation(lit, "shadowOn"); litShadowTexel = GetShaderLocation(lit, "shadowTexel");
@@ -658,6 +674,7 @@ bool Gfx::init() {
     // Generated textures
     sand = finishTexture(makeImage(2048, 2048, sandFn), true);
     rock = finishTexture(makeImage(1024, 1024, rockFn), true);
+    ice = finishTexture(makeImage(1024, 1024, iceFn), true);
     cliff = finishTexture(makeImage(1024, 1024, cliffFn), true);
     metal = finishTexture(makeImage(1024, 1024, metalFn), true);
     glass = finishTexture(makeImage(512, 512, glassFn), true);
@@ -685,6 +702,8 @@ bool Gfx::init() {
     depthMat = LoadMaterialDefault();
     depthMat.shader = depth;
     mat.maps[MATERIAL_MAP_METALNESS].texture = white;
+    mat.maps[MATERIAL_MAP_NORMAL].texture = white;
+    setGround(Texture2D{}, 0);
 
     // Sun shadow map: a depth-only framebuffer.
     shadowRT.id = rlLoadFramebuffer();
@@ -722,7 +741,7 @@ void Gfx::unload() {
     if (shadowRT.id) rlUnloadFramebuffer(shadowRT.id);
     UnloadMesh(capsule); UnloadMesh(torus); UnloadMesh(bell);
     UnloadShader(depth); UnloadShader(down); UnloadShader(up); UnloadShader(post);
-    for (Texture2D* t : {&mars, &nebula, &sand, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
+    for (Texture2D* t : {&mars, &nebula, &sand, &ice, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
     UnloadMesh(cube); UnloadMesh(cubeSoft); UnloadMesh(limb); UnloadMesh(sharpCube); UnloadMesh(cylinder); UnloadMesh(sphere); UnloadMesh(sphereLow);
     UnloadShader(lit); UnloadShader(sky); UnloadShader(planet);
     UnloadFont(font); UnloadFont(bold);
@@ -899,6 +918,12 @@ void Gfx::draw(const Mesh& m, Matrix t, Color c, float emissive, float specular)
     DrawMesh(m, mat, t);
 }
 
+void Gfx::setGround(Texture2D heights, int size) {
+    float r[4] = {0.5f, 0.5f, size > 0 ? 1.0f / float(size + 1) : 0.0f, 1.0f};
+    mat.maps[MATERIAL_MAP_NORMAL].texture = heights.id ? heights : white;
+    SetShaderValue(lit, litGroundRect, r, SHADER_UNIFORM_VEC4);
+}
+
 void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float emissive) {
     if (shadowPass) {
         if (c.a < 250 || tex.id == glass.id) return;
@@ -906,10 +931,10 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
         return;
     }
     // bump height in world units, by material
-    float b = tex.id == sand.id ? 0.025f : tex.id == cliff.id ? 0.09f : tex.id == rock.id ? 0.07f : tex.id == metal.id ? 0.01f
+    float b = tex.id == sand.id ? 0.025f : tex.id == ice.id ? 0.02f : tex.id == cliff.id ? 0.09f : tex.id == rock.id ? 0.07f : tex.id == metal.id ? 0.01f
               : tex.id == glass.id ? 0.0f : 0.04f;
-    float spec = tex.id == metal.id ? 0.4f : tex.id == glass.id ? 0.85f : 0.08f;
-    float ao = (contactOK_ && tex.id != sand.id) ? 1.0f : 0.0f;
+    float spec = tex.id == metal.id ? 0.4f : tex.id == ice.id ? 0.45f : tex.id == glass.id ? 0.85f : 0.08f;
+    float ao = (contactOK_ && tex.id != sand.id && tex.id != ice.id) ? 1.0f : 0.0f;
     setSurface(emissive, spec, b, ao);
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;

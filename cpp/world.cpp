@@ -1,6 +1,7 @@
 #include "world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -49,13 +50,133 @@ static const char* kBotNames[] = {"Rusty", "Dusty", "Tharsis", "Hellas", "Valles
 // ---------------------------------------------------------------------------
 // Map generation
 // ---------------------------------------------------------------------------
-void World::generate(uint32_t s, Mode m) {
+// ---------------------------------------------------------------------------
+// Places on Mars
+// ---------------------------------------------------------------------------
+//                       name                   lat      lon    hills crat canyon dunes mound mesas maze slope ice
+const SiteStyle kSites[kSiteCount] = {
+    {"Jezero Crater",        18.4f,   77.6f, 0.35f, 0.6f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, false, "an old lake bed ringed by crater walls"},
+    {"Gale Crater",          -5.4f,  137.8f, 0.30f, 0.4f, 0.0f, 0.4f, 1.0f, 0.0f, 0.0f, 0.0f, false, "Mount Sharp rises in layered terraces"},
+    {"Valles Marineris",    -13.9f,  -59.2f, 0.35f, 0.2f, 1.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, false, "a canyon deeper than any on Earth"},
+    {"Olympus Mons",         18.6f, -134.0f, 0.40f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, false, "lava slopes of the biggest volcano known"},
+    {"Hellas Planitia",     -42.4f,   70.5f, 0.25f, 0.2f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, "a vast low basin of drifting dunes"},
+    {"Utopia Planitia",      49.7f,  118.0f, 0.15f, 1.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, false, "flat plains peppered with craters"},
+    {"Noctis Labyrinthus",   -6.9f, -102.0f, 0.30f, 0.15f, 0.0f, 0.1f, 0.0f, 0.3f, 1.0f, 0.0f, false, "a maze of collapsed valleys"},
+    {"North Polar Cap",      85.0f,    0.0f, 0.30f, 0.1f, 0.0f, 0.5f, 0.0f, 0.6f, 0.0f, 0.0f, true, "layered ice and frozen dust"},
+};
+
+std::string siteLabel(float lat, float lon) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.1f%c %.1f%c", std::fabs(lat), lat >= 0 ? 'N' : 'S', std::fabs(lon), lon >= 0 ? 'E' : 'W');
+    return buf;
+}
+
+SiteStyle randomSite(float lat, float lon) {
+    // The same coordinates always give the same kind of ground.
+    Rng r(uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)));
+    SiteStyle st{};
+    st.name = "Uncharted ground";
+    st.lat = lat; st.lon = lon;
+    st.hills = r.uni(0.2f, 0.6f);
+    st.craters = r.uni(0.15f, 1.0f);
+    st.dunes = r.uni(0.0f, 0.8f);
+    if (r.uni() < 0.25f) st.canyon = r.uni(0.5f, 1.0f);
+    else if (r.uni() < 0.2f) st.mound = r.uni(0.5f, 1.0f);
+    if (r.uni() < 0.3f) st.mesas = r.uni(0.3f, 1.0f);
+    if (r.uni() < 0.15f) st.maze = r.uni(0.5f, 1.0f);
+    if (r.uni() < 0.2f) st.slope = r.uni(0.4f, 1.0f);
+    st.ice = std::fabs(lat) > 75;
+    st.blurb = st.ice ? "frozen polar ground" : "somewhere nobody has walked before";
+    return st;
+}
+
+namespace {
+float fbmW(float x, float y, int oct) {  // 0..1
+    float v = 0, a = 0.5f, norm = 0;
+    for (int i = 0; i < oct; ++i) { v += a * vnoise(x, y); norm += a; x = x * 2.03f + 17.1f; y = y * 2.03f + 5.3f; a *= 0.5f; }
+    return v / norm;
+}
+float smoothstepf(float a, float b, float x) {
+    float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+}  // namespace
+
+float World::siteHeight(float x, float y) const {
+    const SiteStyle& st = style;
+    float X = x + ox_, Y = y + oy_;
+    float h = st.hills * 7.0f * (fbmW(X * 0.03f, Y * 0.03f, 5) - 0.5f) * 2;
+    h += st.dunes * (0.55f * std::sin(X * 0.32f + 3 * fbmW(X * 0.04f, Y * 0.04f, 2)) + 0.25f * std::sin(Y * 0.21f + X * 0.05f));
+    h += st.slope * (x - W * 0.5f) * 0.14f;
+    if (st.mound > 0) {  // a layered mountain in one corner
+        float d = std::hypot(x - W * 0.92f, y - H * 0.88f) / (W * 0.45f);
+        float m = 13 * st.mound * std::exp(-d * d * 1.4f);
+        h += m + 0.28f * std::sin(m * 4.8f);
+    }
+    if (st.canyon > 0) {  // a winding trench across the map
+        float line = H * 0.5f + 7 * std::sin(x * 0.07f + ox_ * 0.01f);
+        float w = smoothstepf(11, 6, std::fabs(y - line));
+        h += st.canyon * (6 - 9 * w);
+    }
+    if (st.maze > 0) {  // trenches along the noise's mid line
+        float n = fbmW(X * 0.045f + 40, Y * 0.045f + 11, 3);
+        h += st.maze * (4 * smoothstepf(0.02f, 0.09f, std::fabs(n - 0.5f)) - 2);
+    }
+    if (st.mesas > 0) h += st.mesas * 4.5f * smoothstepf(0.56f, 0.62f, fbmW(X * 0.05f + 3, Y * 0.05f + 9, 3));
+    for (const auto& c : craters_) {
+        float d = std::hypot(x - c.x, y - c.y) / c.r;
+        if (d > 1.8f) continue;
+        h += c.r * (-0.28f * std::max(0.0f, 1 - d * d) + 0.1f * std::exp(-(d - 1) * (d - 1) / 0.06f));
+    }
+    return h;
+}
+
+float World::terrain(float x, float y) const {
+    if (hgt_.empty()) return 0;
+    x = std::clamp(x, 0.0f, float(W) - 1e-4f);
+    y = std::clamp(y, 0.0f, float(H) - 1e-4f);
+    int ix = int(x), iy = int(y);
+    float fx = x - ix, fy = y - iy;
+    const float* row0 = &hgt_[size_t(iy) * (W + 1)];
+    const float* row1 = row0 + (W + 1);
+    float a = row0[ix] + (row0[ix + 1] - row0[ix]) * fx, b = row1[ix] + (row1[ix + 1] - row1[ix]) * fx;
+    return a + (b - a) * fy;
+}
+
+float World::topAt(int x, int y) const {
+    uint8_t c = cell(x, y);
+    if (c == EMPTY) return -1e9f;
+    if (c == BORDER) return 1e6f;
+    return base_[size_t(y) * W + x] + wallTop(c);
+}
+
+void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo) {
     seed = s;
     mode = m;
     Rng r(s);
     bool explore = m == Mode::Explore;
-    W = H = explore ? 96 : 40;
+    W = H = explore ? 96 : 48;
     cells.assign(size_t(W) * H, EMPTY);
+
+    // Where on Mars: shape the ground for this place.
+    site = siteIdx;
+    if (siteIdx >= 0 && siteIdx < kSiteCount) { style = kSites[siteIdx]; lat = style.lat; lon = style.lon; siteName = style.name; }
+    else { lat = la; lon = lo; style = randomSite(la, lo); siteName = siteLabel(la, lo); }
+    {
+        Rng g(uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)) ^ (s * 2654435761u));
+        ox_ = g.uni(0, 500); oy_ = g.uni(0, 500);
+        craters_.clear();
+        int n = int(std::round(style.craters * 10));
+        for (int i = 0; i < n; ++i) craters_.push_back({g.uni(-8.0f, W + 8.0f), g.uni(-8.0f, H + 8.0f), g.uni(3.5f, 11.0f)});
+        hgt_.assign(size_t(W + 1) * (H + 1), 0);
+        for (int y = 0; y <= H; ++y)
+            for (int x = 0; x <= W; ++x) hgt_[size_t(y) * (W + 1) + x] = siteHeight(float(x), float(y));
+        // shift so the middle of the map sits at height 0 (keeps numbers small)
+        float mid = hgt_[size_t(H / 2) * (W + 1) + W / 2];
+        for (auto& v : hgt_) v -= mid;
+        hOffset_ = mid;
+    }
+    std::vector<std::array<int, 4>> flats;  // building footprints, levelled later
     for (int x = 0; x < W; ++x) { cells[x] = BORDER; cells[size_t(H - 1) * W + x] = BORDER; }
     for (int y = 0; y < H; ++y) { cells[size_t(y) * W] = BORDER; cells[size_t(y) * W + W - 1] = BORDER; }
     auto set = [&](int x, int y, uint8_t v) { if (x > 0 && y > 0 && x < W - 1 && y < H - 1) cells[size_t(y) * W + x] = v; };
@@ -63,6 +184,7 @@ void World::generate(uint32_t s, Mode m) {
 
     // Habitat buildings: walls of metal with glass windows and doorways.
     auto building = [&](int bx, int by, int bw, int bh) {
+        flats.push_back({bx, by, bw, bh});
         for (int x = bx; x < bx + bw; ++x)
             for (int y = by; y < by + bh; ++y) {
                 bool edge = x == bx || y == by || x == bx + bw - 1 || y == by + bh - 1;
@@ -89,7 +211,7 @@ void World::generate(uint32_t s, Mode m) {
     };
 
     if (!explore) {
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             int bw = r.range(6, 9), bh = r.range(5, 8);
             building(r.range(2, W - bw - 3), r.range(2, H - bh - 3), bw, bh);
         }
@@ -103,6 +225,30 @@ void World::generate(uint32_t s, Mode m) {
         for (int y = cy - 7; y <= cy + 7; ++y) for (int x = cx - 7; x <= cx + 7; ++x) set(x, y, EMPTY);
         building(cx - 4, cy - 3, 9, 7);
     }
+
+    // Level the ground under buildings, easing into the land around them.
+    for (const auto& f : flats) {
+        int x0 = f[0], y0 = f[1], x1 = f[0] + f[2], y1 = f[1] + f[3];
+        float sum = 0;
+        int cnt = 0;
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) { sum += hgt_[size_t(y) * (W + 1) + x]; ++cnt; }
+        float level = sum / cnt;
+        const int M = 4;
+        for (int y = std::max(0, y0 - M); y <= std::min(H, y1 + M); ++y)
+            for (int x = std::max(0, x0 - M); x <= std::min(W, x1 + M); ++x) {
+                float dx = float(std::max({x0 - x, 0, x - x1})), dy = float(std::max({y0 - y, 0, y - y1}));
+                float w = 1 - smoothstepf(0.5f, float(M), std::hypot(dx, dy));
+                float& h = hgt_[size_t(y) * (W + 1) + x];
+                h += (level - h) * w;
+            }
+    }
+    base_.assign(size_t(W) * H, 0);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const float* r0 = &hgt_[size_t(y) * (W + 1) + x];
+            base_[size_t(y) * W + x] = 0.25f * (r0[0] + r0[1] + r0[W + 1] + r0[W + 2]);
+        }
 
     // Keep only the area reachable from the middle; seal off the rest.
     int startIdx = -1;
@@ -220,13 +366,13 @@ void World::newMatch() {
         spawn(p);
     }
     for (auto& v : vehicles) {
-        v.x = v.spawnX; v.y = v.spawnY; v.a = v.spawnA; v.z = 0; v.speed = v.vz = 0;
+        v.x = v.spawnX; v.y = v.spawnY; v.a = v.spawnA; v.z = groundAt(v.x, v.y, kVehicles[v.kind].radius * 0.8f); v.speed = v.vz = 0;
         v.hp = float(kVehicles[v.kind].hp); v.alive = true; v.respawn = 0;
         for (int& s : v.seats) s = -1;
     }
     if (mode == Mode::Explore) {
         Player& p = players[0];
-        p.x = startX; p.y = startY; p.a = -PI / 2; p.z = 0;
+        p.x = startX; p.y = startY; p.a = -PI / 2; p.z = groundAt(p.x, p.y);
         clock = 40;  // start mid-morning
     }
 }
@@ -532,7 +678,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
 
         for (auto& pk : pickups) {
-            if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.7f || p.z > 0.9f) continue;
+            if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.7f || p.z > terrain(pk.x, pk.y) + 0.9f) continue;
             if (pk.gun < 0) {
                 if (p.hp >= 100) continue;
                 p.hp = std::min(100, p.hp + 50);
@@ -691,7 +837,7 @@ void World::botThink(Player& p, Input& in, float dt) {
     in.angle = turnToward(p.a, want, 4.5f * dt);
     in.move = std::fabs(wrapAngle(want - in.angle)) < 0.7f ? 1.0f : 0.15f;
 
-    if (p.z > 0.05f && p.vz == 0 && p.path.size() > 0) in.move = 1.0f;  // walk off wall tops
+    if (p.z > terrain(p.x, p.y) + 0.05f && p.vz == 0 && p.path.size() > 0) in.move = 1.0f;  // walk off wall tops
     if (p.stuckT > 1.2f) {
         if (std::hypot(p.x - p.lastX, p.y - p.lastY) < 0.3f) { p.hasGoal = false; p.path.clear(); }
         p.stuckT = 0;

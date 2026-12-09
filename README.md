@@ -95,6 +95,29 @@ Change it and build again.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
 wins. Matches also end after 5-6 minutes.
 
+## Where on Mars
+
+Battles and Explore Mars can happen anywhere on the planet. After you pick a mode,
+the game asks **Where on Mars?**:
+
+| Site | The ground there |
+| --- | --- |
+| Jezero Crater | an old lake bed ringed by crater walls |
+| Gale Crater | Mount Sharp rises in layered terraces |
+| Valles Marineris | a winding canyon cuts across the arena |
+| Olympus Mons | the whole map tilts down the volcano's flank |
+| Hellas Planitia | a low basin of rolling dunes |
+| Utopia Planitia | flat plains peppered with craters |
+| Noctis Labyrinthus | a maze of collapsed valleys |
+| North Polar Cap | layered ice and frozen dust, with mesas |
+| Anywhere | a random latitude and longitude; the same spot always gives the same kind of ground, and spots past 75° are icy |
+
+The ground is real terrain, not just a picture. You walk up gentle slopes but not
+cliffs (use the jetpack), hills and crater rims block shots and line of sight,
+buildings are levelled into the slope, and the minimap shades the hills. When you
+host a game, everyone who joins lands at the same place. Landing from space puts
+you at a random spot.
+
 ## Flying and vehicles
 
 | | How it works |

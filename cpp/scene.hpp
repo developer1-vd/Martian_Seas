@@ -37,8 +37,10 @@ private:
     Mesh walls_[6]{};
     bool hasWalls_[6]{};
     std::vector<Mesh> boulderMeshes_;
-    struct Boulder { float x, y, rot, sx, sy, sz; int mesh; };
+    struct Boulder { float x, y, rot, sx, sy, sz; int mesh; float ground = 0; };
     std::vector<Boulder> boulders_;
+    Texture2D groundTex_{};
+    int groundSize_ = 0;
     std::vector<Particle> particles_;
     Mesh moonMesh_[2]{};
     Texture2D moonTex_{};

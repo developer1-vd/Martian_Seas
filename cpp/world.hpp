@@ -10,6 +10,20 @@
 #include "rng.hpp"
 
 enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3 };
+
+// Where on Mars a match takes place. Each place shapes the ground differently.
+struct SiteStyle {
+    const char* name;
+    float lat, lon;  // degrees, north and east positive
+    float hills, craters, canyon, dunes, mound, mesas, maze, slope;
+    bool ice;
+    const char* blurb;
+};
+constexpr int kSiteCount = 8;
+extern const SiteStyle kSites[kSiteCount];
+// A spot anywhere on the planet: its look is worked out from the coordinates.
+SiteStyle randomSite(float lat, float lon);
+std::string siteLabel(float lat, float lon);
 const char* modeName(Mode m);
 
 // Wall types
@@ -127,7 +141,19 @@ public:
     int winnerId = -1, winnerTeam = -1;  // who won the last match (-1: nobody / draw)
     float startX = 0, startY = 0;
 
-    void generate(uint32_t seed, Mode m);
+    // site: index into kSites, or -1 for a spot anywhere (lat/lon then say where)
+    void generate(uint32_t seed, Mode m, int site = -1, float lat = 0, float lon = 0);
+    int site = -1;
+    float lat = 0, lon = 0;
+    SiteStyle style{};
+    std::string siteName;
+
+    // The ground: a height map with a sample at every whole grid point.
+    float terrain(float x, float y) const;      // smooth ground height anywhere in the map
+    float siteHeight(float x, float y) const;  // the same shape, worked out directly (also outside the map)
+    float wallBase(int x, int y) const { return (x < 0 || y < 0 || x >= W || y >= H) ? 0 : base_[size_t(y) * W + x]; }
+    // top of whatever stands in cell (x, y): -1e9 for none, 1e6 for the border
+    float topAt(int x, int y) const;
     // Player 0 is the local person, the rest bots. ownerHere: player 0 is the owner.
     void setupPlayers(const std::string& humanName, bool ownerHere = false);
     void newMatch();
@@ -143,7 +169,7 @@ public:
     // 3D shot: distance along a ray with this heading and pitch until it hits a wall or the ground
     float castShot(float x, float y, float z, float ang, float pitch, float maxD) const;
     bool los3(float x0, float y0, float z0, float x1, float y1, float z1) const;
-    bool blockedAt(float x, float y, float z, float r) const;
+    bool blockedAt(float x, float y, float z, float r, bool slopes = true) const;  // slopes: steep ground blocks too
     bool enemies(const Player& a, const Player& b) const;
     bool over() const { return overTimer > 0; }
     int foundCount() const;
@@ -158,6 +184,14 @@ public:
 
 private:
     Rng rng_{1};
+    std::vector<float> hgt_;   // (W + 1) x (H + 1) ground heights at grid points
+    std::vector<float> base_;  // per cell: the ground under a wall
+    struct Crater { float x, y, r; };
+    std::vector<Crater> craters_;
+    float ox_ = 0, oy_ = 0;    // noise offsets for this site
+public:
+    float hOffset_ = 0;        // siteHeight() minus this gives terrain()
+private:
     std::vector<int> free_;  // free cell indices
     std::vector<std::string> botNames_;
 

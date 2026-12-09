@@ -184,13 +184,18 @@ struct MB {
 constexpr float kBorderTop = 5.2f;
 float renderTop(int c) { return c == BORDER ? kBorderTop : wallTop(c); }
 
-// The ground: flat where you play, rising into hills beyond the border.
-float terrainHeight(float x, float y, int W, int H) {
+// The ground: the site's own shape where you play, carrying on past the border
+// and rising into hills further out.
+float groundHeight(const World& w, float x, float y) {
+    const int W = w.W, H = w.H;
     float out = std::max(std::max(-x, x - W), std::max(-y, y - H));
-    if (out <= 0.5f) return 0;
+    float inside = w.terrain(x, y);
+    if (out <= 0) return inside;
+    float far = w.siteHeight(x, y) - w.hOffset_;
+    float h = inside + (far - inside) * smooth(0.0f, 4.0f, out);
     float hills = 5 + 26 * fbm2(x * 0.018f + 3.1f, y * 0.018f + 7.7f, 5);
-    float dunes = 1.2f * std::sin(x * 0.11f + 2 * fbm2(x * 0.05f, y * 0.05f, 2)) ;
-    return smooth(0.5f, 28, out) * (hills + dunes) + out * 0.05f;
+    float dunes = 1.2f * std::sin(x * 0.11f + 2 * fbm2(x * 0.05f, y * 0.05f, 2));
+    return h + smooth(0.5f, 28, out) * (hills + dunes) + out * 0.05f;
 }
 
 Color teamColor(const World& w, const Player& p) {
@@ -238,6 +243,8 @@ void SurfaceView::clear() {
     UnloadMesh(moonMesh_[0]); UnloadMesh(moonMesh_[1]);
     UnloadTexture(moonTex_);
     UnloadTexture(minimap);
+    UnloadTexture(groundTex_);
+    groundTex_ = Texture2D{};
     built = false;
 }
 
@@ -272,34 +279,46 @@ void SurfaceView::build(const World& w) {
         float k = a * (0.6f + band);
         return Vector3{p.x + dx * k, p.y + dy * 0.22f * a * smooth(0.0f, 0.6f, p.y), p.z + dz * k};
     };
-    // Rows at fixed heights so every face's corner column lines up with its neighbour's.
-    std::vector<float> rows;
-    for (float y = 0; y <= kBorderTop + 1e-3f; y += 0.25f) rows.push_back(y);
-    for (int c : {METAL, GLASS, CLIFF, BORDER}) rows.push_back(renderTop(c));
-    std::sort(rows.begin(), rows.end());
-    rows.erase(std::unique(rows.begin(), rows.end(), [](float a, float b) { return std::fabs(a - b) < 0.03f; }), rows.end());
+    // Rows at fixed heights (absolute, so neighbouring faces' corner columns line up).
+    auto rowsBetween = [](float lo, float hi) {
+        std::vector<float> ys{lo};
+        for (float r = std::ceil((lo + 0.03f) / 0.25f) * 0.25f; r < hi - 0.03f; r += 0.25f) ys.push_back(r);
+        ys.push_back(hi);
+        return ys;
+    };
+    // the lowest ground along a cell edge, so walls reach below it
+    auto edgeLow = [&](float ax, float ay, float bx, float by) {
+        float m = 1e9f;
+        for (int i = 0; i <= 4; ++i) {
+            float f = i / 4.0f, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
+            bool in = x >= 0 && y >= 0 && x <= W && y <= H;
+            m = std::min(m, in ? w.terrain(x, y) : w.siteHeight(x, y) - w.hOffset_);
+        }
+        return m - 0.35f;
+    };
     const int DIV = 4;  // grid steps per cell along each edge
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
             int c = w.cell(x, y);
             if (c == EMPTY || c == ROCK) continue;
-            float h = renderTop(c);
+            float base = w.wallBase(x, y);
+            float h = base + renderTop(c);
             MB& m = mb[c];
             bool rough = c == CLIFF || c == BORDER;
             const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
             for (int k = 0; k < 4; ++k) {
                 int nx = x + dx[k], ny = y + dy[k];
                 bool outside = nx < 0 || ny < 0 || nx >= W || ny >= H;
-                float nh = outside ? kBorderTop : renderTop(w.cell(nx, ny));
-                if (w.cell(nx, ny) == ROCK) nh = 0;  // boulders do not hide walls
-                if (nh >= h) continue;
-                float lo = nh;
+                int nc = outside ? int(EMPTY) : w.cell(nx, ny);
                 // the shared edge
                 float ax, ay, bx, by;
                 if (dx[k] == 1) { ax = x + 1.f; ay = float(y); bx = x + 1.f; by = y + 1.f; }
                 else if (dx[k] == -1) { ax = float(x); ay = float(y); bx = float(x); by = y + 1.f; }
                 else if (dy[k] == 1) { ax = float(x); ay = y + 1.f; bx = x + 1.f; by = y + 1.f; }
                 else { ax = float(x); ay = float(y); bx = x + 1.f; by = float(y); }
+                float nh = (nc == EMPTY || nc == ROCK) ? edgeLow(ax, ay, bx, by) : w.wallBase(nx, ny) + renderTop(nc);
+                if (nh >= h) continue;
+                float lo = nh;
                 float u0 = (dx[k] != 0 ? ay : ax) * 0.5f, u1 = (dx[k] != 0 ? by : bx) * 0.5f;
                 Vector3 nn{float(dx[k]), 0, float(dy[k])};
                 if (!rough) {
@@ -307,11 +326,7 @@ void SurfaceView::build(const World& w) {
                            {u0, -h * 0.5f});
                     continue;
                 }
-                std::vector<float> ys;
-                for (float r : rows)
-                    if (r > lo + 0.03f && r < h - 0.03f) ys.push_back(r);
-                ys.insert(ys.begin(), lo);
-                ys.push_back(h);
+                std::vector<float> ys = rowsBetween(lo, h);
                 int nj = int(ys.size()) - 1;
                 m.patch(DIV, nj,
                         [&](int i, int j) {
@@ -345,12 +360,14 @@ void SurfaceView::build(const World& w) {
                                      int(hash2(x + 1, y + 1) * 5) % 5});
             }
 
+    for (auto& b : boulders_) b.ground = w.terrain(b.x, b.y);
+
     // Ground heightfield, one vertex per unit, cut into chunks that fit 16-bit indices.
     {
         const int pad = 120, CH = 128;
         const int x0 = -pad, y0 = -pad, nx = W + 2 * pad, ny = H + 2 * pad;  // cells
         auto hgt = [&](float x, float y) {
-            float h = terrainHeight(x, y, W, H);
+            float h = groundHeight(w, x, y);
             // fine ripples and pebbly bumps (tiny, so footing still matches the flat play area)
             h += 0.035f * std::sin(x * 1.7f + 2.5f * fbm2(x * 0.21f, y * 0.21f, 2)) + 0.05f * (fbm2(x * 0.9f + 11, y * 0.9f + 5, 3) - 0.5f);
             return h;
@@ -405,12 +422,33 @@ void SurfaceView::build(const World& w) {
                 int c = w.cell(x / S, y / S);
                 Color col = c == EMPTY ? Color{120, 62, 38, 200} : c == ROCK ? Color{80, 40, 26, 230} : c == METAL ? Color{170, 172, 180, 240}
                             : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? Color{60, 28, 18, 240} : Color{30, 14, 10, 240};
+                if (c == EMPTY) {  // shade the ground by height and slope, with faint contour lines
+                    float fx = (x + 0.5f) / S, fy = (y + 0.5f) / S, h = w.terrain(fx, fy);
+                    float lit = std::clamp(1 + (w.terrain(fx - 0.5f, fy - 0.5f) - h) * 0.9f + h * 0.03f, 0.55f, 1.45f);
+                    if (std::fabs(std::fmod(h + 100.5f, 1.5f)) < 0.08f) lit *= 0.82f;
+                    col.r = (unsigned char)std::clamp(col.r * lit, 0.0f, 255.0f);
+                    col.g = (unsigned char)std::clamp(col.g * lit, 0.0f, 255.0f);
+                    col.b = (unsigned char)std::clamp(col.b * lit, 0.0f, 255.0f);
+                    if (w.style.ice) col = Color{(unsigned char)(col.r / 2 + 110), (unsigned char)(col.g / 2 + 100), (unsigned char)(col.b / 2 + 105), col.a};
+                }
                 px[y * W * S + x] = col;
             }
         minimap = LoadTextureFromImage(img);
         UnloadImage(img);
         SetTextureFilter(minimap, TEXTURE_FILTER_BILINEAR);
         mapW = W; mapH = H;
+    }
+    // Ground heights for the shader's contact shading.
+    {
+        groundSize_ = std::max(W, H);
+        int n = groundSize_ + 1;
+        std::vector<float> hs(size_t(n) * n);
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) hs[size_t(y) * n + x] = w.terrain(float(x), float(y));
+        Image img{hs.data(), n, n, 1, PIXELFORMAT_UNCOMPRESSED_R32};
+        groundTex_ = LoadTextureFromImage(img);
+        SetTextureFilter(groundTex_, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(groundTex_, TEXTURE_WRAP_CLAMP);
     }
     particles_.clear();
     built = true;
@@ -496,13 +534,13 @@ void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw,
     if (mode != CAM_FIRST) {
         Vector3 d = Vector3Subtract(pos, pivot);
         float len = Vector3Length(d);
-        if (len > 1e-3f) {
+        if (len > 1e-3f && mode != CAM_TOP) {  // the top view looks down over walls
             float hd = std::hypot(d.x, d.z);
             float ang = std::atan2(d.z, d.x), pt = std::atan2(d.y, hd);
             float hit = w.castShot(pivot.x, pivot.z, pivot.y, ang, pt, len + 0.3f);
             if (hit < len + 0.3f) pos = Vector3Add(pivot, Vector3Scale(d, std::max(0.25f, hit - 0.3f) / len));
         }
-        pos.y = std::max(pos.y, w.groundAt(pos.x, pos.z, 0.1f) + 0.25f);
+        pos.y = std::max({pos.y, w.groundAt(pos.x, pos.z, 0.1f) + 0.25f, groundHeight(w, pos.x, pos.z) + 0.25f});
     }
     camera.position = pos;
     camera.target = target;
@@ -703,15 +741,15 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
 
 void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time, bool shadow) {
     if (!shadow)
-        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), gfx.sand);
+        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), w.style.ice ? gfx.ice : gfx.sand);
     for (int c : {METAL, CLIFF, BORDER})
         if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? Color{220, 205, 200, 255} : WHITE);
     for (auto& b : boulders_)
-        gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock);
+        gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.ground + b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock);
 
-    for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, 0, hash2(int(l.x), int(l.y)) * 6.28f), time);
+    for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, w.terrain(l.x, l.y), hash2(int(l.x), int(l.y)) * 6.28f), time);
     for (const auto& pk : w.pickups)
-        if (pk.timer <= 0) drawPickup(pk.gun, place(pk.x, pk.y, 0, 0), time);
+        if (pk.timer <= 0) drawPickup(pk.gun, place(pk.x, pk.y, w.terrain(pk.x, pk.y), 0), time);
     const Player& viewer = w.players[size_t(viewId)];
     for (const auto& v : w.vehicles) {
         if (!v.alive && v.respawn <= 12) continue;
@@ -750,6 +788,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     rlSetClipPlanes(0.04, 1500);
     BeginMode3D(camera);
     gfx.applyLight(light, camera.position);
+    gfx.setGround(groundTex_, groundSize_);
     gfx.drawSky(camera.position, light);
     Vector3 sunDir = light.sunDir;
     drawSkyBodies(time);

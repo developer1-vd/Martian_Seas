@@ -17,28 +17,51 @@ const VehicleInfo kVehicles[VEH_COUNT] = {
 // Height queries
 // ---------------------------------------------------------------------------
 float World::groundAt(float x, float y, float r) const {
-    float g = 0;
+    float g = terrain(x, y);
     const float ox[4] = {-r, r, -r, r}, oy[4] = {-r, -r, r, r};
     for (int k = 0; k < 4; ++k) {
-        uint8_t c = cell(int(std::floor(x + ox[k])), int(std::floor(y + oy[k])));
-        if (c != BORDER) g = std::max(g, wallTop(c));
+        float cx = x + ox[k], cy = y + oy[k];
+        g = std::max(g, terrain(cx, cy));
+        float top = topAt(int(std::floor(cx)), int(std::floor(cy)));
+        if (top < 1e5f) g = std::max(g, top);
     }
     return g;
 }
 
-bool World::blockedAt(float x, float y, float z, float r) const {
+bool World::blockedAt(float x, float y, float z, float r, bool slopes) const {
     const float ox[4] = {-r, r, -r, r}, oy[4] = {-r, -r, r, r};
-    for (int k = 0; k < 4; ++k)
-        if (wallTop(cell(int(std::floor(x + ox[k])), int(std::floor(y + oy[k])))) > z + 0.35f) return true;
+    for (int k = 0; k < 4; ++k) {
+        float cx = x + ox[k], cy = y + oy[k];
+        if (topAt(int(std::floor(cx)), int(std::floor(cy))) > z + 0.35f) return true;
+        if (slopes && terrain(cx, cy) > z + 0.35f) return true;  // too steep to walk up
+    }
     return false;
 }
 
 float World::castShot(float px, float py, float pz, float ang, float pitch, float maxD) const {
     float cp = std::cos(pitch), sp = std::sin(pitch);
     float best = maxD;
-    if (sp < -1e-4f) best = std::min(best, pz / -sp);  // the ground
-    if (cp < 1e-3f) return best;
     float dx = std::cos(ang), dy = std::sin(ang);
+    // The ground: march along the ray and refine the first point below the surface.
+    {
+        float step = 0.35f, prev = 0;
+        for (float t = step; t <= best + step; t += step) {
+            float tt = std::min(t, best);
+            float hx = px + dx * cp * tt, hy = py + dy * cp * tt, hz = pz + sp * tt;
+            if (hz < terrain(hx, hy)) {
+                float a = prev, b = tt;
+                for (int i = 0; i < 10; ++i) {
+                    float m = 0.5f * (a + b);
+                    if (pz + sp * m < terrain(px + dx * cp * m, py + dy * cp * m)) b = m; else a = m;
+                }
+                best = a;
+                break;
+            }
+            prev = tt;
+            if (tt >= best) break;
+        }
+    }
+    if (cp < 1e-3f) return best;
     float slope = sp / cp;  // height change per unit of horizontal distance
     int mx = int(std::floor(px)), my = int(std::floor(py));
     float ddx = dx == 0 ? 1e30f : std::fabs(1 / dx), ddy = dy == 0 ? 1e30f : std::fabs(1 / dy);
@@ -50,8 +73,8 @@ float World::castShot(float px, float py, float pz, float ang, float pitch, floa
     for (int i = 0; i < 600; ++i) {
         if (hEntry / cp > best) break;
         float hExit = std::min(tx, ty);
-        float top = wallTop(cell(mx, my));
-        if (top > 0) {
+        float top = topAt(mx, my);
+        if (top > -1e8f) {
             float zIn = pz + slope * hEntry, zOut = pz + slope * hExit;
             if (zIn < top) return std::min(best, hEntry / cp);
             if (zOut < top) return std::min(best, (pz - top) / -sp);
@@ -131,6 +154,8 @@ void World::movePerson(Player& p, Input& in, float dt) {
     }
     p.z += p.vz * dt;
     float g = groundAt(p.x, p.y);
+    // walking down a slope: stay on the ground instead of hopping off it
+    if (onGround && !in.up && !p.gliding && p.z > g && p.z - g < 0.45f) { p.z = g; p.vz = 0; }
     if (p.z <= g) {
         if (!p.gliding && p.vz < -8.5f) {  // hard landing
             p.hp -= int((-p.vz - 8.5f) * 9);
@@ -141,7 +166,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
         p.vz = 0;
         p.gliding = false;
     }
-    if (p.z > kMaxAltitude) { p.z = kMaxAltitude; p.vz = std::min(p.vz, 0.0f); }
+    if (p.z > g + kMaxAltitude) { p.z = g + kMaxAltitude; p.vz = std::min(p.vz, 0.0f); }
     if (onGround) p.walk += std::hypot(p.x - ox, p.y - oy) * 2.5f;
 }
 
@@ -265,7 +290,7 @@ void World::stepVehicle(Vehicle& v, float dt, std::vector<Input>& inputs) {
         v.respawn -= dt;
         if (v.respawn <= 0) {
             v.alive = true;
-            v.x = v.spawnX; v.y = v.spawnY; v.a = v.spawnA; v.z = 0;
+            v.x = v.spawnX; v.y = v.spawnY; v.a = v.spawnA; v.z = groundAt(v.x, v.y, kVehicles[v.kind].radius * 0.8f);
             v.hp = float(vi.hp);
             v.speed = v.vz = 0;
             for (int& s : v.seats) s = -1;
@@ -312,8 +337,8 @@ void World::stepVehicle(Vehicle& v, float dt, std::vector<Input>& inputs) {
     // Move, bouncing off walls.
     float nx = v.x + std::cos(v.a) * v.speed * dt, ny = v.y + std::sin(v.a) * v.speed * dt;
     bool hit = false;
-    if (!blockedAt(nx, v.y, v.z, vi.radius)) v.x = nx; else hit = true;
-    if (!blockedAt(v.x, ny, v.z, vi.radius)) v.y = ny; else hit = true;
+    if (!blockedAt(nx, v.y, v.z, vi.radius, false)) v.x = nx; else hit = true;
+    if (!blockedAt(v.x, ny, v.z, vi.radius, false)) v.y = ny; else hit = true;
     if (hit) {
         float impact = std::fabs(v.speed);
         if (impact > 6) {
@@ -327,7 +352,7 @@ void World::stepVehicle(Vehicle& v, float dt, std::vector<Input>& inputs) {
     if (vi.flies) {
         v.z += v.vz * dt;
         if (v.z < g) { v.z = g; v.vz = std::max(v.vz, 0.0f); }
-        if (v.z > kMaxAltitude) { v.z = kMaxAltitude; v.vz = std::min(v.vz, 0.0f); }
+        if (v.z > g + kMaxAltitude) { v.z = g + kMaxAltitude; v.vz = std::min(v.vz, 0.0f); }
     } else {
         v.z = g;
     }
@@ -353,8 +378,8 @@ void World::stepVehicle(Vehicle& v, float dt, std::vector<Input>& inputs) {
         if (dist >= minD || dist < 1e-3f) continue;
         float push = (minD - dist) * 0.5f;
         float ux = dx / dist * push, uy = dy / dist * push;
-        if (!blockedAt(o.x + ux, o.y + uy, o.z, kVehicles[o.kind].radius)) { o.x += ux; o.y += uy; }
-        if (!blockedAt(v.x - ux, v.y - uy, v.z, vi.radius)) { v.x -= ux; v.y -= uy; }
+        if (!blockedAt(o.x + ux, o.y + uy, o.z, kVehicles[o.kind].radius, false)) { o.x += ux; o.y += uy; }
+        if (!blockedAt(v.x - ux, v.y - uy, v.z, vi.radius, false)) { v.x -= ux; v.y -= uy; }
         v.speed *= 0.7f;
         o.speed *= 0.7f;
     }

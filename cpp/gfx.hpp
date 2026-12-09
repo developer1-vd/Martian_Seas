@@ -30,7 +30,7 @@ struct Gfx {
     int downTexel, downPrefilter, upTexel, upStrength, postBloom, postBloomStrength, postExposure, postTime;
 
     // textures
-    Texture2D mars{}, nebula{}, sand{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
+    Texture2D mars{}, nebula{}, sand{}, ice{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
     // meshes (unit sized; scale with matrices)
     // cube: bevelled edges; cubeSoft: well rounded (suits, tyres); limb: almost a capsule
     // capsule: tapered capsule (wider at the top); torus: thin ring (outer diameter 1);
@@ -74,12 +74,15 @@ struct Gfx {
     void draw(const Mesh& m, Matrix t, Color c, float emissive = 0, float specular = 0.2f);
     void drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c = WHITE, float emissive = 0);
     void drawSky(Vector3 camPos, const SceneLight& L);
+    // Ground heights for contact shading: a float texture of (size+1)^2 heights at whole units.
+    void setGround(Texture2D heights, int size);
 
     std::string assetPath(const std::string& rel) const { return assets + "/" + rel; }
     std::string assets;
 private:
     int targetW = 0, targetH = 0;
     bool contactOK_ = true;
+    int litGroundRect = -1;
     float cur_[4] = {-1, -1, -1, -1};
     void setSurface(float emissive, float specular, float bumpAmt, float ao);
     float slowTime = 0;
