@@ -530,6 +530,8 @@ void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw,
             camera.fovy = 60;
             break;
     }
+    // Speed: the view widens as the wingsuit picks up speed.
+    if (p.gliding && p.alive) camera.fovy += std::clamp((p.glideSpeed - 6) * 0.7f, 0.0f, 16.0f);
     // Keep the camera out of walls and above the ground.
     if (mode != CAM_FIRST) {
         Vector3 d = Vector3Subtract(pos, pivot);

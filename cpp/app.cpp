@@ -402,7 +402,7 @@ struct Hud {
         Color hc = me.hp > 60 ? kGood : me.hp > 30 ? Color{240, 200, 60, 255} : kBad;
         bar(x, y, 380, 40, me.hp / 100.0f, hc, "HP " + std::to_string(std::max(0, me.hp)));
         bar(x, y + 50, 380, 30, me.fuel, me.thrusting ? Color{255, 150, 60, 255} : Color{230, 160, 90, 200},
-            me.gliding ? "WINGSUIT  " + std::to_string(int(me.glideSpeed * 10)) + " km/h" : "JETPACK");
+            me.gliding ? "WINGSUIT  " + std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : "JETPACK");
         if (me.vehicle >= 0 && size_t(me.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(me.vehicle)];
             const VehicleInfo& vi = kVehicles[v.kind];
@@ -484,7 +484,7 @@ struct Hud {
                 }
             }
             if (p.empty() && me.z - w.groundAt(me.x, me.y) > 1.5f && !me.gliding) p = "G  open the wingsuit";
-            if (me.gliding) p = "Mouse down: dive for speed   Mouse up: climb   Space: boost   G: close";
+            if (me.gliding) p = "Look down: dive for speed   Look up: climb   Turn to steer   Space: rocket boost   G: close";
         }
         if (nearLander) p = "U  launch the lander into space!";
         if (!p.empty()) {

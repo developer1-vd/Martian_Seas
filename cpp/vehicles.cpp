@@ -108,40 +108,85 @@ void World::movePerson(Player& p, Input& in, float dt) {
         if (p.gliding) p.gliding = false;
         else if (!onGround && p.z - floor0 > 0.8f) {
             p.gliding = true;
-            p.glideSpeed = std::max(std::hypot(p.vx, p.vy), 5.0f);
+            // opening the suit catches air: a little of the fall turns into forward speed
+            float hs = std::hypot(p.vx, p.vy);
+            if (hs < 4) { p.vx = c * 4; p.vy = s * 4; }
+            p.vz *= 0.6f;
         }
     }
     p.thrusting = false;
     float ox = p.x, oy = p.y;
     if (p.gliding) {
-        // Wingsuit: dive to gain speed, pull up to trade it for height. Too slow and you stall.
-        float pitch = std::clamp(p.pitch, -1.2f, 0.5f);
-        float& sp = p.glideSpeed;
-        sp += (-std::sin(pitch) * kGravity * 2.2f - 0.012f * sp * sp - 0.5f) * dt;
-        if (in.up && p.fuel > 0) { sp += 7 * dt; p.fuel = std::max(0.0f, p.fuel - 0.25f * dt); p.thrusting = true; }
-        sp = std::clamp(sp, 0.0f, 26.0f);
-        float cpi = std::cos(pitch);
-        p.vx = c * cpi * sp;
-        p.vy = s * cpi * sp;
-        p.vz = std::sin(pitch) * sp - 0.9f;
-        if (sp < 3.0f) p.gliding = false;  // stall
+        // Wingsuit, flown like an elytra. Everything works on the real velocity:
+        //  - lift holds you up in proportion to how level you fly and how fast you go;
+        //  - diving turns falling speed into forward speed;
+        //  - pulling up turns forward speed back into height (until you run out of it);
+        //  - the flight path bends toward where you look.
+        const float G = kGravity * 2.0f;
+        float pt = std::clamp(p.pitch, -1.45f, 1.2f);
+        float cp = std::cos(pt), sp = std::sin(pt);
+        float lx = c * cp, ly = s * cp, lz = sp;  // where you look
+        float hs = std::hypot(p.vx, p.vy);
+        float f2 = cp * cp;
+        float lift = std::min(1.0f, hs / 7.0f);  // too slow and the wings don't hold you
+        p.vz += (-G + G * 0.82f * f2 * lift) * dt;
+        if (p.vz < 0 && cp > 0.01f) {  // dive: the fall feeds forward speed
+            float d = -p.vz * 1.9f * f2 * dt;
+            p.vz += d;
+            p.vx += c * d;
+            p.vy += s * d;
+        }
+        if (sp > 0 && hs > 0.01f) {  // climb: forward speed buys height
+            float d = hs * sp * 0.9f * dt;
+            p.vz += d * 2.6f;
+            p.vx -= c * d;
+            p.vy -= s * d;
+        }
+        // steer: horizontal velocity swings round to where you look
+        hs = std::hypot(p.vx, p.vy);
+        float k = std::min(1.0f, 2.4f * dt);
+        p.vx += (c * hs - p.vx) * k;
+        p.vy += (s * hs - p.vy) * k;
+        // air drag
+        float drag = 1 - 0.12f * dt;
+        p.vx *= drag; p.vy *= drag; p.vz *= 1 - 0.3f * dt;
+        // jetpack burst: shoves you along your aim, like a rocket
+        if (in.up && p.fuel > 0) {
+            float kk = std::min(1.0f, 1.6f * dt);
+            p.vx += (lx * 20 - p.vx) * kk;
+            p.vy += (ly * 20 - p.vy) * kk;
+            p.vz += (lz * 20 - p.vz) * kk;
+            p.fuel = std::max(0.0f, p.fuel - 0.3f * dt);
+            p.thrusting = true;
+        }
+        float v = std::sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
+        if (v > 32) { p.vx *= 32 / v; p.vy *= 32 / v; p.vz *= 32 / v; v = 32; }
+        p.glideSpeed = v;
     } else if (onGround) {
-        p.vx = wx; p.vy = wy;
+        // feet grip fast, but a landing at speed slides for a moment
+        float k = std::min(1.0f, (std::hypot(p.vx, p.vy) > speed * 1.3f ? 4.0f : 14.0f) * dt);
+        p.vx += (wx - p.vx) * k;
+        p.vy += (wy - p.vy) * k;
         if (in.up) p.vz = kJump;
         p.fuel = std::min(1.0f, p.fuel + 0.3f * dt);
     } else {
-        float k = std::min(1.0f, 1.5f * dt);
-        p.vx += (wx - p.vx) * k;
-        p.vy += (wy - p.vy) * k;
-        if (in.up && p.fuel > 0) {  // jetpack
-            if (p.vz < 3.6f) p.vz += 11.5f * dt;
+        // in the air: a little steering by body; much more with the jetpack lit
+        bool jet = in.up && p.fuel > 0;
+        float boost = jet ? 1.4f : 1.0f;
+        float k = std::min(1.0f, (jet ? 3.5f : 1.5f) * dt);
+        p.vx += (wx * boost - p.vx) * k;
+        p.vy += (wy * boost - p.vy) * k;
+        if (jet) {
+            // thrust climbs to a steady rate, and fights a fall harder than it climbs
+            float acc = p.vz < 0 ? 17.0f : 11.5f;
+            if (p.vz < 3.8f) p.vz = std::min(3.8f, p.vz + acc * dt);
             p.fuel = std::max(0.0f, p.fuel - 0.42f * dt);
             p.thrusting = true;
         }
     }
     if (!p.gliding) p.vz -= kGravity * dt;
 
-    float glideBefore = p.gliding ? p.glideSpeed : 0;
+    float glideBefore = p.gliding ? std::hypot(p.vx, p.vy) : 0;
     float vx0 = p.vx, vy0 = p.vy;
     movePlayer(p, p.vx * dt, p.vy * dt);
     if (p.gliding && (p.vx != vx0 || p.vy != vy0)) {  // flew into a wall
@@ -157,7 +202,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
     // walking down a slope: stay on the ground instead of hopping off it
     if (onGround && !in.up && !p.gliding && p.z > g && p.z - g < 0.45f) { p.z = g; p.vz = 0; }
     if (p.z <= g) {
-        if (!p.gliding && p.vz < -8.5f) {  // hard landing
+        if (p.vz < -8.5f) {  // hard landing (flying into the ground counts too)
             p.hp -= int((-p.vz - 8.5f) * 9);
             p.hurt = 0.35f;
             if (p.hp <= 0) { addFeed(p.name + " hit the ground too hard"); kill(p, nullptr, GUN_BOB); return; }

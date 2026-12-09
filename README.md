@@ -123,8 +123,8 @@ you at a random spot.
 | | How it works |
 | --- | --- |
 | **Jump** | Space. Gravity on Mars is light, so jumps are floaty |
-| **Jetpack** | Hold Space in the air. Fuel runs out and refills when you land. Hop onto walls and cliffs |
-| **Wingsuit** | Press G in the air. Look down to dive and pick up speed, look up to climb; go too slow and you stall. Space boosts with the jetpack. Hitting a wall fast hurts. Landing while gliding is safe, a long fall without it is not |
+| **Jetpack** | Hold Space in the air. It climbs at a steady rate, brakes a fall hard, and lets you fly sideways faster than you can steer a jump. Fuel runs out and refills when you land |
+| **Wingsuit** | Press G in the air and fly it like an elytra. Look down to dive: the fall turns into speed. Look up to climb: speed turns back into height, until you run out of it and sink. Turn to bend your flight path. Space fires the jetpack along your aim like a rocket. The view widens as you speed up. Flying into a wall or diving into the ground fast hurts; a shallow landing slides you along the sand |
 | **Rover** | Fast and light. 2 seats: the driver steers, the passenger shoots |
 | **SUV** | A pressurised truck. 4 seats, tough, and people inside can't be shot (shoot the SUV instead) |
 | **Sky Skiff** | A hover flyer with 2 seats. W/S throttle, A/D turn, Space up, Ctrl down |
@@ -133,6 +133,17 @@ Walk up to a vehicle and press **F** to get in (drivers take the first seat),
 **F** again to get out. You can get out of a Sky Skiff in mid-air and open your
 wingsuit. Vehicles run people over, can be shot to pieces, and come back to
 where they started a little later. Explore Mars has two of each.
+
+## Animation
+
+Every astronaut has a full rig: hips, knees, ankles, shoulders, elbows and head.
+They walk and run with planted feet (the stride follows the ground actually
+covered), swing their arms against their legs, lean into runs and turns, turn
+their legs to strafe and run backwards when backpedalling. Both hands hold the
+gun (two-bone IK), which kicks on every shot, drops while running and snaps up to
+fire. Jumps tuck the knees, falls reach for the ground, landings squash, jetpacks
+dangle the legs, hits make you flinch, and a killed astronaut topples over. This
+works the same for bots and for other players in multiplayer.
 
 ## Cameras
 
