@@ -726,7 +726,7 @@ bool Gfx::init() {
 
     // Fonts are loaded big and drawn smaller, so text stays sharp at any size.
     font = LoadFontEx(assetPath("fonts/DejaVuSans.ttf").c_str(), 96, nullptr, 0);
-    bold = LoadFontEx(assetPath("fonts/DejaVuSans-Bold.ttf").c_str(), 96, nullptr, 0);
+    bold = LoadFontEx(assetPath("fonts/DejaVuSans-Bold.ttf").c_str(), 144, nullptr, 0);
     GenTextureMipmaps(&font.texture);
     GenTextureMipmaps(&bold.texture);
     SetTextureFilter(font.texture, TEXTURE_FILTER_TRILINEAR);

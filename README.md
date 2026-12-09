@@ -84,6 +84,10 @@ Change it and build again.
 
 ## Modes
 
+The game opens on a start screen: the Martian Seas logo over a slow flight past
+Mars, with every option on one screen. Pick any tile with the mouse or the arrow
+keys. You play as a guest until you log in from the **Log in** tile.
+
 | Menu | What it is |
 | --- | --- |
 | Singleplayer | You against 7 bots: Free For All, Team Deathmatch or Last Man Standing |

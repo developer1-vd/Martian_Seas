@@ -71,10 +71,139 @@ void bar(float x, float y, float w, float h, float frac, Color c, const std::str
 // ---------------------------------------------------------------------------
 // Menus: drawn over a slow fly-by of Mars
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// The logo: Mars with a blue sea rippling across its southern half, a golden
+// ring round it, and the name. The emblem is painted once into a texture.
+// ---------------------------------------------------------------------------
+float lnoise(float x, float y) {
+    auto h = [](int i, int j) {
+        uint32_t n = uint32_t(i) * 374761393u + uint32_t(j) * 668265263u;
+        n = (n ^ (n >> 13)) * 1274126177u;
+        return float((n ^ (n >> 16)) & 0xffff) / 65535.0f;
+    };
+    int i = int(std::floor(x)), j = int(std::floor(y));
+    float fx = x - i, fy = y - j;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    float a = h(i, j) + (h(i + 1, j) - h(i, j)) * fx, b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * fx;
+    return a + (b - a) * fy;
+}
+float lfbm(float x, float y) {
+    float v = 0, a = 0.5f;
+    for (int o = 0; o < 5; ++o) { v += a * lnoise(x, y); x = x * 2.03f + 7.1f; y = y * 2.03f + 3.7f; a *= 0.5f; }
+    return v;
+}
+
+Texture2D emblemTexture() {
+    static Texture2D tex{};
+    if (tex.id) return tex;
+    const int W = 720, H = 440;
+    const float cx = W / 2.0f, cy = H / 2.0f, R = 160;
+    const float ringA = 330, ringB = 78, tilt = -0.22f;
+    Image img = GenImageColor(W, H, BLANK);
+    Color* px = (Color*)img.data;
+    auto over = [](Vector4 dst, Vector4 src) {  // straight-alpha "over"
+        float a = src.w + dst.w * (1 - src.w);
+        if (a < 1e-5f) return Vector4{0, 0, 0, 0};
+        return Vector4{(src.x * src.w + dst.x * dst.w * (1 - src.w)) / a, (src.y * src.w + dst.y * dst.w * (1 - src.w)) / a,
+                       (src.z * src.w + dst.z * dst.w * (1 - src.w)) / a, a};
+    };
+    float cl = std::cos(tilt), sl = std::sin(tilt);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            float d = std::sqrt(dx * dx + dy * dy);
+            // ring coordinates
+            float u = dx * cl + dy * sl, v = -dx * sl + dy * cl;
+            float e = std::sqrt((u / ringA) * (u / ringA) + (v / ringB) * (v / ringB));
+            float band = std::fabs(e - 1) / 0.055f;
+            Vector4 ring{0, 0, 0, 0};
+            if (band < 1.4f) {
+                float a = std::clamp(1.4f - band, 0.0f, 1.0f);
+                float stripe = 0.75f + 0.25f * std::sin(e * 260);
+                ring = {1.0f * stripe, 0.78f * stripe, 0.32f * stripe, a * 0.95f};
+            }
+            Vector4 col{0, 0, 0, 0};
+            // halo
+            if (d > R) {
+                float g = std::exp(-(d - R) / 14.0f);
+                col = {1.0f, 0.5f, 0.3f, g * 0.75f};
+            }
+            if (v < 0) col = over(col, ring);  // far half of the ring, behind the planet
+            if (d <= R + 1) {
+                float nx = dx / R, ny = dy / R, nz = std::sqrt(std::max(0.0f, 1 - nx * nx - ny * ny));
+                float diff = std::max(0.0f, -0.52f * nx - 0.5f * ny + 0.69f * nz);
+                float lat = ny;  // + is south (down)
+                float n = lfbm(nx * 3.2f + 5, ny * 3.2f / std::max(nz, 0.3f) + 2);
+                Vector3 c;
+                float coast = n + lat * 0.55f;
+                if (coast > 0.6f) {  // the sea
+                    float waves = 0.5f + 0.5f * std::sin((ny + 0.04f * std::sin(nx * 14)) * 70);
+                    c = {0.08f + 0.12f * waves, 0.36f + 0.16f * waves, 0.66f + 0.14f * waves};
+                    float shore = std::clamp((coast - 0.6f) / 0.03f, 0.0f, 1.0f);
+                    c = Vector3Lerp({0.95f, 0.85f, 0.6f}, c, shore);  // a pale beach line
+                    // glint of the sun on the water
+                    float hx = nx + 0.3f, hy = ny + 0.28f;
+                    c = Vector3Add(c, Vector3Scale({1, 0.95f, 0.85f}, std::exp(-(hx * hx + hy * hy) * 18) * 0.7f));
+                } else {
+                    float k = 0.55f + 0.6f * n;
+                    c = {0.86f * k, 0.36f * k, 0.2f * k};
+                    if (lat < -0.86f + 0.1f * n) c = {0.95f, 0.93f, 0.92f};  // polar cap
+                    float crater = lnoise(nx * 9 + 30, ny * 9 + 30);
+                    if (crater > 0.8f) c = Vector3Scale(c, 0.8f);
+                }
+                c = Vector3Scale(c, 0.18f + 0.95f * diff);
+                float rim = std::pow(1 - nz, 3.0f);
+                c = Vector3Add(c, Vector3Scale({1.0f, 0.55f, 0.35f}, rim * 0.6f));
+                float a = std::clamp(R + 1 - d, 0.0f, 1.0f);
+                col = over(col, {c.x, c.y, c.z, a});
+            }
+            if (v >= 0) col = over(col, ring);  // near half, in front
+            px[y * W + x] = {(unsigned char)(std::clamp(col.x, 0.0f, 1.0f) * 255), (unsigned char)(std::clamp(col.y, 0.0f, 1.0f) * 255),
+                             (unsigned char)(std::clamp(col.z, 0.0f, 1.0f) * 255), (unsigned char)(std::clamp(col.w, 0.0f, 1.0f) * 255)};
+        }
+    tex = LoadTextureFromImage(img);
+    UnloadImage(img);
+    GenTextureMipmaps(&tex);
+    SetTextureFilter(tex, TEXTURE_FILTER_TRILINEAR);
+    return tex;
+}
+
+// The emblem with the name beside it. x, y: top-left, or the centre top when centred.
+// Returns the width used.
+float drawLogo(float x, float y, float s, float t, bool centred, bool tagline = true) {
+    const float eh = 215 * s, ew = eh * 720 / 440.0f;
+    const float ts = 112 * s;
+    float tw = gfx.textWidth("MARTIAN ", ts, true), tw2 = gfx.textWidth("SEAS", ts, true);
+    float total = ew * 0.9f + tw + tw2;
+    if (centred) x -= total / 2;
+    float k = K();
+    Texture2D em = emblemTexture();
+    float bob = std::sin(t * 0.8f) * 3 * s;
+    DrawTexturePro(em, {0, 0, float(em.width), float(em.height)}, {x * k, (y + bob) * k, ew * k, eh * k}, {0, 0}, 0, WHITE);
+    float tx = x + ew * 0.9f, ty = y + eh * 0.5f - ts * 0.62f;
+    // soft shadow, then the words
+    for (int i = 3; i >= 1; --i) gfx.text("MARTIAN SEAS", tx + i * 2 * s, ty + i * 3 * s, ts, {0, 0, 0, 70}, true);
+    gfx.text("MARTIAN ", tx, ty, ts, kGold, true);
+    Color sea{110, 195, 255, 255};
+    gfx.text("SEAS", tx + tw, ty, ts, sea, true);
+    // a wave running under SEAS
+    float wy = ty + ts * 1.08f, x0 = tx + tw, x1 = x0 + tw2;
+    Vector2 prev{};
+    for (int i = 0; i <= 48; ++i) {
+        float wx = x0 + (x1 - x0) * i / 48.0f;
+        Vector2 q{wx * k, (wy + std::sin(wx / (14 * s) - t * 3) * 5 * s) * k};
+        if (i) DrawLineEx(prev, q, 4 * s * k, fade(sea, 0.85f));
+        prev = q;
+    }
+    if (tagline) gfx.text("a shooter on the red planet", tx + 4 * s, wy + 18 * s, 30 * s, kDim);
+    return total;
+}
+
 struct Backdrop {
     Space space{7};
     SpaceView view;
     float time = 0;
+    bool start = false;  // the start screen draws its own big logo
     void draw() {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
@@ -84,12 +213,15 @@ struct Backdrop {
         BeginDrawing();
         ClearBackground(BLACK);
         gfx.present();
-        float w = RW();
+        int sw = GetScreenWidth(), sh = GetScreenHeight();
+        if (start) {
+            DrawRectangleGradientV(0, 0, sw, sh / 3, {5, 3, 8, 170}, {5, 3, 8, 60});
+            DrawRectangleGradientV(0, sh / 3, sw, sh - sh / 3, {5, 3, 8, 60}, {5, 3, 8, 225});
+            return;
+        }
         // vignette on the left for the menu
-        DrawRectangleGradientH(0, 0, int(GetScreenWidth() * 0.55f), GetScreenHeight(), {5, 3, 8, 215}, {5, 3, 8, 0});
-        gfx.text("MARTIAN SEAS", 90, 80, 96, kGold, true);
-        gfx.text("a shooter on the red planet", 96, 182, 30, kDim);
-        (void)w;
+        DrawRectangleGradientH(0, 0, int(sw * 0.55f), sh, {5, 3, 8, 215}, {5, 3, 8, 0});
+        drawLogo(70, 60, 0.62f, time, false);
     }
 };
 Backdrop* gBack = nullptr;
@@ -1038,7 +1170,7 @@ std::string playTime(double s) {
 // Log in, create an account, or play as a guest. Returns false to quit.
 bool welcome(Profile& prof) {
     for (;;) {
-        int c = Menu::choose("Welcome to Mars", {"Log in", "Create account", "Play as guest", "Quit"});
+        int c = Menu::choose("Log in to keep your stats", {"Log in", "Create account", "Play as guest", "Back"});
         if (c < 0 || c == 3) return false;
         if (c == 2) { prof.name = "Guest"; prof.guest = true; return true; }
         std::string name, pw, pw2, err;
@@ -1134,6 +1266,107 @@ void settingsMenu() {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Start screen: the logo and every option on one screen
+// ---------------------------------------------------------------------------
+enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Account, Settings, Quit };
+
+struct StartTile {
+    std::string title, sub;
+    Start act;
+    Color accent;
+};
+
+Start startScreen(const Profile& prof, int& sel) {
+    const std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
+        {"BATTLE THE BOTS",
+         {{"Free For All", "first to 15 kills", Start::FFA, {240, 150, 60, 255}},
+          {"Team Deathmatch", "Ares vs. Olympus, first to 30", Start::TDM, {230, 90, 70, 255}},
+          {"Last Man Standing", "3 lives, last one wins", Start::LMS, {200, 110, 230, 255}}}},
+        {"MULTIPLAYER",
+         {{"Host a game", "friends join, bots fill the rest", Start::Host, {120, 190, 235, 255}},
+          {"Join a game", "connect to a host", Start::Join, {90, 160, 230, 255}}}},
+        {"EXPLORE",
+         {{"Explore Mars", "landmarks, day and night", Start::Mars, {230, 120, 60, 255}},
+          {"Explore Space", "planets, moons, a black hole", Start::Space, {150, 120, 240, 255}}}},
+        {"",
+         {{prof.guest ? "Log in" : "Account", prof.guest ? "guest now: log in to save stats" : "signed in as " + prof.name, Start::Account,
+           {100, 225, 120, 255}},
+          {"Settings", "graphics, cameras, mouse", Start::Settings, {170, 165, 175, 255}},
+          {"Quit", "back to Earth", Start::Quit, {255, 95, 75, 255}}}},
+    };
+    // flatten for selection
+    std::vector<std::pair<int, int>> idx;
+    for (int r = 0; r < int(rows.size()); ++r)
+        for (int c = 0; c < int(rows[size_t(r)].second.size()); ++c) idx.push_back({r, c});
+    sel = std::clamp(sel, 0, int(idx.size()) - 1);
+    gBack->start = true;
+    EnableCursor();
+    freshFrame();
+    struct Restore { ~Restore() { gBack->start = false; } } restore;
+    const float rowW = 1260, tileH = 92, gap = 18;
+    while (!closing()) {
+        int r = idx[size_t(sel)].first, c = idx[size_t(sel)].second;
+        auto pick = [&](int rr, int cc) {
+            int n = int(rows[size_t(rr)].second.size());
+            cc = std::clamp(cc, 0, n - 1);
+            for (size_t i = 0; i < idx.size(); ++i)
+                if (idx[i].first == rr && idx[i].second == cc) sel = int(i);
+        };
+        auto colFor = [&](int from, int to) {  // keep roughly the same horizontal spot when changing rows
+            float f = (c + 0.5f) / rows[size_t(from)].second.size();
+            return int(f * rows[size_t(to)].second.size());
+        };
+        int nr = int(rows.size());
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) pick((r + nr - 1) % nr, colFor(r, (r + nr - 1) % nr));
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) pick((r + 1) % nr, colFor(r, (r + 1) % nr));
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) sel = (sel + int(idx.size()) - 1) % int(idx.size());
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) sel = (sel + 1) % int(idx.size());
+        r = idx[size_t(sel)].first; c = idx[size_t(sel)].second;
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_KP_ENTER)) return rows[size_t(r)].second[size_t(c)].act;
+
+        gBack->draw();
+        float t = gBack->time;
+        float W = RW(), x0 = W / 2 - rowW / 2;
+        drawLogo(W / 2, 46, 1.0f, t, true);
+        float y = 340;
+        bool clicked = false;
+        Start clickedAct = Start::Quit;
+        for (int rr = 0; rr < nr; ++rr) {
+            const auto& row = rows[size_t(rr)];
+            if (!row.first.empty()) gfx.text(row.first, x0 + 4, y, 20, kDim, true);
+            y += 30;
+            int n = int(row.second.size());
+            float tw = (rowW - gap * (n - 1)) / n;
+            for (int cc = 0; cc < n; ++cc) {
+                const StartTile& tile = row.second[size_t(cc)];
+                float tx = x0 + cc * (tw + gap);
+                bool hover = mouseIn(tx, y, tw, tileH);
+                if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) pick(rr, cc);
+                if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { clicked = true; clickedAct = tile.act; }
+                bool on = idx[size_t(sel)].first == rr && idx[size_t(sel)].second == cc;
+                float pulse = 0.5f + 0.5f * std::sin(t * 4);
+                rect(tx, y, tw, tileH, on ? Color{40, 28, 30, 225} : Color{16, 11, 15, 200});
+                if (on) rect(tx, y, tw, tileH, fade(tile.accent, 0.10f + 0.06f * pulse));
+                rect(tx, y, 6, tileH, tile.accent);
+                frame(tx, y, tw, tileH, on ? kGold : Color{255, 255, 255, 28}, on ? 2.5f : 1.5f);
+                gfx.text(tile.title, tx + 26, y + 14, 32, on ? kGold : kText, true);
+                gfx.text(tile.sub, tx + 27, y + 56, 20, on ? kText : kDim);
+            }
+            y += tileH + gap + 6;
+        }
+        // footer
+        std::string who = prof.guest ? "Playing as a guest" : "Signed in as " + prof.name;
+        gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
+        gfx.textCentered("Arrows or mouse to choose    Enter to start", W / 2, 1080 - 56, 22, kDim);
+        std::string ver = "C++ / raylib build";
+        gfx.text(ver, W - 40 - gfx.textWidth(ver, 20), 1080 - 54, 20, {120, 115, 125, 255});
+        EndDrawing();
+        if (clicked) return clickedAct;
+    }
+    return Start::Quit;
+}
+
 int runGame(const std::string& ownerAccount) {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
@@ -1161,43 +1394,48 @@ int runGame(const std::string& ownerAccount) {
         std::string portStr = std::to_string(kDefaultPort);
         const std::vector<std::string> modes = {"Free For All", "Team Deathmatch", "Last Man Standing"};
 
-        if (welcome(prof)) {
+        {
             Next next = Next::Menu;
+            int sel = 0;
             while (!gQuit) {
                 if (next == Next::ToSpace) { next = runSpace(prof); continue; }
                 if (next == Next::ToMars) { next = runLocal(Mode::Explore, prof, -1, "Touchdown on Mars!"); continue; }
-                std::string who = prof.guest ? "Account (guest)" : "Account (" + prof.name + ")";
-                int top = Menu::choose("Main menu", {"Singleplayer (bots)", "Multiplayer", "Explore Mars", "Explore Space", who, "Settings", "Quit"});
-                if (top < 0 && !gQuit) continue;
-                if (top == 0) {
-                    int m = Menu::choose("Singleplayer - pick a mode", modes);
-                    Where wh;
-                    if (m >= 0 && pickWhere(wh)) next = runLocal(Mode(m), prof, -1, "", wh);
-                } else if (top == 1) {
-                    int how = Menu::choose("Multiplayer", {"Host a game (bots fill empty slots)", "Join a game"});
-                    if (how < 0) continue;
-                    if (prof.guest) {  // guests pick a name for the match; accounts use their own
-                        std::string n = prof.name;
-                        if (!Menu::ask("Your name in this game", n)) continue;
-                        prof.name = sanitizeName(n);
+                Start act = startScreen(prof, sel);
+                if (gQuit) break;
+                Where wh;
+                switch (act) {
+                    case Start::FFA: case Start::TDM: case Start::LMS: {
+                        Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : Mode::LMS;
+                        if (pickWhere(wh)) next = runLocal(m, prof, -1, "", wh);
+                        break;
                     }
-                    if (how == 0) {
-                        int m = Menu::choose("Host - pick a mode", modes);
-                        Where wh;
-                        if (m < 0 || !pickWhere(wh) || !Menu::ask("Port", portStr)) continue;
-                        next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "", wh);
-                    } else {
-                        if (!Menu::ask("Host address", host) || !Menu::ask("Port", portStr)) continue;
-                        next = runJoin(host, std::atoi(portStr.c_str()), prof);
+                    case Start::Host: case Start::Join: {
+                        if (prof.guest) {  // guests pick a name for the match; accounts use their own
+                            std::string n = prof.name;
+                            if (!Menu::ask("Your name in this game", n)) break;
+                            prof.name = sanitizeName(n);
+                        }
+                        if (act == Start::Host) {
+                            int m = Menu::choose("Host - pick a mode", modes);
+                            if (m < 0 || !pickWhere(wh) || !Menu::ask("Port", portStr)) break;
+                            next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "", wh);
+                        } else {
+                            if (!Menu::ask("Host address", host) || !Menu::ask("Port", portStr)) break;
+                            next = runJoin(host, std::atoi(portStr.c_str()), prof);
+                        }
+                        break;
                     }
-                } else if (top == 2) {
-                    Where wh;
-                    if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
+                    case Start::Mars:
+                        if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
+                        break;
+                    case Start::Space: next = runSpace(prof); break;
+                    case Start::Account:
+                        if (prof.guest) welcome(prof);
+                        else if (!accountMenu(prof)) { prof.name = "Guest"; prof.guest = true; prof.pending = Stats(); }
+                        break;
+                    case Start::Settings: settingsMenu(); break;
+                    case Start::Quit: gQuit = true; break;
                 }
-                else if (top == 3) next = runSpace(prof);
-                else if (top == 4) { if (!accountMenu(prof) && !welcome(prof)) break; }
-                else if (top == 5) settingsMenu();
-                else break;
             }
         }
         prof.save();
