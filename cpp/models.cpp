@@ -6,8 +6,8 @@
 
 namespace {
 
-constexpr Color SUIT{236, 234, 228, 255}, SUIT_DARK{170, 170, 172, 255}, JOINT{120, 122, 128, 255};
-constexpr Color VISOR{255, 190, 70, 255}, BOOT{88, 84, 80, 255}, PACK{205, 205, 200, 255};
+constexpr Color SUIT{236, 234, 228, 255}, JOINT{120, 122, 128, 255};
+constexpr Color BOOT{88, 84, 80, 255}, PACK{205, 205, 200, 255};
 
 // A part placed in a parent frame.
 struct Rig {
@@ -32,6 +32,19 @@ struct Rig {
     void ballHi(Vector3 pos, Vector3 size, Color c, float emissive = 0, float spec = 0.5f) const {
         gfx.draw(gfx.sphere, at(pos, Vector3Scale(size, 0.5f)), c, emissive, spec);
     }
+    // tapered capsule (wider end up)
+    void cap(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        gfx.draw(gfx.capsule, at(pos, size, rot), c, emissive, spec);
+    }
+    // ring around local Y; size = (outer diameter, tube thickness, outer diameter)
+    void ring(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.45f) const {
+        gfx.draw(gfx.torus, at(pos, {size.x, size.y / 0.2f, size.z}, rot), c, emissive, spec);
+    }
+    // rocket bell, mouth down
+    void bell(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float spec = 0.55f) const {
+        gfx.draw(gfx.bell, at(pos, size, rot), c, 0, spec);
+    }
+    void mesh(const Mesh& m, Color c, float spec = 0.3f) const { gfx.draw(m, base, c, 0, spec); }
     // Cylinder centred on pos, along local Y before rotation; size = (diameter, length, diameter).
     void cyl(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.3f) const {
         Matrix m = MatrixMultiply(MatrixTranslate(0, -0.5f, 0), MatrixScale(size.x * 0.5f, size.y, size.z * 0.5f));
@@ -56,55 +69,201 @@ void flame(const Rig& r, Vector3 pos, float len, float t) {
 // ---------------------------------------------------------------------------
 // Astronaut, about 1 unit tall, feet at the origin
 // ---------------------------------------------------------------------------
+namespace {
+
+constexpr Color SOLE{46, 44, 43, 255}, BELT{62, 64, 70, 255}, CHROME{205, 208, 215, 255}, TANK{226, 226, 230, 255};
+constexpr Color VISOR_GOLD{255, 196, 92, 255}, LAMP{255, 246, 225, 255}, SCREEN{70, 200, 235, 255};
+
+// A hose following a curve, built once as a single smooth mesh.
+Mesh buildHose(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float radius) {
+    const int SEG = 24, SIDES = 12;
+    auto bez = [&](float t) {
+        float u = 1 - t;
+        return Vector3Add(Vector3Add(Vector3Scale(p0, u * u * u), Vector3Scale(p1, 3 * u * u * t)),
+                          Vector3Add(Vector3Scale(p2, 3 * u * t * t), Vector3Scale(p3, t * t * t)));
+    };
+    Mesh m{};
+    m.vertexCount = (SEG + 1) * (SIDES + 1);
+    m.triangleCount = SEG * SIDES * 2;
+    m.vertices = (float*)MemAlloc(unsigned(m.vertexCount * 3 * sizeof(float)));
+    m.normals = (float*)MemAlloc(unsigned(m.vertexCount * 3 * sizeof(float)));
+    m.texcoords = (float*)MemAlloc(unsigned(m.vertexCount * 2 * sizeof(float)));
+    m.indices = (unsigned short*)MemAlloc(unsigned(m.triangleCount * 3 * sizeof(unsigned short)));
+    Vector3 prevN{0, 1, 0};
+    for (int i = 0; i <= SEG; ++i) {
+        float t = float(i) / SEG;
+        Vector3 p = bez(t);
+        Vector3 tan = Vector3Normalize(Vector3Subtract(bez(std::fmin(1.0f, t + 0.01f)), bez(std::fmax(0.0f, t - 0.01f))));
+        Vector3 n = Vector3Normalize(Vector3Subtract(prevN, Vector3Scale(tan, Vector3DotProduct(prevN, tan))));  // parallel transport
+        if (Vector3Length(n) < 1e-4f) n = Vector3Normalize(Vector3CrossProduct(tan, {1, 0, 0}));
+        prevN = n;
+        Vector3 bn = Vector3CrossProduct(tan, n);
+        float ribs = 1 + 0.12f * std::fabs(std::sin(t * PI * 18));  // corrugated hose
+        for (int s = 0; s <= SIDES; ++s) {
+            float a = float(s) / SIDES * 2 * PI;
+            Vector3 dir = Vector3Add(Vector3Scale(n, std::cos(a)), Vector3Scale(bn, std::sin(a)));
+            Vector3 v = Vector3Add(p, Vector3Scale(dir, radius * ribs));
+            int k = i * (SIDES + 1) + s;
+            m.vertices[k * 3] = v.x; m.vertices[k * 3 + 1] = v.y; m.vertices[k * 3 + 2] = v.z;
+            m.normals[k * 3] = dir.x; m.normals[k * 3 + 1] = dir.y; m.normals[k * 3 + 2] = dir.z;
+            m.texcoords[k * 2] = float(s) / SIDES; m.texcoords[k * 2 + 1] = t;
+        }
+    }
+    int t = 0;
+    for (int i = 0; i < SEG; ++i)
+        for (int s = 0; s < SIDES; ++s) {
+            unsigned short a = (unsigned short)(i * (SIDES + 1) + s), b = (unsigned short)(a + 1), c = (unsigned short)(a + SIDES + 1),
+                           d = (unsigned short)(c + 1);
+            // winding: make the first triangle face along its normal
+            Vector3 pa{m.vertices[a * 3], m.vertices[a * 3 + 1], m.vertices[a * 3 + 2]};
+            Vector3 pb{m.vertices[b * 3], m.vertices[b * 3 + 1], m.vertices[b * 3 + 2]};
+            Vector3 pc{m.vertices[c * 3], m.vertices[c * 3 + 1], m.vertices[c * 3 + 2]};
+            Vector3 na{m.normals[a * 3], m.normals[a * 3 + 1], m.normals[a * 3 + 2]};
+            bool flip = Vector3DotProduct(Vector3CrossProduct(Vector3Subtract(pb, pa), Vector3Subtract(pc, pa)), na) < 0;
+            if (!flip) { m.indices[t++] = a; m.indices[t++] = b; m.indices[t++] = c; m.indices[t++] = b; m.indices[t++] = d; m.indices[t++] = c; }
+            else { m.indices[t++] = a; m.indices[t++] = c; m.indices[t++] = b; m.indices[t++] = b; m.indices[t++] = c; m.indices[t++] = d; }
+        }
+    UploadMesh(&m, false);
+    return m;
+}
+
+// Hoses from the chest module round to the backpack (hip frame), one per side.
+const Mesh& hose(int side) {
+    static Mesh h[2]{};
+    static bool made = false;
+    if (!made) {
+        for (int k = 0; k < 2; ++k) {
+            float s = k ? 1.0f : -1.0f;
+            h[k] = buildHose({0.15f, 0.13f, 0.07f * s}, {0.13f, 0.06f, 0.175f * s}, {0.0f, 0.07f, 0.19f * s}, {-0.12f, 0.13f, 0.14f * s}, 0.016f);
+        }
+        made = true;
+    }
+    return h[side > 0 ? 1 : 0];
+}
+
+void glove(const Rig& w, Color cuff, bool fine, bool open) {
+    // w: wrist frame, hand toward -Y, thumb toward +X (the front)
+    w.ring({0, -0.005f, 0}, {0.1f, 0.03f, 0.1f}, cuff, {0, 0, 0}, 0, 0.5f);
+    w.soft({0, -0.045f, 0}, {0.07f, 0.075f, 0.085f}, BOOT, {0, 0, 0}, 0, 0.3f);  // back of the hand
+    if (!fine) return;
+    // fingers: two segments each, curled into a grip unless open
+    for (int f = 0; f < 4; ++f) {
+        float z = -0.03f + f * 0.02f;
+        Rig k1 = w.child({0.012f, -0.078f, z}, {0, 0, open ? -0.1f : -0.9f});
+        k1.cap({0, -0.016f, 0}, {0.022f, 0.036f, 0.019f}, BOOT, {0, 0, 0}, 0, 0.3f);
+        Rig k2 = k1.child({0, -0.032f, 0}, {0, 0, open ? -0.1f : -1.1f});
+        k2.cap({0, -0.012f, 0}, {0.019f, 0.028f, 0.017f}, BOOT, {0, 0, 0}, 0, 0.3f);
+    }
+    Rig th = w.child({0.035f, -0.035f, -0.03f}, {0.5f, 0, open ? -0.5f : -1.0f});
+    th.cap({0, -0.02f, 0}, {0.024f, 0.045f, 0.022f}, BOOT, {0, 0, 0}, 0, 0.3f);
+}
+
+}  // namespace
+
+void drawGlove(Matrix base, Color cuff, bool fine) { glove(Rig{base}, cuff, fine, false); }
+
 void drawAstronaut(const AstroPose& p, Matrix base) {
     Rig body{base};
     float t = p.time;
+    bool fine = p.fine;
     float swing = std::sin(p.walk * 3.0f) * 0.75f * p.moving;
     float bob = std::fabs(std::cos(p.walk * 3.0f)) * 0.03f * p.moving;
+    float breathe = std::sin(t * 1.7f) * 0.004f;
     Color suit = SUIT;
     if (p.hurt > 0) suit = {255, 150, 140, 255};
+    Color seam = {204, 202, 196, 255};
     float lean = p.gliding ? -1.25f : 0;  // lie flat when gliding (pitch the whole body forward)
     if (p.gliding) body = body.child({0, 0.55f, 0}, {0, 0, lean});
     if (p.gliding) body = Rig{MatrixMultiply(MatrixTranslate(0, -0.55f, 0), body.base)};
     if (p.seated) body = Rig{MatrixMultiply(MatrixTranslate(0, -0.3f, 0), body.base)};
     Rig hip = body.child({0, 0.46f + bob, 0}, {0, 0, 0});
 
-    // legs
+    // ---- legs ----
     for (int s = -1; s <= 1; s += 2) {
         float legRot = p.seated ? 1.45f : p.gliding ? 0.0f : p.airborne ? (s < 0 ? 0.35f : -0.15f) : swing * s;
         float spread = p.gliding ? 0.18f * s : 0;
         Rig thigh = hip.child({0, 0, 0.095f * s}, {spread, 0, legRot});
-        thigh.limb({0, -0.12f, 0}, {0.13f, 0.24f, 0.13f}, suit);
+        thigh.ball({0, -0.01f, 0}, {0.15f, 0.13f, 0.15f}, suit);                    // hip joint
+        thigh.cap({0, -0.12f, 0}, {0.145f, 0.25f, 0.145f}, suit);
+        if (fine) {
+            thigh.soft({0.0f, -0.11f, 0.07f * s}, {0.07f, 0.08f, 0.022f}, seam);        // thigh pocket
+            thigh.soft({0.0f, -0.075f, 0.081f * s}, {0.074f, 0.012f, 0.008f}, p.team);  // pocket flap trim
+        }
         float knee = p.seated ? -1.4f : p.airborne ? -0.3f : -std::fmax(0.0f, -swing * s) * 0.8f;
         Rig shin = thigh.child({0, -0.23f, 0}, {0, 0, knee});
-        shin.limb({0, -0.1f, 0}, {0.12f, 0.2f, 0.12f}, suit);
-        shin.soft({0, -0.025f, 0}, {0.135f, 0.04f, 0.135f}, JOINT);
-        shin.soft({0.03f, -0.2f, 0}, {0.18f, 0.07f, 0.13f}, BOOT);
+        // knee: pleated accordion joint
+        shin.ball({0, 0, 0}, {0.13f, 0.12f, 0.13f}, suit);
+        if (fine)
+            for (int k = 0; k < 3; ++k) shin.ring({0, 0.02f - k * 0.022f, 0}, {0.14f - k * 0.004f, 0.022f, 0.14f - k * 0.004f}, seam, {0, 0, 0}, 0, 0.2f);
+        shin.cap({0, -0.1f, 0}, {0.13f, 0.22f, 0.13f}, suit);
+        // boot
+        shin.ring({0, -0.155f, 0}, {0.14f, 0.03f, 0.14f}, JOINT, {0, 0, 0}, 0, 0.55f);  // ankle seal
+        shin.soft({0.02f, -0.195f, 0}, {0.18f, 0.08f, 0.135f}, BOOT, {0, 0, 0}, 0, 0.18f);
+        shin.ballHi({0.09f, -0.205f, 0}, {0.085f, 0.065f, 0.125f}, BOOT, 0, 0.2f);       // toe cap
+        shin.soft({0.03f, -0.235f, 0}, {0.215f, 0.028f, 0.145f}, SOLE, {0, 0, 0}, 0, 0.05f);
+        if (fine) {
+            shin.soft({0.02f, -0.18f, 0}, {0.186f, 0.012f, 0.14f}, p.team);  // strap
+            shin.box({0.0f, -0.18f, 0.071f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.9f);  // buckle
+        }
     }
-    // torso
-    hip.soft({0, 0.0f, 0}, {0.2f, 0.1f, 0.3f}, JOINT);
-    hip.soft({0, 0.17f, 0}, {0.22f, 0.27f, 0.32f}, suit);
-    hip.box({0.111f, 0.2f, 0}, {0.01f, 0.1f, 0.14f}, {60, 64, 70, 255});           // chest panel
-    hip.box({0.117f, 0.22f, -0.04f}, {0.008f, 0.025f, 0.025f}, {90, 220, 120, 255}, {0, 0, 0}, 1);
-    hip.box({0.117f, 0.22f, 0.02f}, {0.008f, 0.025f, 0.025f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
-    hip.soft({0, 0.27f, 0}, {0.225f, 0.05f, 0.325f}, p.team);                     // team stripe
-    // life support pack + jetpack
-    hip.soft({-0.17f, 0.18f, 0}, {0.13f, 0.32f, 0.28f}, PACK);
-    hip.box({-0.236f, 0.2f, 0}, {0.01f, 0.18f, 0.18f}, p.team);
+
+    // ---- torso ----
+    hip.soft({0, 0.0f, 0}, {0.2f, 0.1f, 0.3f}, seam);                                         // lower torso
+    hip.soft({0, -0.005f, 0}, {0.215f, 0.035f, 0.315f}, BELT, {0, 0, 0}, 0, 0.3f);            // belt
+    hip.soft({0.108f, -0.005f, 0}, {0.014f, 0.042f, 0.06f}, CHROME, {0, 0, 0}, 0, 0.92f);      // buckle
+    if (fine)
+        for (int s = -1; s <= 1; s += 2) hip.soft({0.05f, -0.03f, 0.145f * s}, {0.07f, 0.065f, 0.045f}, seam);  // tool pouches
+    hip.ring({0, 0.055f, 0}, {0.27f, 0.035f, 0.35f}, JOINT, {0, 0, 0}, 0, 0.6f);             // waist bearing
+    hip.soft({0, 0.18f + breathe, 0}, {0.22f, 0.27f, 0.32f}, suit);                           // upper torso shell
+    hip.ballHi({0.035f, 0.2f + breathe, 0}, {0.18f, 0.24f, 0.31f}, suit, 0, 0.3f);           // rounded chest
+    hip.soft({0, 0.27f, 0}, {0.225f, 0.05f, 0.325f}, p.team);                                 // team yoke
+    // chest control module
+    hip.soft({0.128f, 0.15f, 0}, {0.055f, 0.1f, 0.16f}, {72, 76, 86, 255}, {0, 0, -0.12f}, 0, 0.35f);
+    hip.box({0.157f, 0.165f, 0.0f}, {0.004f, 0.04f, 0.085f}, SCREEN, {0, 0, -0.12f}, 0.7f);  // little display
+    if (fine) {
+        hip.cyl({0.158f, 0.122f, -0.05f}, {0.026f, 0.012f, 0.026f}, {210, 70, 55, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);  // dials
+        hip.cyl({0.158f, 0.122f, 0.0f}, {0.022f, 0.012f, 0.022f}, CHROME, {0, 0, PI / 2 - 0.12f}, 0, 0.85f);
+        hip.cyl({0.158f, 0.122f, 0.05f}, {0.026f, 0.012f, 0.026f}, {240, 190, 60, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);
+        hip.box({0.117f, 0.24f, -0.06f}, {0.008f, 0.02f, 0.02f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
+        hip.box({0.117f, 0.24f, -0.03f}, {0.008f, 0.02f, 0.02f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
+        hip.soft({0.1f, 0.21f, 0.1f}, {0.03f, 0.06f, 0.07f}, p.team);  // mission patch
+        for (int s = -1; s <= 1; s += 2) hip.mesh(hose(s), {58, 60, 66, 255}, 0.35f);
+    }
+    hip.ring({0, 0.31f, 0}, {0.21f, 0.04f, 0.21f}, CHROME, {0, 0, 0}, 0, 0.88f);  // neck ring
+
+    // ---- life support pack + jetpack ----
+    hip.soft({-0.17f, 0.18f, 0}, {0.13f, 0.32f, 0.28f}, PACK, {0, 0, 0}, 0, 0.3f);
+    hip.soft({-0.236f, 0.21f, 0}, {0.012f, 0.16f, 0.16f}, p.team);
     for (int s = -1; s <= 1; s += 2) {
-        hip.cyl({-0.2f, 0.0f, 0.08f * s}, {0.07f, 0.09f, 0.07f}, {70, 70, 75, 255});
-        if (p.thrusting) flame(hip, {-0.2f, -0.05f, 0.08f * s}, 0.35f, t + s);
+        hip.cap({-0.19f, 0.17f, 0.15f * s}, {0.075f, 0.27f, 0.075f}, TANK, {0, 0, 0}, 0, 0.62f);  // oxygen tanks
+        if (fine) {
+            hip.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.015f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
+            hip.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.015f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
+        }
+        hip.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
+        hip.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
+        if (p.thrusting) {
+            hip.ball({-0.2f, -0.05f, 0.08f * s}, {0.06f, 0.02f, 0.06f}, {255, 210, 140, 255}, {0, 0, 0}, 1);  // glowing throat
+            flame(hip, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
+        }
     }
-    // wingsuit membranes
+    if (fine)
+        for (int i = 0; i < 4; ++i) hip.soft({-0.17f, 0.343f, -0.075f + i * 0.05f}, {0.09f, 0.012f, 0.03f}, JOINT, {0, 0, 0}, 0, 0.5f);  // vents
+
+    // ---- wingsuit membranes ----
     if (p.gliding) {
         Color wing = p.team;
         wing.a = 255;
         for (int s = -1; s <= 1; s += 2) {
-            hip.box({0, 0.16f, 0.32f * s}, {0.26f, 0.015f, 0.36f}, wing, {0.04f * s, 0, 0});
+            hip.soft({0, 0.16f, 0.32f * s}, {0.26f, 0.015f, 0.36f}, wing, {0.04f * s, 0, 0});
+            if (fine)
+                for (int r = 0; r < 3; ++r)  // ribs
+                    hip.cyl({0.08f - r * 0.08f, 0.168f, 0.32f * s}, {0.012f, 0.34f, 0.012f}, seam, {PI / 2 + 0.04f * s, 0, 0});
         }
-        hip.box({0, -0.25f, 0}, {0.22f, 0.012f, 0.3f}, wing);
+        hip.soft({0, -0.25f, 0}, {0.22f, 0.012f, 0.3f}, wing);
     }
-    // arms
+
+    // ---- arms ----
     float aim = p.aimPitch;
     bool aiming = p.showGun && !p.gliding;
     for (int s = -1; s <= 1; s += 2) {
@@ -114,24 +273,45 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         else if (aiming) rot = {0.0f, 0.55f, PI / 2 + aim - 0.1f};       // left arm supports it
         else rot = {0.08f * s, 0, -swing * s * 0.8f};
         Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
-        upper.limb({0, -0.11f, 0}, {0.11f, 0.22f, 0.11f}, suit);
-        upper.soft({0, 0.0f, 0}, {0.13f, 0.06f, 0.13f}, p.team);
+        upper.ball({0, -0.005f, 0}, {0.135f, 0.13f, 0.135f}, suit);                               // shoulder
+        upper.ballHi({0, 0.02f, 0.01f * s}, {0.16f, 0.085f, 0.16f}, p.team, 0, 0.35f);            // shoulder pad
+        upper.ring({0, -0.04f, 0}, {0.13f, 0.025f, 0.13f}, JOINT, {0, 0, 0}, 0, 0.6f);           // arm bearing
+        upper.cap({0, -0.12f, 0}, {0.115f, 0.21f, 0.115f}, suit);
         Rig lower = upper.child({0, -0.21f, 0}, {0, 0, aiming ? 0.0f : 0.25f});
-        lower.limb({0, -0.09f, 0}, {0.1f, 0.18f, 0.1f}, suit);
-        lower.soft({0, -0.19f, 0}, {0.09f, 0.06f, 0.09f}, BOOT);  // glove
+        lower.ball({0, 0, 0}, {0.11f, 0.1f, 0.11f}, suit);                                        // elbow
+        if (fine)
+            for (int k = 0; k < 2; ++k) lower.ring({0, 0.012f - k * 0.02f, 0}, {0.118f, 0.02f, 0.118f}, seam, {0, 0, 0}, 0, 0.2f);
+        lower.cap({0, -0.09f, 0}, {0.105f, 0.18f, 0.105f}, suit);
+        if (fine && s < 0) {  // wrist computer on the left arm
+            lower.soft({0.0f, -0.11f, -0.05f}, {0.07f, 0.06f, 0.02f}, {60, 62, 70, 255}, {0, 0, 0}, 0, 0.4f);
+            lower.box({0.0f, -0.11f, -0.061f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);
+        }
         if (aiming && s > 0) {
             // hand at the end of the arm; the gun points along the arm
             Rig hand = lower.child({0, -0.2f, 0}, {0, 0, -PI / 2});
             drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), hand.base), t);
+            glove(lower.child({0, -0.17f, 0}, {0, 0, 0}), p.team, fine, false);
+        } else {
+            glove(lower.child({0, -0.17f, 0}, {0, 0, 0}), p.team, fine, p.gliding);
         }
     }
-    // helmet
+
+    // ---- helmet ----
     Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0, p.gliding ? 1.0f : aim * 0.4f});
-    head.ballHi({0, 0, 0}, {0.27f, 0.27f, 0.27f}, suit, 0, 0.5f);
-    head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR, 0.15f, 1.0f);
-    head.soft({0, -0.12f, 0}, {0.2f, 0.04f, 0.2f}, JOINT);
-    head.cyl({-0.05f, 0.14f, 0.09f}, {0.012f, 0.12f, 0.012f}, JOINT);  // antenna
-    head.ball({-0.05f, 0.2f, 0.09f}, {0.025f, 0.025f, 0.025f}, p.team, {0, 0, 0}, 0.8f);
+    head.ballHi({0, 0, 0}, {0.27f, 0.27f, 0.27f}, suit, 0, 0.62f);                    // glossy shell
+    head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR_GOLD, 0.0f, 1.0f);            // gold visor (mirror)
+    head.ring({0.085f, 0.0f, 0}, {0.2f, 0.028f, 0.235f}, seam, {0, 0, PI / 2}, 0, 0.5f);  // visor frame
+    head.ring({0, -0.115f, 0}, {0.2f, 0.04f, 0.2f}, JOINT, {0, 0, 0}, 0, 0.6f);        // neck seal
+    for (int s = -1; s <= 1; s += 2) {
+        head.soft({0.075f, 0.075f, 0.088f * s}, {0.05f, 0.032f, 0.036f}, JOINT, {0.5f * s, 0, -0.5f}, 0, 0.6f);  // lamp housing
+        head.ball({0.098f, 0.077f, 0.09f * s}, {0.012f, 0.022f, 0.026f}, LAMP, {0.5f * s, 0, -0.5f}, 1);        // lamp
+    }
+    if (fine) {
+        head.soft({-0.03f, 0.05f, -0.135f}, {0.07f, 0.04f, 0.03f}, JOINT, {0, 0, 0}, 0, 0.45f);  // helmet camera
+        head.cyl({0.008f, 0.05f, -0.135f}, {0.02f, 0.012f, 0.02f}, {20, 20, 24, 255}, {0, 0, PI / 2}, 0, 0.95f);
+        head.cyl({-0.05f, 0.14f, 0.09f}, {0.012f, 0.12f, 0.012f}, JOINT);  // antenna
+        head.ball({-0.05f, 0.2f, 0.09f}, {0.025f, 0.025f, 0.025f}, p.team, {0, 0, 0}, 0.8f);
+    }
     if (p.shield > 0) {
         Color sh{120, 200, 255, 255};
         body.ball({0, 0.55f, 0}, {0.03f, 0.03f, 0.03f}, sh, {0, 0, 0}, 1);

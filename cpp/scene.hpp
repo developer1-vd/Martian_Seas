@@ -46,7 +46,8 @@ private:
     void clear();
     void computeCamera(const World& w, int viewId, int camMode, float yaw, float pitch, float time);
     void setLight(const World& w);
-    void drawPlayers(const World& w, int viewId, int camMode, float time);
+    void drawPlayers(const World& w, int viewId, int camMode, float time, bool shadow);
+    void drawSolids(const World& w, int viewId, int camMode, float time, bool shadow);
     void drawEffects(const World& w);
     void updateParticles(const World& w, float dt);
     void drawParticles();

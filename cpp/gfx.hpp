@@ -22,30 +22,43 @@ struct SceneLight {
 
 struct Gfx {
     // shaders
-    Shader lit{}, sky{}, planet{};
+    Shader lit{}, sky{}, planet{}, depth{}, down{}, up{}, post{};
     int litSun, litSunColor, litAmbient, litFogColor, litFogDensity, litViewPos, litEmissive, litSpecular;
+    int litSkyTop, litSkyHorizon, litSpace, litLightVP, litShadowOn, litShadowTexel, litBump, litContactAO;
     int skyViewPos, skyTop, skyHorizon, skySunDir, skyNight, skySpace;
     int plSunDir, plViewPos, plAtmo, plAtmoColor, plEmissive;
+    int downTexel, downPrefilter, upTexel, upStrength, postBloom, postBloomStrength, postExposure, postTime;
 
     // textures
     Texture2D mars{}, nebula{}, sand{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
     // meshes (unit sized; scale with matrices)
     // cube: bevelled edges; cubeSoft: well rounded (suits, tyres); limb: almost a capsule
-    Mesh cube{}, cubeSoft{}, limb{}, sharpCube{}, cylinder{}, sphere{}, sphereLow{};
+    // capsule: tapered capsule (wider at the top); torus: thin ring (outer diameter 1);
+    // bell: rocket nozzle, open at the bottom
+    Mesh cube{}, cubeSoft{}, limb{}, sharpCube{}, cylinder{}, sphere{}, sphereLow{}, capsule{}, torus{}, bell{};
     Material mat{};       // lit material, colour set per draw
-    Material skyMat{}, planetMat{};
+    Material skyMat{}, planetMat{}, depthMat{};
     Font font{}, bold{};
 
-    // supersampling: the 3D scene is drawn at up to 2x the window size
+    // supersampling: the 3D scene is drawn at up to 2x the window size, in HDR
     RenderTexture2D target{};
     float ssaa = 2.0f;
+    float exposure = 1.0f;
+    bool postFx = true;   // bloom + filmic tone mapping (off = plain clamp)
+    bool shadows = true;  // sun shadows on the Martian surface
 
     bool init();  // after InitWindow
     void unload();
 
+    // Sun shadows: draw everything that casts a shadow between these two calls
+    // (gfx.draw / drawTextured skip glowing and see-through parts on their own).
+    void beginShadow(const SceneLight& L, Vector3 center, float radius);
+    void endShadow();
+    bool shadowPass = false;
+
     void beginScene(Color clear);            // start drawing the 3D scene into the big target
     void endScene();                         // finish; then call present() inside BeginDrawing
-    void present();                          // draw the scene scaled down to the window
+    void present();                          // bloom, tone map and draw the scene scaled to the window
     void adaptQuality(float frameSeconds);   // lower supersampling if frames are slow
     void applyLight(const SceneLight& L, Vector3 viewPos);
 
@@ -56,7 +69,8 @@ struct Gfx {
     void textCentered(const std::string& s, float cx, float y, float size, Color c, bool isBold = false) const;
     void panel(float x, float y, float w, float h, Color c = {10, 8, 14, 190}) const;
 
-    // draw a unit mesh with a transform and colour using the lit shader
+    // draw a unit mesh with a transform and colour using the lit shader.
+    // specular 0..1 is glossiness; above ~0.6 the surface turns metallic (visors, chrome).
     void draw(const Mesh& m, Matrix t, Color c, float emissive = 0, float specular = 0.2f);
     void drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c = WHITE, float emissive = 0);
     void drawSky(Vector3 camPos, const SceneLight& L);
@@ -65,7 +79,16 @@ struct Gfx {
     std::string assets;
 private:
     int targetW = 0, targetH = 0;
+    bool contactOK_ = true;
+    float cur_[4] = {-1, -1, -1, -1};
+    void setSurface(float emissive, float specular, float bumpAmt, float ao);
     float slowTime = 0;
+    RenderTexture2D shadowRT{};
+    int shadowSize = 4096;
+    bool shadowReady = false;
+    Matrix lightVP{};
+    RenderTexture2D bloom[7]{};
+    int bloomLevels = 0;
     void ensureTarget();
 };
 
@@ -76,6 +99,10 @@ Mesh buildSphere(int rings, int slices, float (*bump)(Vector3 n, unsigned seed) 
 Mesh buildRing(float inner, float outer, int segments);
 // A unit cube whose edges and corners are rounded with radius r (0..0.5), n steps per face side.
 Mesh buildRoundCube(float r, int n);
+// A surface of revolution around Y from a (radius, y) profile listed bottom to top.
+Mesh buildLathe(const Vector2* profile, int count, int slices);
+// A ring around Y: outer diameter 1, tube radius `tube`.
+Mesh buildTorus(float tube, int rings, int sides);
 Texture2D finishTexture(Image img, bool repeat);  // upload with mipmaps + anisotropic filtering
 
 inline Matrix TRS(Vector3 t, Vector3 euler, Vector3 s) {

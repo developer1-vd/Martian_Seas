@@ -50,6 +50,20 @@ Change it and build again.
 - Textures use mipmaps and 16x anisotropic filtering, so the ground stays
   sharp into the distance. Ground sand is 2048x2048; rock, cliff and metal
   are 1024x1024.
+- **Lighting and shaders.** Physically based lighting in linear colour: glossy
+  and metal surfaces reflect the sky (the gold visors mirror the horizon and
+  sun), soft sun shadows from a 4096x4096 shadow map, sky light from above
+  and red dust bounce light from below, contact shadows where things meet the
+  ground, bump detail on sand, rock and cliffs, and height fog that glows
+  toward the sun. The picture is rendered in HDR, then bloom (lights, flames,
+  the sun), a filmic tone curve, a light colour grade and a vignette are
+  applied.
+- **Astronauts** are built from smooth tapered limbs with pleated knee and
+  elbow joints, gloves with fingers, boots with soles and straps, a chest
+  control module with a screen and dials, hoses to the backpack, oxygen
+  tanks, rocket nozzles, shoulder pads, a wrist computer, helmet lamps and
+  camera, and a mirrored gold visor. Distant astronauts drop the small
+  details to stay fast.
 - **High-poly models.** Every box part is bevelled, the astronaut's suit is
   padded and rounded with capsule-shaped arms and legs, and tyres have
   rounded sidewalls, hubs and tread. Cliffs and the border wall are finely

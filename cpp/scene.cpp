@@ -436,8 +436,8 @@ void SurfaceView::setLight(const World& w) {
     Vector3 moonDir{-0.3f, -0.9f, 0.3f};
     light.sunDir = Vector3Normalize(lerp3(moonDir, Vector3Negate(toSun), day));
     Vector3 dayCol = lerp3({1.0f, 0.92f, 0.8f}, {1.0f, 0.62f, 0.38f}, low);
-    light.sunColor = lerp3({0.16f, 0.18f, 0.28f}, dayCol, day);
-    light.ambient = lerp3({0.08f, 0.09f, 0.15f}, {0.42f, 0.31f, 0.26f}, day);
+    light.sunColor = lerp3({0.27f, 0.3f, 0.44f}, dayCol, day);
+    light.ambient = lerp3({0.2f, 0.22f, 0.34f}, {0.42f, 0.31f, 0.26f}, day);
     light.skyTop = lerp3({0.01f, 0.012f, 0.03f}, lerp3({0.52f, 0.38f, 0.29f}, {0.3f, 0.22f, 0.26f}, low), day);
     light.skyHorizon = lerp3({0.04f, 0.035f, 0.06f}, lerp3({0.86f, 0.67f, 0.5f}, {0.85f, 0.5f, 0.32f}, low), day);
     light.fogColor = Vector3Scale(light.skyHorizon, 0.92f);
@@ -530,10 +530,10 @@ void SurfaceView::drawSkyBodies(float time) {
     gfx.applyLight(light, camera.position);
 }
 
-void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float time) {
+void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float time, bool shadow) {
     for (const auto& p : w.players) {
         if (!p.alive) continue;
-        if (p.id == viewId && camMode == CAM_FIRST) continue;
+        if (p.id == viewId && camMode == CAM_FIRST && !shadow) continue;  // you still cast a shadow
         AstroPose pose;
         pose.time = time + p.id;
         pose.walk = p.walk;
@@ -552,6 +552,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
+        pose.fine = !shadow && Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 32;
         Matrix base = place(p.x, p.y, p.z, p.a);
         if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(p.vehicle)];
@@ -564,7 +565,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
             base = MatrixMultiply(MatrixTranslate(so.x, so.y, so.z), vb);
         }
         drawAstronaut(pose, base);
-        if (p.flash > 0 && !p.gliding && pose.showGun) {
+        if (!shadow && p.flash > 0 && !p.gliding && pose.showGun) {
             float cp = std::cos(p.pitch);
             Vector3 m = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
             const GunInfo& g = kGuns[p.gun];
@@ -573,6 +574,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
             EndBlendMode();
         }
     }
+    if (shadow) return;
     // spawn shields
     BeginBlendMode(BLEND_ALPHA);
     for (const auto& p : w.players)
@@ -690,29 +692,16 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f), m);
     drawGunModel(p.gun, gunM, time, p.flash);
     // gloved hand on the grip, sleeve going back
-    gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({0.0f, -0.08f, 0.0f}, {0, 0, -0.25f}, {0.09f, 0.08f, 0.08f}), gunM), {88, 84, 80, 255});
-    gfx.draw(gfx.limb, MatrixMultiply(TRS({-0.25f, -0.15f, 0.02f}, {0, 0.1f, 0.15f}, {0.4f, 0.11f, 0.11f}), gunM), {236, 234, 228, 255});
     Color tc = teamColor(w, p);
-    gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({-0.08f, -0.13f, 0.02f}, {0, 0.1f, 0.15f}, {0.05f, 0.12f, 0.12f}), gunM), tc);
+    // gloved hand round the grip, sleeve going back
+    drawGlove(MatrixMultiply(TRS({-0.04f, 0.02f, 0.0f}, {0, 0, -0.25f}, {1.7f, 1.7f, 1.7f}), gunM), tc);
+    gfx.draw(gfx.capsule, MatrixMultiply(TRS({-0.27f, -0.02f, 0.02f}, {0, 0.1f, 0.15f - PI / 2}, {0.12f, 0.42f, 0.12f}), gunM), {236, 234, 228, 255});
+    gfx.draw(gfx.torus, MatrixMultiply(TRS({-0.07f, 0.0f, 0.02f}, {0, 0.1f, 0.15f - PI / 2}, {0.13f, 0.03f / 0.2f, 0.13f}), gunM), tc, 0, 0.5f);
 }
 
-void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, float pitch, float time, float dt) {
-    if (!built) build(w);
-    orbitYaw += dt * 0.35f;
-    setLight(w);
-    computeCamera(w, viewId, camMode, yaw, pitch, time);
-    updateParticles(w, dt);
-
-    gfx.beginScene(BLACK);
-    rlSetClipPlanes(0.04, 1500);
-    BeginMode3D(camera);
-    gfx.applyLight(light, camera.position);
-    gfx.drawSky(camera.position, light);
-    Vector3 sunDir = light.sunDir;
-    drawSkyBodies(time);
-    (void)sunDir;
-
-    for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), gfx.sand);
+void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time, bool shadow) {
+    if (!shadow)
+        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), gfx.sand);
     for (int c : {METAL, CLIFF, BORDER})
         if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? Color{220, 205, 200, 255} : WHITE);
     for (auto& b : boulders_)
@@ -725,14 +714,46 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     for (const auto& v : w.vehicles) {
         if (!v.alive && v.respawn <= 12) continue;
         Matrix vm = place(v.x, v.y, v.z, v.a);
-        if (camMode == CAM_FIRST && viewer.vehicle == v.id && kVehicles[v.kind].armored) {
+        if (!shadow && camMode == CAM_FIRST && viewer.vehicle == v.id && kVehicles[v.kind].armored) {
             // from the driver's seat you see the bonnet through the windscreen
             gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({0.75f, 0.7f, 0}, {0, 0, -0.08f}, {0.6f, 0.08f, 1.05f}), vm), {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
             continue;
         }
         drawVehicle(v, vm, time, !v.alive);
     }
-    drawPlayers(w, viewId, camMode, time);
+    drawPlayers(w, viewId, camMode, time, shadow);
+
+}
+
+void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, float pitch, float time, float dt) {
+    if (!built) build(w);
+    orbitYaw += dt * 0.35f;
+    setLight(w);
+    computeCamera(w, viewId, camMode, yaw, pitch, time);
+    updateParticles(w, dt);
+
+    // Sun shadows over the area around you (a little ahead of where you look).
+    {
+        const Player& me = w.players[size_t(viewId)];
+        Vector3 focus = to3(me.x, me.y, me.z);
+        Vector3 look = Vector3Subtract(camera.target, camera.position);
+        look.y = 0;
+        if (Vector3Length(look) > 1e-3f) focus = Vector3Add(focus, Vector3Scale(Vector3Normalize(look), camMode == CAM_TOP ? 0.0f : 12.0f));
+        gfx.beginShadow(light, focus, 34);
+        if (gfx.shadowPass) drawSolids(w, viewId, camMode, time, true);
+        gfx.endShadow();
+    }
+
+    gfx.beginScene(BLACK);
+    rlSetClipPlanes(0.04, 1500);
+    BeginMode3D(camera);
+    gfx.applyLight(light, camera.position);
+    gfx.drawSky(camera.position, light);
+    Vector3 sunDir = light.sunDir;
+    drawSkyBodies(time);
+    (void)sunDir;
+
+    drawSolids(w, viewId, camMode, time, false);
 
     // glass last, see-through from both sides
     if (hasWalls_[GLASS]) {

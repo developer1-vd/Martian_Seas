@@ -18,10 +18,13 @@ struct AstroPose {
     float time = 0;
     float hurt = 0;
     float shield = 0;
+    bool fine = true;      // small details (off far away and in the shadow pass)
 };
 
 void drawAstronaut(const AstroPose& pose, Matrix base);
 void drawGunModel(int gun, Matrix base, float time, float flash = 0);
+// A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.
+void drawGlove(Matrix base, Color cuff, bool fine = true);
 void drawVehicle(const Vehicle& v, Matrix base, float time, bool wrecked);
 Vector3 seatOffset(int kind, int seat);  // where a seated astronaut goes, in the vehicle's frame
 void drawShip(Matrix base, float thrust, float time);
