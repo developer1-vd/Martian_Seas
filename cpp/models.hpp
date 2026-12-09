@@ -4,14 +4,30 @@
 #include "gfx.hpp"
 #include "world.hpp"
 
+// Everything drawAstronaut needs to pose the body. Most of it comes from an
+// Animator (anim.hpp), which follows a player over time.
 struct AstroPose {
-    float walk = 0;        // walk cycle
-    float moving = 0;      // 0 standing .. 1 running
+    float gait = 0;        // stride phase in radians (one cycle = two steps)
+    float moving = 0;      // 0 standing .. 1 striding (how much of the gait shows)
+    float run = 0;         // 0 walk .. 1 run
+    float legYaw = 0;      // legs turn toward the way you move (strafing), radians
+    float lean = 0;        // forward lean, radians
+    float bank = 0;        // sideways lean into turns, radians
+    float air = 0;         // 0 on the ground .. 1 in the air
+    float rise = 0;        // vertical speed while in the air (m/s, + up)
+    float land = 0;        // landing squash 0..1
+    float recoil = 0;      // 0..1 right after a shot
+    float ready = 1;       // 1 gun up and aimed .. 0 lowered while running
+    float flinch = 0;      // 0..1 right after being hit
+    float idle = 0;        // 0..1 standing still for a while
+    float slope = 0;       // ground slope under you along your facing, radians
+    float dead = -1;       // seconds since death (< 0 alive)
+    float glide = 0;       // wingsuit dive angle, radians (+ nose down)
     float aimPitch = 0;    // arm and gun follow the aim
     bool gliding = false;  // wingsuit open
     bool thrusting = false;
     bool seated = false;
-    bool airborne = false;
+    bool driving = false;  // hands on the controls
     Color team{230, 120, 50, 255};
     int gun = GUN_BOB;
     bool showGun = true;

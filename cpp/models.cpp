@@ -243,20 +243,33 @@ float soleD(Vector3 p) {
     float w = std::clamp((-0.243f - p.y) / 0.004f, 0.0f, 1.0f);
     return sd + w * 0.0035f * std::max(0.0f, std::sin(p.x * 260));  // tread
 }
+// The shin ends inside the boot; the boot is its own piece hinged at the ankle.
+constexpr float kAnkle = -0.17f;  // ankle joint, in the shin's frame
 float shinD(Vector3 p) {
     float d = sphere(p, {0, 0, 0}, 0.066f);
     d = smin(d, roundCone(p, {0, -0.03f, 0}, {0, -0.15f, 0}, 0.064f, 0.052f), 0.03f);
     for (int k = 0; k < 3; ++k) d -= ridge(p.y, 0.02f - k * 0.022f, 0.006f, 0.007f);  // knee pleats
-    d -= ridge(p.y, -0.152f, 0.007f, 0.008f);                                         // ankle seal
-    d = smin(d, bootD(p), 0.02f);
-    return smin(d, soleD(p), 0.004f);
+    d -= ridge(p.y, -0.135f, 0.007f, 0.007f);                                         // ankle seal
+    d = smin(d, roundCone(p, {0, -0.15f, 0}, {0, -0.2f, 0}, 0.052f, 0.046f), 0.01f);
+    return smax(d, -0.205f - p.y, 0.008f);  // closed off inside the boot
 }
 Color shinC(Vector3 p) {
-    if (p.y < -0.222f && soleD(p) < 0.003f) return SOLE;
-    if (p.y < -0.16f) return BOOT;
-    if (std::fabs(p.y + 0.152f) < 0.01f) return JOINT;
+    if (std::fabs(p.y + 0.135f) < 0.01f) return JOINT;
     if (p.y > -0.05f) return SEAM;
     return SUIT;
+}
+// boot frame: the ankle at the origin
+float bootPartD(Vector3 q) {
+    Vector3 p{q.x, q.y + kAnkle, q.z};
+    float d = smin(bootD(p), roundCone(p, {0, -0.13f, 0}, {0, -0.185f, 0}, 0.059f, 0.064f), 0.02f);  // cuff round the ankle
+    d -= ridge(p.y, -0.128f, 0.006f, 0.004f);                                                      // cuff lip
+    return smin(d, soleD(p), 0.004f);
+}
+Color bootPartC(Vector3 q) {
+    Vector3 p{q.x, q.y + kAnkle, q.z};
+    if (p.y < -0.222f && soleD(p) < 0.003f) return SOLE;
+    if (p.y > -0.137f) return JOINT;
+    return BOOT;
 }
 // ---- glove (wrist at the origin, fingers toward -Y, thumb toward +X) ----
 float gloveD(Vector3 p, bool open) {
@@ -315,7 +328,7 @@ float visorD(Vector3 p) {
 }
 
 struct AstroKit {
-    Mesh torso, upper, fore[2], thigh[2], shin, grip, open, helmet, visor;
+    Mesh torso, upper, fore[2], thigh[2], shin, boot, grip, open, helmet, visor;
 };
 AstroKit kit[2];  // 0 fine, 1 coarse
 bool kitMade = false;
@@ -334,7 +347,8 @@ void makeKit() {
             k.thigh[si] = mesh([s](Vector3 p) { return thighD(p, s); }, [s](Vector3 p) { return thighC(p, s); }, {-0.1f, -0.27f, -0.1f},
                                {0.1f, 0.08f, 0.1f}, c);
         }
-        k.shin = mesh(shinD, shinC, {-0.1f, -0.265f, -0.1f}, {0.16f, 0.08f, 0.1f}, c);
+        k.shin = mesh(shinD, shinC, {-0.08f, -0.22f, -0.08f}, {0.08f, 0.08f, 0.08f}, c);
+        k.boot = mesh(bootPartD, bootPartC, {-0.1f, -0.095f, -0.1f}, {0.16f, 0.06f, 0.1f}, c);
         auto bootC = [](Vector3) { return BOOT; };
         k.grip = mesh([](Vector3 p) { return gloveD(p, false); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
         k.open = mesh([](Vector3 p) { return gloveD(p, true); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
@@ -355,34 +369,183 @@ void glove(const Rig& w, Color cuff, bool fine, bool open) {
 
 void drawGlove(Matrix base, Color cuff, bool fine) { glove(Rig{base}, cuff, fine, false); }
 
+// ---------------------------------------------------------------------------
+// The rig: angles for the legs from the gait, two-bone IK for arms that hold a gun.
+// Leg angles are measured from straight down (+ swings forward); the knee bends
+// back (negative); the ankle lifts the toes (positive).
+// ---------------------------------------------------------------------------
+namespace {
+
+float mixf(float a, float b, float t) { return a + (b - a) * t; }
+float sstep(float a, float b, float x) {
+    float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+
+constexpr float kThigh = 0.23f, kShin = 0.17f, kUpperArm = 0.21f, kForeArm = 0.215f;  // forearm: to the middle of the fist
+
+// How far below the hip joint the lowest point of the sole is.
+float legReach(float h, float k, float a) {
+    float b = h + k + a;  // boot pitch, + toes up
+    float sole = std::max(0.081f * std::cos(b) - 0.14f * std::sin(b), 0.081f * std::cos(b) + 0.08f * std::sin(b));
+    return kThigh * std::cos(h) + kShin * std::cos(h + k) + sole;
+}
+
+struct LegAngles { float h, k, a, abd; };
+
+LegAngles legPose(const AstroPose& p, int s) {
+    float psi = p.gait + (s > 0 ? 0.0f : PI);
+    float sn = std::sin(psi), cs = std::cos(psi);
+    float mv = p.moving, run = p.run;
+    float early = cs < 0 ? std::max(0.0f, std::sin(2 * (psi - PI / 2))) : 0.0f;  // weight coming onto the leg
+    // walk: modest swing, the knee folds just after toe-off
+    float hW = 0.42f * sn;
+    float kW = -(0.06f + 0.95f * std::pow(std::max(0.0f, std::cos(psi - 0.35f)), 1.5f) + 0.16f * early);
+    // run: long reach forward, heel kicks up behind, soft knee under load
+    float hR = 0.72f * sn + 0.14f;
+    float kR = -(0.22f + 1.55f * std::pow(std::max(0.0f, std::cos(psi - 0.55f)), 1.2f) + 0.42f * std::max(0.0f, -cs));
+    LegAngles L;
+    L.h = mixf(hW, hR, run) * mv + 0.04f * (1 - mv);
+    L.k = mixf(kW, kR, run) * mv - 0.09f * (1 - mv);
+    L.abd = 0.035f * (1 - mv);
+    // ankle: flat on the ground while standing on it; heel strike and toe-off in the swing
+    float stanceW = sstep(-0.2f, 0.25f, -cs);
+    float toeOff = std::pow(std::max(0.0f, std::cos(psi - (1.5f * PI + 0.3f))), 4.0f);
+    float swingA = 0.2f - 0.8f * toeOff;
+    float flat = -(L.h + L.k) + p.slope;
+    L.a = mv * mixf(swingA, flat, stanceW) + (1 - mv) * flat;
+
+    // in the air: tuck going up, reach for the ground coming down, dangle under a jetpack
+    if (p.air > 0.001f) {
+        float hA, kA, aA = -0.35f;
+        if (p.thrusting) {
+            float sway = std::sin(p.time * 2.6f + s) * 0.06f;
+            hA = (s > 0 ? -0.05f : -0.18f) + sway;
+            kA = s > 0 ? -0.45f : -0.3f;
+            aA = -0.55f;
+        } else {
+            float up = sstep(-3.0f, 2.0f, p.rise);
+            float hU = s > 0 ? 0.85f : 0.15f, kU = s > 0 ? -1.35f : -0.6f;    // knee up, like a hurdler
+            float hD = s > 0 ? 0.28f : -0.1f, kD = s > 0 ? -0.3f : -0.55f;    // feet reaching down
+            hA = mixf(hD, hU, up);
+            kA = mixf(kD, kU, up);
+            aA = mixf(-0.1f, -0.4f, up);
+        }
+        L.h = mixf(L.h, hA, p.air);
+        L.k = mixf(L.k, kA, p.air);
+        L.a = mixf(L.a, aA, p.air);
+        L.abd = mixf(L.abd, 0.07f, p.air);
+    }
+    // landing: soak it up in the knees and hips, feet flat
+    if (p.land > 0) {
+        float k = p.land;
+        L.h += 0.62f * k;
+        L.k -= 1.15f * k;
+        L.a = mixf(L.a, -(L.h + L.k) + p.slope, std::min(1.0f, k * 2));
+    }
+    if (p.seated) { L.h = 1.45f; L.k = -1.4f; L.a = 0.1f; L.abd = 0.06f; }
+    if (p.gliding) {  // legs trail, slightly apart, toes pointed
+        L.h = -0.06f + 0.04f * std::sin(p.time * 5 + s);
+        L.k = -0.12f;
+        L.a = -0.7f;
+        L.abd = 0.2f;
+    }
+    if (p.dead >= 0) {
+        float buckle = std::sin(std::min(1.0f, p.dead / 0.8f) * PI);
+        L.h = 0.2f + 0.5f * buckle;
+        L.k = -0.25f - 1.0f * buckle;
+        L.a = -0.4f;
+        L.abd = 0.12f + 0.08f * s * 0.5f;
+    }
+    return L;
+}
+
+Matrix frameM(Vector3 X, Vector3 Y, Vector3 Z, Vector3 o) {
+    Matrix m = MatrixIdentity();
+    m.m0 = X.x; m.m1 = X.y; m.m2 = X.z;
+    m.m4 = Y.x; m.m5 = Y.y; m.m6 = Y.z;
+    m.m8 = Z.x; m.m9 = Z.y; m.m10 = Z.z;
+    m.m12 = o.x; m.m13 = o.y; m.m14 = o.z;
+    return m;
+}
+
+// Two-bone IK: shoulder S, fist target T, the elbow pushed toward pole.
+// Gives the frames of the upper arm (at the shoulder) and the forearm (at the elbow),
+// each with the bone along -Y and the elbow's bend toward +X.
+void armIK(Vector3 S, Vector3 T, Vector3 pole, Matrix& upper, Matrix& fore) {
+    Vector3 d = Vector3Subtract(T, S);
+    float dist = std::max(Vector3Length(d), 1e-4f);
+    Vector3 n = Vector3Scale(d, 1 / dist);
+    dist = std::clamp(dist, 0.06f, kUpperArm + kForeArm - 0.002f);
+    float ca = std::clamp((kUpperArm * kUpperArm + dist * dist - kForeArm * kForeArm) / (2 * kUpperArm * dist), -1.0f, 1.0f);
+    float sa = std::sqrt(1 - ca * ca);
+    Vector3 m = Vector3Subtract(pole, Vector3Scale(n, Vector3DotProduct(pole, n)));
+    m = Vector3Length(m) < 1e-4f ? Vector3{0, -1, 0} : Vector3Normalize(m);
+    Vector3 E = Vector3Add(S, Vector3Add(Vector3Scale(n, kUpperArm * ca), Vector3Scale(m, kUpperArm * sa)));
+    Vector3 W = Vector3Add(S, Vector3Scale(n, dist));
+    Vector3 d1 = Vector3Normalize(Vector3Subtract(E, S)), d2 = Vector3Normalize(Vector3Subtract(W, E));
+    Vector3 Y1 = Vector3Negate(d1);
+    Vector3 X1 = Vector3Subtract(m, Vector3Scale(d1, Vector3DotProduct(m, d1)));
+    X1 = Vector3Negate(Vector3Normalize(X1));
+    Vector3 Z1 = Vector3CrossProduct(X1, Y1);
+    upper = frameM(X1, Y1, Z1, S);
+    Vector3 Y2 = Vector3Negate(d2), Z2 = Z1;
+    Vector3 X2 = Vector3Normalize(Vector3CrossProduct(Y2, Z2));
+    Z2 = Vector3CrossProduct(X2, Y2);
+    fore = frameM(X2, Y2, Z2, E);
+}
+
+}  // namespace
+
 void drawAstronaut(const AstroPose& p, Matrix base) {
     makeKit();
     const AstroKit& K = kit[p.lod];
-    Rig body{base};
     float t = p.time;
     bool fine = p.fine;
-    float swing = std::sin(p.walk * 3.0f) * 0.75f * p.moving;
-    float bob = std::fabs(std::cos(p.walk * 3.0f)) * 0.03f * p.moving;
     Color tint = WHITE;
     if (p.hurt > 0) tint = {255, 160, 150, 255};
-    float lean = p.gliding ? -1.25f : 0;  // lie flat when gliding (pitch the whole body forward)
-    if (p.gliding) body = body.child({0, 0.55f, 0}, {0, 0, lean});
-    if (p.gliding) body = Rig{MatrixMultiply(MatrixTranslate(0, -0.55f, 0), body.base)};
-    if (p.seated) body = Rig{MatrixMultiply(MatrixTranslate(0, -0.3f, 0), body.base)};
-    Rig hip = body.child({0, 0.46f + bob, 0}, {0, 0, 0});
 
-    // ---- legs ----
+    // ---- root: the whole body. Gliding lies it flat; dying topples it backwards ----
+    Rig root{base};
+    if (p.gliding) {
+        float pitch = 1.25f + std::clamp(p.glide, -0.6f, 0.9f) * 0.6f;
+        root = root.child({0, 0.55f, 0}, {p.bank, 0, -pitch}).child({0, -0.55f, 0}, {0, 0, 0});
+    }
+    if (p.seated) root = Rig{MatrixMultiply(MatrixTranslate(0, -0.3f, 0), root.base)};
+    if (p.dead >= 0) {
+        float k = sstep(0.0f, 0.75f, p.dead);
+        float fall = 1.4f * k + 0.08f * std::sin(std::min(1.0f, std::max(0.0f, p.dead - 0.75f) / 0.4f) * PI);  // a little bounce
+        float sink = std::max(0.0f, p.dead - 3.0f) * 0.22f;
+        root = root.child({-0.1f, 0.13f * k - sink, 0}, {0, 0, fall}).child({0.1f, 0, 0}, {0, 0, 0});
+    }
+
+    // ---- legs first: the hip sits where the lower foot touches the ground ----
+    LegAngles leg[2] = {legPose(p, -1), legPose(p, 1)};
+    float hipY = std::max(legReach(leg[0].h, leg[0].k, leg[0].a), legReach(leg[1].h, leg[1].k, leg[1].a));
+    float mv = p.moving;
+    hipY += p.run * mv * 0.08f * std::max(0.0f, -std::cos(2 * p.gait));  // bounding flight on a run, in low gravity
+    hipY += 0.004f * std::sin(t * 1.7f) * (1 - mv);                       // breathing
+    if (p.seated) hipY = 0.46f;
+    float shiftZ = (-0.014f * std::cos(p.gait) * mv * (1 - p.run) + 0.012f * std::sin(t * 0.45f) * p.idle) * (1 - p.air);
+    float lean = p.lean - 0.32f * p.flinch + 0.22f * p.land;
+    float twist = p.showGun ? 0.0f : -0.07f * std::sin(p.gait) * mv;      // shoulders swing against the hips
+    float roll = p.bank + 0.03f * std::cos(p.gait) * mv * (1 - p.run) * (1 - p.air);
+    if (p.gliding) { lean = 0; roll = 0; }
+    Rig hipL = Rig{MatrixIdentity()}.child({0, hipY, shiftZ}, {roll, twist, -lean});
+    Rig hip{MatrixMultiply(hipL.base, root.base)};
+
     for (int s = -1; s <= 1; s += 2) {
-        float legRot = p.seated ? 1.45f : p.gliding ? 0.0f : p.airborne ? (s < 0 ? 0.35f : -0.15f) : swing * s;
-        float spread = p.gliding ? 0.18f * s : 0;
-        Rig thigh = hip.child({0, 0, 0.095f * s}, {spread, 0, legRot});
+        const LegAngles& L = leg[s > 0 ? 1 : 0];
+        Rig thigh = hip.child({0, 0, 0.095f * s}, {0, -p.legYaw * (p.gliding || p.seated ? 0.0f : 1.0f), 0})
+                        .child({0, 0, 0}, {-(L.abd + roll * 0.0f) * s, 0, L.h + lean});
         thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, 0.3f);
         if (fine) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
-        float knee = p.seated ? -1.4f : p.airborne ? -0.3f : -std::fmax(0.0f, -swing * s) * 0.8f;
-        Rig shin = thigh.child({0, -0.23f, 0}, {0, 0, knee});
+        Rig shin = thigh.child({0, -kThigh, 0}, {0, 0, L.k});
         shin.mesh(K.shin, tint, 0.3f);
-        shin.ring({0.02f, -0.178f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
-        if (fine) shin.soft({0.0f, -0.178f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
+        Rig boot = shin.child({0, -kShin, 0}, {0, 0, L.a});
+        boot.mesh(K.boot, tint, 0.3f);
+        boot.ring({0.02f, -0.008f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
+        if (fine) boot.soft({0.0f, -0.008f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
     }
 
     // ---- torso and backpack: one sculpted piece ----
@@ -427,32 +590,69 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     }
 
     // ---- arms ----
-    float aim = p.aimPitch;
-    bool aiming = p.showGun && !p.gliding;
-    for (int s = -1; s <= 1; s += 2) {
-        Vector3 rot;
-        if (p.gliding) rot = {-1.45f * s, 0, 0.1f};                     // spread wide
-        else if (aiming && s > 0) rot = {0, 0, PI / 2 + aim};            // right arm holds the gun
-        else if (aiming) rot = {0.0f, 0.55f, PI / 2 + aim - 0.1f};       // left arm supports it
-        else rot = {0.08f * s, 0, -swing * s * 0.8f};
-        Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
-        upper.mesh(K.upper, tint, 0.3f);
-        upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
-        Rig lower = upper.child({0, -0.21f, 0}, {0, 0, aiming ? 0.0f : 0.25f});
-        lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
-        if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
-        if (aiming && s > 0) {
-            // hand at the end of the arm; the gun points along the arm
-            Rig hand = lower.child({0, -0.2f, 0}, {0, 0, -PI / 2});
-            drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), hand.base), t);
-            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, false);
-        } else {
-            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, p.gliding);
+    bool aiming = p.showGun && !p.gliding && p.dead < 0;
+    if (aiming) {
+        // The gun lives in an aim frame at the chest that follows only the aim (not the
+        // body's lean), so it stays on target while the legs run. Both fists hold it.
+        float aimP = p.aimPitch - (1 - p.ready) * 0.6f + p.recoil * 0.22f;
+        Vector3 chest = Vector3Transform({0, 0.27f, 0}, hipL.base);
+        float bobY = (0.012f * std::sin(2 * p.gait) * (0.4f + p.run) * mv) * (1 - p.air) + 0.003f * std::sin(t * 1.7f);
+        float swayZ = 0.012f * std::sin(p.gait) * mv + 0.006f * std::sin(t * 0.45f) * p.idle;
+        Matrix gunM = MatrixMultiply(MatrixTranslate(0.23f - 0.06f * p.recoil - 0.04f * (1 - p.ready), -0.005f + bobY, 0.07f + swayZ),
+                                     MatrixMultiply(MatrixRotateZ(aimP), MatrixTranslate(chest.x, chest.y, chest.z)));
+        Vector3 fist[2] = {Vector3Transform({0.115f, 0.012f, -0.03f}, gunM), Vector3Transform({0, 0, 0}, gunM)};
+        for (int s = -1; s <= 1; s += 2) {
+            Vector3 S = Vector3Transform({0, 0.27f, 0.2f * s}, hipL.base);
+            Matrix um, fm;
+            armIK(S, fist[s > 0 ? 1 : 0], Vector3Normalize({-0.25f, -1.0f, 0.6f * s}), um, fm);
+            Rig upper{MatrixMultiply(um, root.base)};
+            upper.mesh(K.upper, tint, 0.3f);
+            upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
+            Rig lower{MatrixMultiply(fm, root.base)};
+            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
+            if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
+            glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
+        }
+        drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t);
+    } else {
+        for (int s = -1; s <= 1; s += 2) {
+            // arms swing against the legs: the right arm goes forward with the left leg
+            float amp = mv * mixf(0.42f, 0.85f, p.run);
+            float swing = -std::sin(p.gait + (s > 0 ? 0.0f : PI)) * amp;
+            float flex = swing + 0.12f * p.run * mv;
+            float abd = 0.1f + 0.04f * std::sin(t * 0.8f + s) * p.idle;
+            float elbow = 0.2f + mv * mixf(0.12f, 1.35f, p.run) + 0.3f * std::max(0.0f, swing);
+            // in the air: arms out for balance (up when rising, wider when falling)
+            float up = sstep(-3.0f, 2.0f, p.rise);
+            flex = mixf(flex, mixf(0.15f, 1.25f, up) + 0.12f * std::sin(t * 3 + s), p.air * (p.thrusting ? 0.3f : 1.0f));
+            abd = mixf(abd, mixf(1.1f, 0.3f, up), p.air * (p.thrusting ? 0.5f : 1.0f));
+            elbow = mixf(elbow, mixf(0.35f, 0.7f, up), p.air);
+            flex -= 0.35f * p.land;
+            abd += 0.35f * p.flinch;
+            flex += 0.5f * p.flinch;
+            if (p.driving) { flex = 0.95f; abd = 0.04f; elbow = 0.75f; }
+            if (p.dead >= 0) {
+                float k = sstep(0.0f, 0.75f, p.dead);
+                flex = mixf(flex, 2.7f + 0.15f * s, k);
+                abd = mixf(abd, 0.75f, k);
+                elbow = mixf(elbow, 0.6f, k);
+            }
+            Vector3 rot = {-abd * s, 0, flex + lean};
+            if (p.gliding) rot = {-1.45f * s, 0, 0.1f + 0.04f * std::sin(t * 6 + s)};  // spread wide to hold the wing
+            Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
+            upper.mesh(K.upper, tint, 0.3f);
+            upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
+            Rig lower = upper.child({0, -0.21f, 0}, {0, 0, p.gliding ? 0.0f : elbow});
+            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
+            if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
+            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, p.gliding || p.air > 0.5f || p.dead >= 0);
         }
     }
 
-    // ---- helmet ----
-    Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0, p.gliding ? 1.0f : aim * 0.4f});
+    // ---- helmet: looks along the aim and stays level while the body leans ----
+    float look = p.gliding ? 1.0f : p.aimPitch * 0.5f + lean * 0.7f + 0.3f * p.flinch;
+    if (p.dead >= 0) look = 0.35f;
+    Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0.3f * std::sin(t * 0.23f) * p.idle * (aiming ? 0.3f : 1.0f), look});
     head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
     head.mesh(K.visor, VISOR_GOLD, 1.0f);                              // gold visor (mirror)
     for (int s = -1; s <= 1; s += 2)
@@ -465,7 +665,7 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     }
     if (p.shield > 0) {
         Color sh{120, 200, 255, 255};
-        body.ball({0, 0.55f, 0}, {0.03f, 0.03f, 0.03f}, sh, {0, 0, 0}, 1);
+        root.ball({0, 0.55f, 0}, {0.03f, 0.03f, 0.03f}, sh, {0, 0, 0}, 1);
     }
 }
 

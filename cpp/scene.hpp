@@ -6,6 +6,7 @@
 #include "gfx.hpp"
 #include "space.hpp"
 #include "world.hpp"
+#include "anim.hpp"
 
 enum CamMode { CAM_FIRST, CAM_SHOULDER, CAM_CHASE, CAM_ORBIT, CAM_TOP, CAM_COUNT };
 const char* camName(int mode);
@@ -42,6 +43,7 @@ private:
     Texture2D groundTex_{};
     int groundSize_ = 0;
     std::vector<Particle> particles_;
+    Animator anim_[World::kMaxPlayers];
     Mesh moonMesh_[2]{};
     Texture2D moonTex_{};
     float puff_ = 0;

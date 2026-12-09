@@ -570,42 +570,44 @@ void SurfaceView::drawSkyBodies(float time) {
 
 void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float time, bool shadow) {
     for (const auto& p : w.players) {
-        if (!p.alive) continue;
-        if (p.id == viewId && camMode == CAM_FIRST && !shadow) continue;  // you still cast a shadow
+        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
+        const Animator& an = anim_[id];
+        if (!p.alive && !an.lying()) continue;
+        if (p.id == viewId && camMode == CAM_FIRST && !shadow && p.alive) continue;  // you still cast a shadow
         AstroPose pose;
         pose.time = time + p.id;
-        pose.walk = p.walk;
-        static float lastWalk[World::kMaxPlayers] = {}, moving[World::kMaxPlayers] = {};
-        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
-        float dw = p.walk - lastWalk[id];
-        lastWalk[id] = p.walk;
-        moving[id] += (std::clamp(dw * 20, 0.0f, 1.0f) - moving[id]) * 0.2f;
-        pose.moving = moving[id];
+        an.apply(pose);
         pose.aimPitch = p.pitch;
-        pose.gliding = p.gliding;
-        pose.thrusting = p.thrusting;
-        pose.airborne = p.z > w.groundAt(p.x, p.y) + 0.05f;
+        pose.gliding = p.gliding && p.alive;
+        pose.thrusting = p.thrusting && p.alive;
         pose.team = teamColor(w, p);
         pose.gun = p.gun;
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
-        bool near = Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 16;
+        float px = p.alive ? p.x : an.deadX, py = p.alive ? p.y : an.deadY, pz = p.alive ? p.z : an.deadZ, pa = p.alive ? p.a : an.deadA;
+        if (pose.air < 0.5f) {  // feet follow the slope underfoot
+            float c = std::cos(pa) * 0.25f, s = std::sin(pa) * 0.25f;
+            pose.slope = std::atan2(w.terrain(px + c, py + s) - w.terrain(px - c, py - s), 0.5f);
+        }
+        bool near = Vector3Distance(camera.position, to3(px, py, pz)) < 16;
         pose.fine = !shadow && near;
         pose.lod = near ? 0 : 1;  // shadows use the same body mesh, so folds don't shadow themselves
-        Matrix base = place(p.x, p.y, p.z, p.a);
-        if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
+        Matrix base = place(px, py, pz, pa);
+        if (p.alive && p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(p.vehicle)];
             if (kVehicles[v.kind].armored) continue;  // inside the SUV
             pose.seated = true;
             pose.moving = 0;
+            pose.air = 0;
             pose.showGun = p.seat != 0 && w.mode != Mode::Explore;
+            pose.driving = p.seat == 0;
             Vector3 so = seatOffset(v.kind, std::max(0, p.seat));
             Matrix vb = place(v.x, v.y, v.z, v.a);
             base = MatrixMultiply(MatrixTranslate(so.x, so.y, so.z), vb);
         }
         drawAstronaut(pose, base);
-        if (!shadow && p.flash > 0 && !p.gliding && pose.showGun) {
+        if (!shadow && p.alive && p.flash > 0 && !p.gliding && pose.showGun) {
             float cp = std::cos(p.pitch);
             Vector3 m = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
             const GunInfo& g = kGuns[p.gun];
@@ -771,6 +773,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     setLight(w);
     computeCamera(w, viewId, camMode, yaw, pitch, time);
     updateParticles(w, dt);
+    for (const auto& p : w.players)
+        anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)].update(p, w.groundAt(p.x, p.y), dt);
 
     // Sun shadows over the area around you (a little ahead of where you look).
     {
