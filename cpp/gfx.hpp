@@ -47,7 +47,7 @@ struct Gfx {
     bool postFx = true;   // bloom + filmic tone mapping (off = plain clamp)
     bool shadows = true;  // sun shadows on the Martian surface
 
-    bool init();  // after InitWindow
+    bool init();  // after InitWindow (each renderer has its own)
     void unload();
 
     // Sun shadows: draw everything that casts a shadow between these two calls
@@ -59,6 +59,7 @@ struct Gfx {
     void beginScene(Color clear);            // start drawing the 3D scene into the big target
     void endScene();                         // finish; then call present() inside BeginDrawing
     void present();                          // bloom, tone map and draw the scene scaled to the window
+    void clearDepth();                       // in the 3D scene: draw what follows over everything
     void adaptQuality(float frameSeconds);   // lower supersampling if frames are slow
     void applyLight(const SceneLight& L, Vector3 viewPos);
 
@@ -76,6 +77,11 @@ struct Gfx {
     void drawSky(Vector3 camPos, const SceneLight& L);
     // Ground heights for contact shading: a float texture of (size+1)^2 heights at whole units.
     void setGround(Texture2D heights, int size);
+
+    // shared by the renderers: find the assets, load/unload textures, meshes and fonts
+    bool findAssets();
+    void loadCommon();
+    void unloadCommon();
 
     std::string assetPath(const std::string& rel) const { return assets + "/" + rel; }
     std::string assets;

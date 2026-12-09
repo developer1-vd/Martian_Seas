@@ -8,12 +8,6 @@
 #include "rlgl.h"
 #include "rng.hpp"
 
-#if defined(_WIN32)
-#define MS_GLAPI __stdcall
-#else
-#define MS_GLAPI
-#endif
-extern "C" void MS_GLAPI glClear(unsigned int mask);  // only used to clear depth before the gun is drawn
 
 const char* camName(int m) {
     static const char* n[] = {"First person", "Over the shoulder", "Chase", "Orbit", "Top down"};
@@ -721,8 +715,7 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     const Player& p = w.players[size_t(viewId)];
     if (!p.alive || p.gliding || w.mode == Mode::Explore) return;
     if (p.vehicle >= 0 && p.seat == 0) return;  // hands on the wheel
-    rlDrawRenderBatchActive();
-    glClear(0x00000100);  // GL_DEPTH_BUFFER_BIT: the gun is never inside a wall
+    gfx.clearDepth();  // the gun is never inside a wall
     Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
     Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
     Vector3 up = Vector3CrossProduct(right, fwd);

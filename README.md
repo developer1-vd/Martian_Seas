@@ -4,7 +4,8 @@ Cool game taking place on Mars.
 ![Martian Seas screenshots](martian_seas_preview.png)
 
 A 3D shooter on Mars, written in C++ with [raylib](https://www.raylib.com)
-(OpenGL 3.3). Astronauts, guns, rovers, SUVs and spaceships are all modelled
+(OpenGL 3.3), with a second build that draws everything with **Vulkan 1.3**.
+Astronauts, guns, rovers, SUVs and spaceships are all modelled
 in code; Mars and the sky use the Mars texture and the nebula skybox in
 `assets/textures`.
 
@@ -24,6 +25,39 @@ On Linux you also need the usual X11/OpenGL development packages, for example
 `sudo apt install libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
 The build copies `assets/` next to the program; set `MARTIAN_SEAS_ASSETS` to
 point somewhere else.
+
+## The Vulkan version
+
+The same build also makes `martian_seas_vk`, the game drawn with Vulkan 1.3
+instead of OpenGL. It looks and plays the same: same menus, maps, shadows,
+lighting, bloom and post-processing.
+
+```bash
+./build/martian_seas_vk
+```
+
+It is built when CMake finds the Vulkan headers, the loader and
+`glslangValidator`, which all come with the [Vulkan SDK](https://vulkan.lunarg.com).
+On Debian/Ubuntu: `sudo apt install libvulkan-dev glslang-tools`.
+Turn it off with `-DMARTIAN_SEAS_VULKAN=OFF`. You need a GPU and driver with
+Vulkan 1.3 (any recent NVIDIA, AMD or Intel driver; MoltenVK on macOS).
+
+How it works:
+
+- `cpp/vk/vkr.cpp` is the renderer core: device and swapchain, two frames in
+  flight, textures with mipmaps made on the GPU, render targets, pipelines
+  (dynamic rendering, synchronization2 and dynamic cull and depth state) and a
+  batch for text, 2D shapes and billboards.
+- `cpp/vk/raylib_vk.cpp` provides the raylib functions the game calls (window
+  and input through GLFW, 2D drawing, fonts through stb_truetype, images
+  through stb_image), so the game code is shared by both builds.
+- `cpp/vk/gfx_vk.cpp` draws the lit scene: the same sun shadow map,
+  supersampled HDR scene, bloom chain and filmic post pass as the OpenGL
+  renderer in `cpp/gl/`.
+- `cpp/vk/shaders/` holds the GLSL 450 shaders, compiled to SPIR-V when you build.
+
+Set `MARTIAN_SEAS_VK_VALIDATION=1` to turn on the Vulkan validation layer
+(if it is installed) and print what it finds.
 
 ## The flag
 

@@ -1359,7 +1359,11 @@ Start startScreen(const Profile& prof, int& sel) {
         std::string who = prof.guest ? "Playing as a guest" : "Signed in as " + prof.name;
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
         gfx.textCentered("Arrows or mouse to choose    Enter to start", W / 2, 1080 - 56, 22, kDim);
+#ifdef MARTIAN_SEAS_VULKAN
+        std::string ver = "C++ / Vulkan build";
+#else
         std::string ver = "C++ / raylib build";
+#endif
         gfx.text(ver, W - 40 - gfx.textWidth(ver, 20), 1080 - 54, 20, {120, 115, 125, 255});
         EndDrawing();
         if (clicked) return clickedAct;
