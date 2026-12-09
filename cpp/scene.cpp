@@ -62,9 +62,23 @@ Color lerpC(Color a, Color b, float t) {
             (unsigned char)(a.a + (b.a - a.a) * t)};
 }
 
-float rockBump(Vector3 n, unsigned seed) { return 0.78f + 0.4f * fbm3(Vector3Add(Vector3Scale(n, 1.7f), {seed * 7.1f, seed * 3.3f, 0}), 3); }
+float rockBump(Vector3 n, unsigned seed) {
+    Vector3 q = Vector3Add(Vector3Scale(n, 1.7f), {seed * 7.1f, seed * 3.3f, 0});
+    float b = 0.78f + 0.4f * fbm3(q, 3);
+    // sharper detail: chips and small facets
+    b += 0.07f * (fbm3(Vector3Scale(q, 4.1f), 3) - 0.5f);
+    b -= 0.05f * std::fabs(fbm3(Vector3Scale(q, 2.3f), 2) - 0.5f);
+    return b;
+}
 float moonBump(Vector3 n, unsigned seed) {
-    float b = 0.72f + 0.42f * fbm3(Vector3Add(Vector3Scale(n, 1.3f), {seed * 5.7f, 1.3f, seed * 2.1f}), 4);
+    float b = 0.72f + 0.42f * fbm3(Vector3Add(Vector3Scale(n, 1.3f), {seed * 5.7f, 1.3f, seed * 2.1f}), 6);
+    // small craters pock the surface
+    for (int i = 0; i < 14; ++i) {
+        Vector3 c = Vector3Normalize({hash3(int(seed), i, 11) - 0.5f, hash3(int(seed), i, 12) - 0.5f, hash3(int(seed), i, 13) - 0.5f});
+        float d = Vector3Distance(n, c), r = 0.06f + 0.08f * hash3(int(seed), i, 14);
+        if (d < r) b -= 0.035f * (1 - (d / r) * (d / r));
+        else if (d < r * 1.3f) b += 0.012f;
+    }
     // a couple of big craters
     for (int i = 0; i < 4; ++i) {
         Vector3 c = Vector3Normalize({hash3(int(seed), i, 1) - 0.5f, hash3(int(seed), i, 2) - 0.5f, hash3(int(seed), i, 3) - 0.5f});
@@ -115,6 +129,41 @@ struct MB {
             vert(a, nn, ta); vert(c, nn, tc); vert(b, nn, tb);
             vert(a, nn, ta); vert(d, nn, td); vert(c, nn, tc);
         }
+    }
+    // quad with a normal per corner; nn only picks the winding
+    void quadN(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 na, Vector3 nb, Vector3 nc, Vector3 nd, Vector3 nn, Vector2 ta, Vector2 tb,
+               Vector2 tc, Vector2 td) {
+        Vector3 cr = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+        if (Vector3DotProduct(cr, nn) >= 0) {
+            vert(a, na, ta); vert(b, nb, tb); vert(c, nc, tc);
+            vert(a, na, ta); vert(c, nc, tc); vert(d, nd, td);
+        } else {
+            vert(a, na, ta); vert(c, nc, tc); vert(b, nb, tb);
+            vert(a, na, ta); vert(d, nd, td); vert(c, nc, tc);
+        }
+    }
+    // A finely divided patch: pos(i, j) gives the (already displaced) grid points,
+    // uv(i, j) their texture coordinates. Normals come from the grid itself.
+    template <class P, class U>
+    void patch(int ni, int nj, P pos, U uv, Vector3 nn) {
+        std::vector<Vector3> g(size_t((ni + 1) * (nj + 1)));
+        for (int j = 0; j <= nj; ++j)
+            for (int i = 0; i <= ni; ++i) g[size_t(j * (ni + 1) + i)] = pos(i, j);
+        auto at = [&](int i, int j) { return g[size_t(std::clamp(j, 0, nj) * (ni + 1) + std::clamp(i, 0, ni))]; };
+        std::vector<Vector3> nrm(g.size());
+        for (int j = 0; j <= nj; ++j)
+            for (int i = 0; i <= ni; ++i) {
+                Vector3 du = Vector3Subtract(at(i + 1, j), at(i - 1, j)), dv = Vector3Subtract(at(i, j + 1), at(i, j - 1));
+                Vector3 n = Vector3CrossProduct(du, dv);
+                if (Vector3DotProduct(n, nn) < 0) n = Vector3Negate(n);
+                float l = Vector3Length(n);
+                nrm[size_t(j * (ni + 1) + i)] = l > 1e-6f ? Vector3Scale(n, 1 / l) : nn;
+            }
+        auto N = [&](int i, int j) { return nrm[size_t(j * (ni + 1) + i)]; };
+        for (int j = 0; j < nj; ++j)
+            for (int i = 0; i < ni; ++i)
+                quadN(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1), N(i, j), N(i + 1, j), N(i + 1, j + 1), N(i, j + 1), nn, uv(i, j),
+                      uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1));
     }
     bool empty() const { return v.empty(); }
     Mesh upload() {
@@ -181,7 +230,8 @@ SurfaceView::~SurfaceView() { clear(); }
 
 void SurfaceView::clear() {
     if (!built) return;
-    UnloadMesh(ground_);
+    for (auto& m : ground_) UnloadMesh(m);
+    ground_.clear();
     for (int i = 0; i < 6; ++i) if (hasWalls_[i]) UnloadMesh(walls_[i]);
     for (auto& m : boulderMeshes_) UnloadMesh(m);
     boulderMeshes_.clear();
@@ -194,14 +244,48 @@ void SurfaceView::clear() {
 void SurfaceView::build(const World& w) {
     clear();
     const int W = w.W, H = w.H;
-    // Walls: one mesh per kind; only faces you can see are made.
+    // Walls: one mesh per kind; only faces you can see are made. Metal and glass
+    // stay crisp; cliffs and the border are finely divided and pushed around by a
+    // 3D noise field that depends only on position, so neighbouring faces still meet.
     MB mb[6];
+    // Crags fade out next to metal and glass so they meet those flat faces cleanly.
+    auto flatNear = [&](float x, float z) {
+        float d = 9;
+        for (int cy = int(std::floor(z)) - 1; cy <= int(std::floor(z)) + 1; ++cy)
+            for (int cx = int(std::floor(x)) - 1; cx <= int(std::floor(x)) + 1; ++cx) {
+                int c = w.cell(cx, cy);
+                if (cx < 0 || cy < 0 || cx >= W || cy >= H || (c != METAL && c != GLASS)) continue;
+                float ex = std::max({cx - x, 0.0f, x - (cx + 1)}), ez = std::max({cy - z, 0.0f, z - (cy + 1)});
+                d = std::min(d, std::sqrt(ex * ex + ez * ez));
+            }
+        return smooth(0.0f, 0.8f, d);
+    };
+    auto crag = [&](Vector3 p) {
+        float a = flatNear(p.x, p.z);
+        if (a <= 0) return p;
+        Vector3 q = Vector3Scale(p, 1.35f);
+        float dx = fbm3(Vector3Add(q, {3.7f, 1.1f, 8.2f}), 4) - 0.5f;
+        float dz = fbm3(Vector3Add(q, {9.4f, 5.3f, 2.6f}), 4) - 0.5f;
+        float dy = fbm3(Vector3Add(q, {1.9f, 7.7f, 4.4f}), 3) - 0.5f;
+        // ledges: a little horizontal banding
+        float band = 0.07f * std::sin(p.y * 4.0f + 5 * fbm3(Vector3Scale(p, 0.6f), 3));
+        float k = a * (0.6f + band);
+        return Vector3{p.x + dx * k, p.y + dy * 0.22f * a * smooth(0.0f, 0.6f, p.y), p.z + dz * k};
+    };
+    // Rows at fixed heights so every face's corner column lines up with its neighbour's.
+    std::vector<float> rows;
+    for (float y = 0; y <= kBorderTop + 1e-3f; y += 0.25f) rows.push_back(y);
+    for (int c : {METAL, GLASS, CLIFF, BORDER}) rows.push_back(renderTop(c));
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end(), [](float a, float b) { return std::fabs(a - b) < 0.03f; }), rows.end());
+    const int DIV = 4;  // grid steps per cell along each edge
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
             int c = w.cell(x, y);
             if (c == EMPTY || c == ROCK) continue;
             float h = renderTop(c);
             MB& m = mb[c];
+            bool rough = c == CLIFF || c == BORDER;
             const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
             for (int k = 0; k < 4; ++k) {
                 int nx = x + dx[k], ny = y + dy[k];
@@ -218,11 +302,31 @@ void SurfaceView::build(const World& w) {
                 else { ax = float(x); ay = float(y); bx = x + 1.f; by = float(y); }
                 float u0 = (dx[k] != 0 ? ay : ax) * 0.5f, u1 = (dx[k] != 0 ? by : bx) * 0.5f;
                 Vector3 nn{float(dx[k]), 0, float(dy[k])};
-                m.quad({ax, lo, ay}, {bx, lo, by}, {bx, h, by}, {ax, h, ay}, nn, {u0, -lo * 0.5f}, {u1, -lo * 0.5f}, {u1, -h * 0.5f},
-                       {u0, -h * 0.5f});
+                if (!rough) {
+                    m.quad({ax, lo, ay}, {bx, lo, by}, {bx, h, by}, {ax, h, ay}, nn, {u0, -lo * 0.5f}, {u1, -lo * 0.5f}, {u1, -h * 0.5f},
+                           {u0, -h * 0.5f});
+                    continue;
+                }
+                std::vector<float> ys;
+                for (float r : rows)
+                    if (r > lo + 0.03f && r < h - 0.03f) ys.push_back(r);
+                ys.insert(ys.begin(), lo);
+                ys.push_back(h);
+                int nj = int(ys.size()) - 1;
+                m.patch(DIV, nj,
+                        [&](int i, int j) {
+                            float f = float(i) / DIV;
+                            return crag({ax + (bx - ax) * f, ys[size_t(j)], ay + (by - ay) * f});
+                        },
+                        [&](int i, int j) { return Vector2{u0 + (u1 - u0) * float(i) / DIV, -ys[size_t(j)] * 0.5f}; }, nn);
             }
-            m.quad({float(x), h, float(y)}, {x + 1.f, h, float(y)}, {x + 1.f, h, y + 1.f}, {float(x), h, y + 1.f}, {0, 1, 0},
-                   {x * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, (y + 1) * 0.5f}, {x * 0.5f, (y + 1) * 0.5f});
+            if (!rough) {
+                m.quad({float(x), h, float(y)}, {x + 1.f, h, float(y)}, {x + 1.f, h, y + 1.f}, {float(x), h, y + 1.f}, {0, 1, 0},
+                       {x * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, (y + 1) * 0.5f}, {x * 0.5f, (y + 1) * 0.5f});
+            } else {
+                m.patch(DIV, DIV, [&](int i, int j) { return crag({x + float(i) / DIV, h, y + float(j) / DIV}); },
+                        [&](int i, int j) { return Vector2{(x + float(i) / DIV) * 0.5f, (y + float(j) / DIV) * 0.5f}; }, {0, 1, 0});
+            }
         }
     for (int i = 0; i < 6; ++i) {
         hasWalls_[i] = !mb[i].empty();
@@ -230,7 +334,7 @@ void SurfaceView::build(const World& w) {
     }
 
     // Boulders for rock cells: lumpy, each turned and sized a little differently.
-    for (unsigned s = 0; s < 5; ++s) boulderMeshes_.push_back(buildSphere(10, 16, rockBump, s + 1));
+    for (unsigned s = 0; s < 5; ++s) boulderMeshes_.push_back(buildSphere(48, 80, rockBump, s + 1));
     boulders_.clear();
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
@@ -241,42 +345,54 @@ void SurfaceView::build(const World& w) {
                                      int(hash2(x + 1, y + 1) * 5) % 5});
             }
 
-    // Ground heightfield
+    // Ground heightfield, one vertex per unit, cut into chunks that fit 16-bit indices.
     {
-        const float pad = 120, step = 2;
-        int nx = int((W + 2 * pad) / step) + 1, ny = int((H + 2 * pad) / step) + 1;
-        Mesh m{};
-        m.vertexCount = nx * ny;
-        m.triangleCount = (nx - 1) * (ny - 1) * 2;
-        m.vertices = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
-        m.normals = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
-        m.texcoords = (float*)MemAlloc(m.vertexCount * 2 * sizeof(float));
-        m.indices = (unsigned short*)MemAlloc(m.triangleCount * 3 * sizeof(unsigned short));
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i) {
-                float x = -pad + i * step, y = -pad + j * step;
-                float h = terrainHeight(x, y, W, H);
-                int k = j * nx + i;
-                m.vertices[k * 3] = x; m.vertices[k * 3 + 1] = h; m.vertices[k * 3 + 2] = y;
-                float hx = terrainHeight(x + 0.5f, y, W, H) - terrainHeight(x - 0.5f, y, W, H);
-                float hy = terrainHeight(x, y + 0.5f, W, H) - terrainHeight(x, y - 0.5f, W, H);
-                Vector3 n = Vector3Normalize({-hx, 1, -hy});
-                m.normals[k * 3] = n.x; m.normals[k * 3 + 1] = n.y; m.normals[k * 3 + 2] = n.z;
-                m.texcoords[k * 2] = x / 3; m.texcoords[k * 2 + 1] = y / 3;
+        const int pad = 120, CH = 128;
+        const int x0 = -pad, y0 = -pad, nx = W + 2 * pad, ny = H + 2 * pad;  // cells
+        auto hgt = [&](float x, float y) {
+            float h = terrainHeight(x, y, W, H);
+            // fine ripples and pebbly bumps (tiny, so footing still matches the flat play area)
+            h += 0.035f * std::sin(x * 1.7f + 2.5f * fbm2(x * 0.21f, y * 0.21f, 2)) + 0.05f * (fbm2(x * 0.9f + 11, y * 0.9f + 5, 3) - 0.5f);
+            return h;
+        };
+        for (int cy = 0; cy < ny; cy += CH)
+            for (int cx = 0; cx < nx; cx += CH) {
+                int cw = std::min(CH, nx - cx), chh = std::min(CH, ny - cy);
+                int vx = cw + 1, vy = chh + 1;
+                Mesh m{};
+                m.vertexCount = vx * vy;
+                m.triangleCount = cw * chh * 2;
+                m.vertices = (float*)MemAlloc(unsigned(m.vertexCount * 3 * sizeof(float)));
+                m.normals = (float*)MemAlloc(unsigned(m.vertexCount * 3 * sizeof(float)));
+                m.texcoords = (float*)MemAlloc(unsigned(m.vertexCount * 2 * sizeof(float)));
+                m.indices = (unsigned short*)MemAlloc(unsigned(m.triangleCount * 3 * sizeof(unsigned short)));
+                for (int j = 0; j < vy; ++j)
+                    for (int i = 0; i < vx; ++i) {
+                        float x = float(x0 + cx + i), y = float(y0 + cy + j);
+                        float h = hgt(x, y);
+                        int k = j * vx + i;
+                        m.vertices[k * 3] = x; m.vertices[k * 3 + 1] = h; m.vertices[k * 3 + 2] = y;
+                        float hx = hgt(x + 0.5f, y) - hgt(x - 0.5f, y);
+                        float hy = hgt(x, y + 0.5f) - hgt(x, y - 0.5f);
+                        Vector3 n = Vector3Normalize({-hx, 1, -hy});
+                        m.normals[k * 3] = n.x; m.normals[k * 3 + 1] = n.y; m.normals[k * 3 + 2] = n.z;
+                        m.texcoords[k * 2] = x / 3; m.texcoords[k * 2 + 1] = y / 3;
+                    }
+                int t = 0;
+                for (int j = 0; j < chh; ++j)
+                    for (int i = 0; i < cw; ++i) {
+                        unsigned short a = (unsigned short)(j * vx + i), b = (unsigned short)(a + 1), c = (unsigned short)(a + vx),
+                                       d = (unsigned short)(c + 1);
+                        m.indices[t++] = a; m.indices[t++] = c; m.indices[t++] = b;
+                        m.indices[t++] = b; m.indices[t++] = c; m.indices[t++] = d;
+                    }
+                UploadMesh(&m, false);
+                ground_.push_back(m);
             }
-        int t = 0;
-        for (int j = 0; j < ny - 1; ++j)
-            for (int i = 0; i < nx - 1; ++i) {
-                unsigned short a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
-                m.indices[t++] = a; m.indices[t++] = c; m.indices[t++] = b;
-                m.indices[t++] = b; m.indices[t++] = c; m.indices[t++] = d;
-            }
-        UploadMesh(&m, false);
-        ground_ = m;
     }
 
-    moonMesh_[0] = buildSphere(24, 40, moonBump, 11);
-    moonMesh_[1] = buildSphere(24, 40, moonBump, 22);
+    moonMesh_[0] = buildSphere(96, 160, moonBump, 11);
+    moonMesh_[1] = buildSphere(96, 160, moonBump, 22);
     moonTex_ = moonTexture();
 
     // Minimap
@@ -574,10 +690,10 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f), m);
     drawGunModel(p.gun, gunM, time, p.flash);
     // gloved hand on the grip, sleeve going back
-    gfx.draw(gfx.cube, MatrixMultiply(TRS({0.0f, -0.08f, 0.0f}, {0, 0, -0.25f}, {0.09f, 0.08f, 0.08f}), gunM), {88, 84, 80, 255});
-    gfx.draw(gfx.cube, MatrixMultiply(TRS({-0.25f, -0.15f, 0.02f}, {0, 0.1f, 0.15f}, {0.4f, 0.11f, 0.11f}), gunM), {236, 234, 228, 255});
+    gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({0.0f, -0.08f, 0.0f}, {0, 0, -0.25f}, {0.09f, 0.08f, 0.08f}), gunM), {88, 84, 80, 255});
+    gfx.draw(gfx.limb, MatrixMultiply(TRS({-0.25f, -0.15f, 0.02f}, {0, 0.1f, 0.15f}, {0.4f, 0.11f, 0.11f}), gunM), {236, 234, 228, 255});
     Color tc = teamColor(w, p);
-    gfx.draw(gfx.cube, MatrixMultiply(TRS({-0.08f, -0.13f, 0.02f}, {0, 0.1f, 0.15f}, {0.05f, 0.12f, 0.12f}), gunM), tc);
+    gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({-0.08f, -0.13f, 0.02f}, {0, 0.1f, 0.15f}, {0.05f, 0.12f, 0.12f}), gunM), tc);
 }
 
 void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, float pitch, float time, float dt) {
@@ -596,7 +712,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     drawSkyBodies(time);
     (void)sunDir;
 
-    gfx.drawTextured(ground_, MatrixIdentity(), gfx.sand);
+    for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), gfx.sand);
     for (int c : {METAL, CLIFF, BORDER})
         if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? Color{220, 205, 200, 255} : WHITE);
     for (auto& b : boulders_)
@@ -611,7 +727,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         Matrix vm = place(v.x, v.y, v.z, v.a);
         if (camMode == CAM_FIRST && viewer.vehicle == v.id && kVehicles[v.kind].armored) {
             // from the driver's seat you see the bonnet through the windscreen
-            gfx.draw(gfx.cube, MatrixMultiply(TRS({0.75f, 0.7f, 0}, {0, 0, -0.08f}, {0.6f, 0.08f, 1.05f}), vm), {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
+            gfx.draw(gfx.cubeSoft, MatrixMultiply(TRS({0.75f, 0.7f, 0}, {0, 0, -0.08f}, {0.6f, 0.08f, 1.05f}), vm), {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
             continue;
         }
         drawVehicle(v, vm, time, !v.alive);
@@ -733,7 +849,7 @@ void SpaceView::clear() {
 void SpaceView::build(const Space& s) {
     clear();
     moonTex_ = moonTexture();
-    for (unsigned i = 0; i < 6; ++i) lumpy_.push_back(buildSphere(10, 16, moonBump, 300 + i));  // asteroid shapes
+    for (unsigned i = 0; i < 6; ++i) lumpy_.push_back(buildSphere(40, 64, moonBump, 300 + i));  // asteroid shapes
     lumpy_.push_back(buildSphere(32, 48, moonBump, 11));  // Phobos
     lumpy_.push_back(buildSphere(32, 48, moonBump, 22));  // Deimos
     for (const auto& b : s.bodies()) {

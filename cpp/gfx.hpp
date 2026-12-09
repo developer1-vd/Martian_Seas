@@ -30,7 +30,8 @@ struct Gfx {
     // textures
     Texture2D mars{}, nebula{}, sand{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
     // meshes (unit sized; scale with matrices)
-    Mesh cube{}, cylinder{}, sphere{}, sphereLow{};
+    // cube: bevelled edges; cubeSoft: well rounded (suits, tyres); limb: almost a capsule
+    Mesh cube{}, cubeSoft{}, limb{}, sharpCube{}, cylinder{}, sphere{}, sphereLow{};
     Material mat{};       // lit material, colour set per draw
     Material skyMat{}, planetMat{};
     Font font{}, bold{};
@@ -73,6 +74,8 @@ extern Gfx gfx;
 // Mesh builders
 Mesh buildSphere(int rings, int slices, float (*bump)(Vector3 n, unsigned seed) = nullptr, unsigned seed = 0);
 Mesh buildRing(float inner, float outer, int segments);
+// A unit cube whose edges and corners are rounded with radius r (0..0.5), n steps per face side.
+Mesh buildRoundCube(float r, int n);
 Texture2D finishTexture(Image img, bool repeat);  // upload with mipmaps + anisotropic filtering
 
 inline Matrix TRS(Vector3 t, Vector3 euler, Vector3 s) {

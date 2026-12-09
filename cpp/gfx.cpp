@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "rlgl.h"
@@ -148,8 +149,15 @@ float tileNoise(float x, float y, int period, int oct) {
 Image makeImage(int w, int h, Color (*fn)(float u, float v)) {
     Image img = GenImageColor(w, h, BLACK);
     Color* px = (Color*)img.data;
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) px[y * w + x] = fn((x + 0.5f) / w, (y + 0.5f) / h);
+    // Big textures: share the rows out between all the CPU cores.
+    int n = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (int t = 0; t < n; ++t)
+        pool.emplace_back([=] {
+            for (int y = t; y < h; y += n)
+                for (int x = 0; x < w; ++x) px[y * w + x] = fn((x + 0.5f) / w, (y + 0.5f) / h);
+        });
+    for (auto& th : pool) th.join();
     return img;
 }
 
@@ -273,6 +281,48 @@ Mesh buildRing(float inner, float outer, int segments) {
     return m;
 }
 
+Mesh buildRoundCube(float r, int n) {
+    // Six subdivided faces; every point is pulled onto a rounded box.
+    const Vector3 N[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const Vector3 U[6] = {{0, 1, 0}, {0, 0, 1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const Vector3 V[6] = {{0, 0, 1}, {0, 1, 0}, {1, 0, 0}, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}};
+    int side = n + 1;
+    Mesh m{};
+    m.vertexCount = 6 * side * side;
+    m.triangleCount = 6 * n * n * 2;
+    m.vertices = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+    m.normals = (float*)MemAlloc(m.vertexCount * 3 * sizeof(float));
+    m.texcoords = (float*)MemAlloc(m.vertexCount * 2 * sizeof(float));
+    m.indices = (unsigned short*)MemAlloc(m.triangleCount * 3 * sizeof(unsigned short));
+    float inner = 0.5f - r;
+    int t = 0;
+    for (int f = 0; f < 6; ++f)
+        for (int j = 0; j <= n; ++j)
+            for (int i = 0; i <= n; ++i) {
+                // spread the grid so more rows sit on the rounded edges
+                auto warp = [](float s) { float k = s * 2 - 1; return 0.5f * (std::sin(k * PI / 2)); };
+                float su = warp(float(i) / n), sv = warp(float(j) / n);
+                Vector3 p = Vector3Add(Vector3Add(Vector3Scale(N[f], 0.5f), Vector3Scale(U[f], su)), Vector3Scale(V[f], sv));
+                Vector3 c{std::clamp(p.x, -inner, inner), std::clamp(p.y, -inner, inner), std::clamp(p.z, -inner, inner)};
+                Vector3 d = Vector3Subtract(p, c);
+                Vector3 nn = Vector3Length(d) > 1e-6f ? Vector3Normalize(d) : N[f];
+                p = Vector3Add(c, Vector3Scale(nn, r));
+                int k = f * side * side + j * side + i;
+                m.vertices[k * 3] = p.x; m.vertices[k * 3 + 1] = p.y; m.vertices[k * 3 + 2] = p.z;
+                m.normals[k * 3] = nn.x; m.normals[k * 3 + 1] = nn.y; m.normals[k * 3 + 2] = nn.z;
+                m.texcoords[k * 2] = float(i) / n; m.texcoords[k * 2 + 1] = float(j) / n;
+            }
+    for (int f = 0; f < 6; ++f)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                unsigned short a = f * side * side + j * side + i, b = a + 1, c = a + side, d = c + 1;
+                m.indices[t++] = a; m.indices[t++] = b; m.indices[t++] = d;
+                m.indices[t++] = a; m.indices[t++] = d; m.indices[t++] = c;
+            }
+    UploadMesh(&m, false);
+    return m;
+}
+
 Texture2D finishTexture(Image img, bool repeat) {
     Texture2D t = LoadTextureFromImage(img);
     UnloadImage(img);
@@ -322,18 +372,21 @@ bool Gfx::init() {
     mars = finishTexture(LoadImage(assetPath("textures/mars.jpg").c_str()), true);
     nebula = finishTexture(LoadImage(assetPath("textures/nebula.jpg").c_str()), false);
     // Generated textures
-    sand = finishTexture(makeImage(1024, 1024, sandFn), true);
-    rock = finishTexture(makeImage(512, 512, rockFn), true);
-    cliff = finishTexture(makeImage(512, 512, cliffFn), true);
-    metal = finishTexture(makeImage(512, 512, metalFn), true);
-    glass = finishTexture(makeImage(256, 256, glassFn), true);
+    sand = finishTexture(makeImage(2048, 2048, sandFn), true);
+    rock = finishTexture(makeImage(1024, 1024, rockFn), true);
+    cliff = finishTexture(makeImage(1024, 1024, cliffFn), true);
+    metal = finishTexture(makeImage(1024, 1024, metalFn), true);
+    glass = finishTexture(makeImage(512, 512, glassFn), true);
     glow = finishTexture(makeImage(256, 256, glowFn), false);
     white = finishTexture(GenImageColor(4, 4, WHITE), true);
 
-    cube = GenMeshCube(1, 1, 1);
-    cylinder = GenMeshCylinder(1, 1, 24);
-    sphere = buildSphere(48, 96);
-    sphereLow = buildSphere(14, 24);
+    cube = buildRoundCube(0.12f, 14);
+    cubeSoft = buildRoundCube(0.3f, 16);
+    limb = buildRoundCube(0.48f, 18);
+    sharpCube = GenMeshCube(1, 1, 1);
+    cylinder = GenMeshCylinder(1, 1, 64);
+    sphere = buildSphere(96, 192);
+    sphereLow = buildSphere(32, 56);
 
     mat = LoadMaterialDefault();
     mat.shader = lit;
@@ -357,7 +410,7 @@ bool Gfx::init() {
 void Gfx::unload() {
     UnloadRenderTexture(target);
     for (Texture2D* t : {&mars, &nebula, &sand, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
-    UnloadMesh(cube); UnloadMesh(cylinder); UnloadMesh(sphere); UnloadMesh(sphereLow);
+    UnloadMesh(cube); UnloadMesh(cubeSoft); UnloadMesh(limb); UnloadMesh(sharpCube); UnloadMesh(cylinder); UnloadMesh(sphere); UnloadMesh(sphereLow);
     UnloadShader(lit); UnloadShader(sky); UnloadShader(planet);
     UnloadFont(font); UnloadFont(bold);
 }

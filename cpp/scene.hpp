@@ -33,7 +33,7 @@ public:
     SceneLight light;
 
 private:
-    Mesh ground_{};
+    std::vector<Mesh> ground_;
     Mesh walls_[6]{};
     bool hasWalls_[6]{};
     std::vector<Mesh> boulderMeshes_;

@@ -48,7 +48,14 @@ Change it and build again.
 - **Quality settings:** Ultra (4K supersampled), High, Standard. With *Auto
   quality* on, the game steps down by itself if your computer can't keep up.
 - Textures use mipmaps and 16x anisotropic filtering, so the ground stays
-  sharp into the distance.
+  sharp into the distance. Ground sand is 2048x2048; rock, cliff and metal
+  are 1024x1024.
+- **High-poly models.** Every box part is bevelled, the astronaut's suit is
+  padded and rounded with capsule-shaped arms and legs, and tyres have
+  rounded sidewalls, hubs and tread. Cliffs and the border wall are finely
+  divided and carved by 3D noise into crags and ledges. The ground has one
+  vertex per metre with small ripples, boulders are detailed and chipped, and
+  the moons and asteroids are dense, cratered meshes.
 - **Mars** in space uses the real Mars map with a glowing atmosphere edge.
   **Phobos** and **Deimos** are lumpy cratered moons, and you can also see them
   crossing the sky from the surface.

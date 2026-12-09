@@ -18,6 +18,14 @@ struct Rig {
     void box(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
         gfx.draw(gfx.cube, at(pos, size, rot), c, emissive, spec);
     }
+    // well rounded box (padded suit parts, tyres, packs)
+    void soft(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        gfx.draw(gfx.cubeSoft, at(pos, size, rot), c, emissive, spec);
+    }
+    // nearly a capsule (arms and legs)
+    void limb(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        gfx.draw(gfx.limb, at(pos, size, rot), c, emissive, spec);
+    }
     void ball(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.35f) const {
         gfx.draw(gfx.sphereLow, at(pos, Vector3Scale(size, 0.5f), rot), c, emissive, spec);
     }
@@ -66,22 +74,22 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         float legRot = p.seated ? 1.45f : p.gliding ? 0.0f : p.airborne ? (s < 0 ? 0.35f : -0.15f) : swing * s;
         float spread = p.gliding ? 0.18f * s : 0;
         Rig thigh = hip.child({0, 0, 0.095f * s}, {spread, 0, legRot});
-        thigh.box({0, -0.12f, 0}, {0.13f, 0.24f, 0.13f}, suit);
+        thigh.limb({0, -0.12f, 0}, {0.13f, 0.24f, 0.13f}, suit);
         float knee = p.seated ? -1.4f : p.airborne ? -0.3f : -std::fmax(0.0f, -swing * s) * 0.8f;
         Rig shin = thigh.child({0, -0.23f, 0}, {0, 0, knee});
-        shin.box({0, -0.1f, 0}, {0.12f, 0.2f, 0.12f}, suit);
-        shin.box({0, -0.025f, 0}, {0.135f, 0.04f, 0.135f}, JOINT);
-        shin.box({0.03f, -0.2f, 0}, {0.18f, 0.07f, 0.13f}, BOOT);
+        shin.limb({0, -0.1f, 0}, {0.12f, 0.2f, 0.12f}, suit);
+        shin.soft({0, -0.025f, 0}, {0.135f, 0.04f, 0.135f}, JOINT);
+        shin.soft({0.03f, -0.2f, 0}, {0.18f, 0.07f, 0.13f}, BOOT);
     }
     // torso
-    hip.box({0, 0.0f, 0}, {0.2f, 0.1f, 0.3f}, JOINT);
-    hip.box({0, 0.17f, 0}, {0.22f, 0.27f, 0.32f}, suit);
+    hip.soft({0, 0.0f, 0}, {0.2f, 0.1f, 0.3f}, JOINT);
+    hip.soft({0, 0.17f, 0}, {0.22f, 0.27f, 0.32f}, suit);
     hip.box({0.111f, 0.2f, 0}, {0.01f, 0.1f, 0.14f}, {60, 64, 70, 255});           // chest panel
     hip.box({0.117f, 0.22f, -0.04f}, {0.008f, 0.025f, 0.025f}, {90, 220, 120, 255}, {0, 0, 0}, 1);
     hip.box({0.117f, 0.22f, 0.02f}, {0.008f, 0.025f, 0.025f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
-    hip.box({0, 0.27f, 0}, {0.225f, 0.05f, 0.325f}, p.team);                     // team stripe
+    hip.soft({0, 0.27f, 0}, {0.225f, 0.05f, 0.325f}, p.team);                     // team stripe
     // life support pack + jetpack
-    hip.box({-0.17f, 0.18f, 0}, {0.13f, 0.32f, 0.28f}, PACK);
+    hip.soft({-0.17f, 0.18f, 0}, {0.13f, 0.32f, 0.28f}, PACK);
     hip.box({-0.236f, 0.2f, 0}, {0.01f, 0.18f, 0.18f}, p.team);
     for (int s = -1; s <= 1; s += 2) {
         hip.cyl({-0.2f, 0.0f, 0.08f * s}, {0.07f, 0.09f, 0.07f}, {70, 70, 75, 255});
@@ -106,11 +114,11 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         else if (aiming) rot = {0.0f, 0.55f, PI / 2 + aim - 0.1f};       // left arm supports it
         else rot = {0.08f * s, 0, -swing * s * 0.8f};
         Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
-        upper.box({0, -0.11f, 0}, {0.11f, 0.22f, 0.11f}, suit);
-        upper.box({0, 0.0f, 0}, {0.13f, 0.06f, 0.13f}, p.team);
+        upper.limb({0, -0.11f, 0}, {0.11f, 0.22f, 0.11f}, suit);
+        upper.soft({0, 0.0f, 0}, {0.13f, 0.06f, 0.13f}, p.team);
         Rig lower = upper.child({0, -0.21f, 0}, {0, 0, aiming ? 0.0f : 0.25f});
-        lower.box({0, -0.09f, 0}, {0.1f, 0.18f, 0.1f}, suit);
-        lower.box({0, -0.19f, 0}, {0.09f, 0.06f, 0.09f}, BOOT);  // glove
+        lower.limb({0, -0.09f, 0}, {0.1f, 0.18f, 0.1f}, suit);
+        lower.soft({0, -0.19f, 0}, {0.09f, 0.06f, 0.09f}, BOOT);  // glove
         if (aiming && s > 0) {
             // hand at the end of the arm; the gun points along the arm
             Rig hand = lower.child({0, -0.2f, 0}, {0, 0, -PI / 2});
@@ -121,7 +129,7 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0, p.gliding ? 1.0f : aim * 0.4f});
     head.ballHi({0, 0, 0}, {0.27f, 0.27f, 0.27f}, suit, 0, 0.5f);
     head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR, 0.15f, 1.0f);
-    head.box({0, -0.12f, 0}, {0.2f, 0.04f, 0.2f}, JOINT);
+    head.soft({0, -0.12f, 0}, {0.2f, 0.04f, 0.2f}, JOINT);
     head.cyl({-0.05f, 0.14f, 0.09f}, {0.012f, 0.12f, 0.012f}, JOINT);  // antenna
     head.ball({-0.05f, 0.2f, 0.09f}, {0.025f, 0.025f, 0.025f}, p.team, {0, 0, 0}, 0.8f);
     if (p.shield > 0) {
@@ -184,10 +192,13 @@ Vector3 seatOffset(int kind, int seat) {
 static void wheel(const Rig& r, Vector3 pos, float rad, float width, float spin, float steer) {
     Rig w = r.child(pos, {0, steer, 0});
     Rig s = w.child({0, 0, 0}, {0, 0, -spin});
-    s.cyl({0, 0, 0}, {rad * 2, width, rad * 2}, {48, 46, 44, 255}, {PI / 2, 0, 0}, 0, 0.1f);
-    s.cyl({0, 0, 0}, {rad * 1.2f, width * 1.05f, rad * 1.2f}, {150, 150, 155, 255}, {PI / 2, 0, 0});
-    for (int i = 0; i < 4; ++i)  // tread blocks show the spin
-        s.box({0, 0, 0}, {rad * 2.04f, rad * 0.25f, width * 0.9f}, {38, 36, 34, 255}, {0, 0, i * PI / 4});
+    // rounded tyre: a squashed ball for the sidewalls around a cylinder core
+    s.ballHi({0, 0, 0}, {rad * 2, rad * 2, width * 1.15f}, {48, 46, 44, 255}, 0, 0.1f);
+    s.cyl({0, 0, 0}, {rad * 1.96f, width * 0.8f, rad * 1.96f}, {44, 42, 40, 255}, {PI / 2, 0, 0}, 0, 0.1f);
+    s.cyl({0, 0, 0}, {rad * 1.2f, width * 1.18f, rad * 1.2f}, {150, 150, 155, 255}, {PI / 2, 0, 0}, 0, 0.6f);
+    s.ballHi({0, 0, 0}, {rad * 0.5f, rad * 0.5f, width * 1.3f}, {110, 110, 115, 255}, 0, 0.7f);  // hub cap
+    for (int i = 0; i < 8; ++i)  // tread blocks show the spin
+        s.soft({0, 0, 0}, {rad * 2.06f, rad * 0.16f, width * 0.85f}, {38, 36, 34, 255}, {0, 0, i * PI / 8});
 }
 
 void drawVehicle(const Vehicle& v, Matrix base, float t, bool wrecked) {
