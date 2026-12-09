@@ -552,7 +552,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
-        pose.fine = !shadow && Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 32;
+        pose.fine = !shadow && Vector3Distance(camera.position, to3(p.x, p.y, p.z)) < 16;
         Matrix base = place(p.x, p.y, p.z, p.a);
         if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(p.vehicle)];

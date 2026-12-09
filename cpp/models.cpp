@@ -1,6 +1,7 @@
 // Models built in code. Each part is a unit cube / cylinder / sphere that is
 // scaled, rotated and moved into place, then lit by the scene shader.
 #include "models.hpp"
+#include "sculpt.hpp"
 
 #include <cmath>
 
@@ -141,21 +142,186 @@ const Mesh& hose(int side) {
     return h[side > 0 ? 1 : 0];
 }
 
-void glove(const Rig& w, Color cuff, bool fine, bool open) {
-    // w: wrist frame, hand toward -Y, thumb toward +X (the front)
-    w.ring({0, -0.005f, 0}, {0.1f, 0.03f, 0.1f}, cuff, {0, 0, 0}, 0, 0.5f);
-    w.soft({0, -0.045f, 0}, {0.07f, 0.075f, 0.085f}, BOOT, {0, 0, 0}, 0, 0.3f);  // back of the hand
-    if (!fine) return;
-    // fingers: two segments each, curled into a grip unless open
-    for (int f = 0; f < 4; ++f) {
-        float z = -0.03f + f * 0.02f;
-        Rig k1 = w.child({0.012f, -0.078f, z}, {0, 0, open ? -0.1f : -0.9f});
-        k1.cap({0, -0.016f, 0}, {0.022f, 0.036f, 0.019f}, BOOT, {0, 0, 0}, 0, 0.3f);
-        Rig k2 = k1.child({0, -0.032f, 0}, {0, 0, open ? -0.1f : -1.1f});
-        k2.cap({0, -0.012f, 0}, {0.019f, 0.028f, 0.017f}, BOOT, {0, 0, 0}, 0, 0.3f);
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Sculpted astronaut parts. Each is a smooth distance-field shape meshed once at
+// start-up in two levels of detail; frames match the joints used for posing.
+// ---------------------------------------------------------------------------
+namespace {
+
+using namespace sdf;
+constexpr Color SEAM{214, 212, 206, 255}, MODULE{72, 76, 86, 255};
+
+inline float sq(float x) { return x * x; }
+inline Vector3 rotZ(Vector3 p, float a) {
+    float c = std::cos(a), s = std::sin(a);
+    return {p.x * c + p.y * s, -p.x * s + p.y * c, p.z};
+}
+inline float ang(Vector3 p) { return std::atan2(p.z, p.x); }
+// soft cloth folds: small ripples running round a limb, fading in where w > 0
+inline float folds(Vector3 p, float freq, float amp, float w) {
+    return amp * w * std::sin(p.y * freq + 2.5f * std::sin(ang(p) * 2 + p.y * 30));
+}
+
+// ---- torso, belt, chest module and backpack (hip frame) ----
+float chestModule(Vector3 p) { return roundBox(rotZ(Vector3Subtract(p, {0.128f, 0.15f, 0}), -0.12f), {0, 0, 0}, {0.026f, 0.05f, 0.08f}, 0.014f); }
+float tank(Vector3 p, float s) { return capsule(p, {-0.19f, 0.06f, 0.15f * s}, {-0.19f, 0.29f, 0.15f * s}, 0.037f); }
+float packBody(Vector3 p) {
+    float d = roundBox(p, {-0.17f, 0.18f, 0}, {0.066f, 0.158f, 0.138f}, 0.04f);
+    d += ridge(p.y, 0.292f, 0.0025f, 0.0022f);  // lid seam
+    for (int i = 0; i < 4; ++i)                // vents on top
+        d = smax(d, -roundBox(p, {-0.17f, 0.343f, -0.075f + i * 0.05f}, {0.046f, 0.01f, 0.009f}, 0.004f), 0.004f);
+    return d;
+}
+float torsoD(Vector3 p) {
+    float d = roundBox(p, {0, 0.0f, 0}, {0.095f, 0.052f, 0.146f}, 0.045f);                 // pelvis
+    d = smin(d, ellipsoid(p, {0, 0.075f, 0}, {0.1f, 0.065f, 0.148f}), 0.04f);                // waist
+    d = smin(d, roundBox(p, {-0.005f, 0.19f, 0}, {0.1f, 0.105f, 0.155f}, 0.075f), 0.04f);  // upper torso
+    d = smin(d, ellipsoid(p, {0.03f, 0.2f, 0}, {0.093f, 0.112f, 0.15f}), 0.03f);             // chest
+    for (int s = -1; s <= 1; s += 2) d = smin(d, sphere(p, {0, 0.265f, 0.188f * s}, 0.068f), 0.045f);  // shoulders
+    d = smin(d, torusY(p, {0, 0.303f, 0}, 0.086f, 0.022f), 0.025f);                           // collar
+    d += folds(p, 240, 0.0022f, std::exp(-sq((p.y - 0.085f) / 0.03f)));                       // waist folds
+    d -= ridge(p.y, 0.045f, 0.006f, 0.006f);                                                  // waist bearing
+    d -= 0.0045f * std::clamp((0.018f - std::fabs(p.y + 0.004f)) / 0.003f, 0.0f, 1.0f);       // belt
+    if (p.x > 0) d += ridge(p.z, 0, 0.0025f, 0.0014f) * std::clamp((p.y - 0.09f) / 0.02f, 0.0f, 1.0f);  // front seam
+    d = smin(d, chestModule(p), 0.01f);
+    float pack = packBody(p);
+    for (int s = -1; s <= 1; s += 2) pack = smin(pack, tank(p, float(s)), 0.012f);
+    return smin(d, pack, 0.012f);
+}
+Color torsoC(Vector3 p) {
+    if (p.x < -0.1f) {
+        for (int s = -1; s <= 1; s += 2)
+            if (tank(p, float(s)) < packBody(p) - 0.002f) return {226, 226, 230, 255};
+        return PACK;
     }
-    Rig th = w.child({0.035f, -0.035f, -0.03f}, {0.5f, 0, open ? -0.5f : -1.0f});
-    th.cap({0, -0.02f, 0}, {0.024f, 0.045f, 0.022f}, BOOT, {0, 0, 0}, 0, 0.3f);
+    if (chestModule(p) < 0.004f) return MODULE;
+    if (std::fabs(p.y + 0.004f) < 0.0185f) return BELT;
+    if (std::fabs(p.y - 0.045f) < 0.008f) return JOINT;
+    if (torusY(p, {0, 0.303f, 0}, 0.086f, 0.022f) < 0.006f) return SEAM;
+    if (p.y < 0.03f) return SEAM;
+    return SUIT;
+}
+
+// ---- limbs (joint at the origin, limb running down -Y) ----
+float upperArmD(Vector3 p) {
+    float d = smin(sphere(p, {0, -0.005f, 0}, 0.064f), roundCone(p, {0, -0.03f, 0}, {0, -0.2f, 0}, 0.06f, 0.051f), 0.03f);
+    d -= ridge(p.y, -0.045f, 0.006f, 0.007f);
+    return d + folds(p, 230, 0.0018f, std::clamp((-0.11f - p.y) / 0.05f, 0.0f, 1.0f));
+}
+Color upperArmC(Vector3 p) { return std::fabs(p.y + 0.045f) < 0.009f ? JOINT : SUIT; }
+float wristComp(Vector3 p) { return roundBox(p, {0, -0.11f, -0.048f}, {0.034f, 0.028f, 0.012f}, 0.008f); }
+float foreArmD(Vector3 p, float s) {
+    float d = smin(sphere(p, {0, 0, 0}, 0.056f), roundCone(p, {0, -0.02f, 0}, {0, -0.165f, 0}, 0.053f, 0.044f), 0.025f);
+    for (int k = 0; k < 3; ++k) d -= ridge(p.y, 0.014f - k * 0.02f, 0.005f, 0.006f);  // elbow pleats
+    d += folds(p, 260, 0.0014f, std::clamp((-0.06f - p.y) / 0.04f, 0.0f, 1.0f));
+    if (s < 0) d = smin(d, wristComp(p), 0.006f);
+    return d;
+}
+Color foreArmC(Vector3 p, float s) {
+    if (s < 0 && wristComp(p) < 0.003f) return MODULE;
+    return p.y > -0.04f ? SEAM : SUIT;
+}
+float pocket(Vector3 p, float s) { return roundBox(p, {0.0f, -0.11f, 0.068f * s}, {0.034f, 0.04f, 0.012f}, 0.008f); }
+float thighD(Vector3 p, float s) {
+    float d = smin(sphere(p, {0, -0.01f, 0}, 0.074f), roundCone(p, {0, -0.03f, 0}, {0, -0.22f, 0}, 0.072f, 0.06f), 0.03f);
+    d += folds(p, 200, 0.0018f, std::clamp((p.y + 0.02f) / -0.06f, 0.0f, 1.0f));
+    float pk = pocket(p, s) - ridge(p.y, -0.074f, 0.004f, 0.003f);  // pocket with a flap
+    return smin(d, pk, 0.008f);
+}
+Color thighC(Vector3 p, float s) { return pocket(p, s) < 0.002f ? SEAM : SUIT; }
+float bootD(Vector3 p) {
+    float b = roundBox(p, {0.02f, -0.195f, 0}, {0.088f, 0.043f, 0.066f}, 0.032f);
+    b = smin(b, ellipsoid(p, {0.088f, -0.208f, 0}, {0.052f, 0.036f, 0.065f}), 0.03f);  // toe cap
+    return b;
+}
+float soleD(Vector3 p) {
+    float sd = roundBox(p, {0.03f, -0.237f, 0}, {0.11f, 0.014f, 0.074f}, 0.009f);
+    float w = std::clamp((-0.243f - p.y) / 0.004f, 0.0f, 1.0f);
+    return sd + w * 0.0035f * std::max(0.0f, std::sin(p.x * 260));  // tread
+}
+float shinD(Vector3 p) {
+    float d = sphere(p, {0, 0, 0}, 0.066f);
+    d = smin(d, roundCone(p, {0, -0.03f, 0}, {0, -0.15f, 0}, 0.064f, 0.052f), 0.03f);
+    for (int k = 0; k < 3; ++k) d -= ridge(p.y, 0.02f - k * 0.022f, 0.006f, 0.007f);  // knee pleats
+    d -= ridge(p.y, -0.152f, 0.007f, 0.008f);                                         // ankle seal
+    d = smin(d, bootD(p), 0.02f);
+    return smin(d, soleD(p), 0.004f);
+}
+Color shinC(Vector3 p) {
+    if (p.y < -0.222f && soleD(p) < 0.003f) return SOLE;
+    if (p.y < -0.16f) return BOOT;
+    if (std::fabs(p.y + 0.152f) < 0.01f) return JOINT;
+    if (p.y > -0.05f) return SEAM;
+    return SUIT;
+}
+// ---- glove (wrist at the origin, fingers toward -Y, thumb toward +X) ----
+float gloveD(Vector3 p, bool open) {
+    float d = roundBox(p, {0, -0.045f, 0}, {0.026f, 0.034f, 0.04f}, 0.018f);
+    d = smin(d, capsule(p, {0, 0.0f, 0}, {0, -0.02f, 0}, 0.04f), 0.015f);
+    float a1 = open ? 0.12f : 0.95f, a2 = open ? 0.12f : 1.15f;
+    for (int f = 0; f < 4; ++f) {
+        float z = -0.03f + f * 0.02f, l = f == 3 ? 0.8f : f == 0 ? 0.95f : 1.0f;
+        Vector3 b{0.006f, -0.074f, z};
+        Vector3 j{b.x + std::sin(a1) * 0.032f * l, b.y - std::cos(a1) * 0.032f * l, z};
+        Vector3 t{j.x + std::sin(a1 + a2) * 0.026f * l, j.y - std::cos(a1 + a2) * 0.026f * l, z};
+        d = smin(d, smin(capsule(p, b, j, 0.0105f), capsule(p, j, t, 0.0095f), 0.004f), 0.008f);
+    }
+    Vector3 tb{0.024f, -0.035f, -0.03f}, tj{0.046f, -0.058f, -0.042f}, tt{open ? 0.05f : 0.062f, open ? -0.085f : -0.07f, open ? -0.05f : -0.03f};
+    d = smin(d, smin(capsule(p, tb, tj, 0.012f), capsule(p, tj, tt, 0.0105f), 0.004f), 0.01f);
+    return d;
+}
+// ---- helmet shell (head frame), the visor is drawn over it ----
+float helmetD(Vector3 p) {
+    float d = sphere(p, {0, 0, 0}, 0.135f);
+    for (int s = -1; s <= 1; s += 2)
+        d = smin(d, roundBox(p, {0.07f, 0.075f, 0.09f * s}, {0.028f, 0.016f, 0.02f}, 0.009f), 0.012f);  // lamp housings
+    d = smin(d, roundBox(p, {-0.03f, 0.05f, -0.133f}, {0.034f, 0.018f, 0.014f}, 0.006f), 0.008f);         // camera
+    d = smin(d, torusY(p, {0, -0.112f, 0}, 0.088f, 0.02f), 0.012f);                                       // neck seal
+    return d;
+}
+Color helmetC(Vector3 p) {
+    if (p.y < -0.095f) return JOINT;
+    if (p.y > 0.055f && std::fabs(std::fabs(p.z) - 0.09f) < 0.03f && p.x > 0.035f) return JOINT;
+    if (p.z < -0.115f) return JOINT;
+    return SUIT;
+}
+
+struct AstroKit {
+    Mesh torso, upper, fore[2], thigh[2], shin, grip, open, helmet;
+};
+AstroKit kit[2];  // 0 fine, 1 coarse
+bool kitMade = false;
+
+void makeKit() {
+    if (kitMade) return;
+    for (int lod = 0; lod < 2; ++lod) {
+        float c = lod == 0 ? 0.0036f : 0.0085f;
+        AstroKit& k = kit[lod];
+        k.torso = mesh(torsoD, torsoC, {-0.27f, -0.11f, -0.29f}, {0.2f, 0.37f, 0.29f}, c);
+        k.upper = mesh(upperArmD, upperArmC, {-0.09f, -0.25f, -0.09f}, {0.09f, 0.08f, 0.09f}, c);
+        for (int si = 0; si < 2; ++si) {
+            float s = si ? 1.0f : -1.0f;
+            k.fore[si] = mesh([s](Vector3 p) { return foreArmD(p, s); }, [s](Vector3 p) { return foreArmC(p, s); }, {-0.08f, -0.2f, -0.08f},
+                              {0.08f, 0.07f, 0.08f}, c);
+            k.thigh[si] = mesh([s](Vector3 p) { return thighD(p, s); }, [s](Vector3 p) { return thighC(p, s); }, {-0.1f, -0.27f, -0.1f},
+                               {0.1f, 0.08f, 0.1f}, c);
+        }
+        k.shin = mesh(shinD, shinC, {-0.1f, -0.265f, -0.1f}, {0.16f, 0.08f, 0.1f}, c);
+        auto bootC = [](Vector3) { return BOOT; };
+        k.grip = mesh([](Vector3 p) { return gloveD(p, false); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
+        k.open = mesh([](Vector3 p) { return gloveD(p, true); }, bootC, {-0.06f, -0.14f, -0.07f}, {0.1f, 0.05f, 0.05f}, c * 0.6f);
+        k.helmet = mesh(helmetD, helmetC, {-0.17f, -0.16f, -0.17f}, {0.17f, 0.17f, 0.17f}, c * 0.8f);
+    }
+    kitMade = true;
+}
+
+void glove(const Rig& w, Color cuff, bool fine, bool open) {
+    makeKit();
+    w.ring({0, -0.005f, 0}, {0.1f, 0.028f, 0.1f}, cuff, {0, 0, 0}, 0, 0.5f);
+    const AstroKit& k = kit[fine ? 0 : 1];
+    w.mesh(open ? k.open : k.grip, WHITE, 0.28f);
 }
 
 }  // namespace
@@ -163,15 +329,15 @@ void glove(const Rig& w, Color cuff, bool fine, bool open) {
 void drawGlove(Matrix base, Color cuff, bool fine) { glove(Rig{base}, cuff, fine, false); }
 
 void drawAstronaut(const AstroPose& p, Matrix base) {
+    makeKit();
+    const AstroKit& K = kit[p.fine ? 0 : 1];
     Rig body{base};
     float t = p.time;
     bool fine = p.fine;
     float swing = std::sin(p.walk * 3.0f) * 0.75f * p.moving;
     float bob = std::fabs(std::cos(p.walk * 3.0f)) * 0.03f * p.moving;
-    float breathe = std::sin(t * 1.7f) * 0.004f;
-    Color suit = SUIT;
-    if (p.hurt > 0) suit = {255, 150, 140, 255};
-    Color seam = {204, 202, 196, 255};
+    Color tint = WHITE;
+    if (p.hurt > 0) tint = {255, 160, 150, 255};
     float lean = p.gliding ? -1.25f : 0;  // lie flat when gliding (pitch the whole body forward)
     if (p.gliding) body = body.child({0, 0.55f, 0}, {0, 0, lean});
     if (p.gliding) body = Rig{MatrixMultiply(MatrixTranslate(0, -0.55f, 0), body.base)};
@@ -183,62 +349,34 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         float legRot = p.seated ? 1.45f : p.gliding ? 0.0f : p.airborne ? (s < 0 ? 0.35f : -0.15f) : swing * s;
         float spread = p.gliding ? 0.18f * s : 0;
         Rig thigh = hip.child({0, 0, 0.095f * s}, {spread, 0, legRot});
-        thigh.ball({0, -0.01f, 0}, {0.15f, 0.13f, 0.15f}, suit);                    // hip joint
-        thigh.cap({0, -0.12f, 0}, {0.145f, 0.25f, 0.145f}, suit);
-        if (fine) {
-            thigh.soft({0.0f, -0.11f, 0.07f * s}, {0.07f, 0.08f, 0.022f}, seam);        // thigh pocket
-            thigh.soft({0.0f, -0.075f, 0.081f * s}, {0.074f, 0.012f, 0.008f}, p.team);  // pocket flap trim
-        }
+        thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, 0.3f);
+        if (fine) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
         float knee = p.seated ? -1.4f : p.airborne ? -0.3f : -std::fmax(0.0f, -swing * s) * 0.8f;
         Rig shin = thigh.child({0, -0.23f, 0}, {0, 0, knee});
-        // knee: pleated accordion joint
-        shin.ball({0, 0, 0}, {0.13f, 0.12f, 0.13f}, suit);
-        if (fine)
-            for (int k = 0; k < 3; ++k) shin.ring({0, 0.02f - k * 0.022f, 0}, {0.14f - k * 0.004f, 0.022f, 0.14f - k * 0.004f}, seam, {0, 0, 0}, 0, 0.2f);
-        shin.cap({0, -0.1f, 0}, {0.13f, 0.22f, 0.13f}, suit);
-        // boot
-        shin.ring({0, -0.155f, 0}, {0.14f, 0.03f, 0.14f}, JOINT, {0, 0, 0}, 0, 0.55f);  // ankle seal
-        shin.soft({0.02f, -0.195f, 0}, {0.18f, 0.08f, 0.135f}, BOOT, {0, 0, 0}, 0, 0.18f);
-        shin.ballHi({0.09f, -0.205f, 0}, {0.085f, 0.065f, 0.125f}, BOOT, 0, 0.2f);       // toe cap
-        shin.soft({0.03f, -0.235f, 0}, {0.215f, 0.028f, 0.145f}, SOLE, {0, 0, 0}, 0, 0.05f);
-        if (fine) {
-            shin.soft({0.02f, -0.18f, 0}, {0.186f, 0.012f, 0.14f}, p.team);  // strap
-            shin.box({0.0f, -0.18f, 0.071f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.9f);  // buckle
-        }
+        shin.mesh(K.shin, tint, 0.3f);
+        shin.ring({0.02f, -0.178f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
+        if (fine) shin.soft({0.0f, -0.178f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
     }
 
-    // ---- torso ----
-    hip.soft({0, 0.0f, 0}, {0.2f, 0.1f, 0.3f}, seam);                                         // lower torso
-    hip.soft({0, -0.005f, 0}, {0.215f, 0.035f, 0.315f}, BELT, {0, 0, 0}, 0, 0.3f);            // belt
-    hip.soft({0.108f, -0.005f, 0}, {0.014f, 0.042f, 0.06f}, CHROME, {0, 0, 0}, 0, 0.92f);      // buckle
-    if (fine)
-        for (int s = -1; s <= 1; s += 2) hip.soft({0.05f, -0.03f, 0.145f * s}, {0.07f, 0.065f, 0.045f}, seam);  // tool pouches
-    hip.ring({0, 0.055f, 0}, {0.27f, 0.035f, 0.35f}, JOINT, {0, 0, 0}, 0, 0.6f);             // waist bearing
-    hip.soft({0, 0.18f + breathe, 0}, {0.22f, 0.27f, 0.32f}, suit);                           // upper torso shell
-    hip.ballHi({0.035f, 0.2f + breathe, 0}, {0.18f, 0.24f, 0.31f}, suit, 0, 0.3f);           // rounded chest
-    hip.soft({0, 0.27f, 0}, {0.225f, 0.05f, 0.325f}, p.team);                                 // team yoke
-    // chest control module
-    hip.soft({0.128f, 0.15f, 0}, {0.055f, 0.1f, 0.16f}, {72, 76, 86, 255}, {0, 0, -0.12f}, 0, 0.35f);
-    hip.box({0.157f, 0.165f, 0.0f}, {0.004f, 0.04f, 0.085f}, SCREEN, {0, 0, -0.12f}, 0.7f);  // little display
+    // ---- torso and backpack: one sculpted piece ----
+    hip.mesh(K.torso, tint, 0.3f);
+    hip.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);        // belt buckle
+    hip.ring({0, 0.312f, 0}, {0.2f, 0.035f, 0.2f}, CHROME, {0, 0, 0}, 0, 0.9f);                 // helmet ring
+    hip.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);    // chest display
+    hip.soft({-0.237f, 0.2f, 0}, {0.012f, 0.15f, 0.15f}, p.team);                             // backpack panel
     if (fine) {
         hip.cyl({0.158f, 0.122f, -0.05f}, {0.026f, 0.012f, 0.026f}, {210, 70, 55, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);  // dials
         hip.cyl({0.158f, 0.122f, 0.0f}, {0.022f, 0.012f, 0.022f}, CHROME, {0, 0, PI / 2 - 0.12f}, 0, 0.85f);
         hip.cyl({0.158f, 0.122f, 0.05f}, {0.026f, 0.012f, 0.026f}, {240, 190, 60, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);
-        hip.box({0.117f, 0.24f, -0.06f}, {0.008f, 0.02f, 0.02f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
-        hip.box({0.117f, 0.24f, -0.03f}, {0.008f, 0.02f, 0.02f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
-        hip.soft({0.1f, 0.21f, 0.1f}, {0.03f, 0.06f, 0.07f}, p.team);  // mission patch
+        hip.box({0.118f, 0.245f, -0.06f}, {0.006f, 0.016f, 0.016f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
+        hip.box({0.118f, 0.245f, -0.035f}, {0.006f, 0.016f, 0.016f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
+        hip.ballHi({0.105f, 0.21f, 0.085f}, {0.012f, 0.05f, 0.05f}, p.team, 0, 0.3f);  // mission patch
         for (int s = -1; s <= 1; s += 2) hip.mesh(hose(s), {58, 60, 66, 255}, 0.35f);
     }
-    hip.ring({0, 0.31f, 0}, {0.21f, 0.04f, 0.21f}, CHROME, {0, 0, 0}, 0, 0.88f);  // neck ring
-
-    // ---- life support pack + jetpack ----
-    hip.soft({-0.17f, 0.18f, 0}, {0.13f, 0.32f, 0.28f}, PACK, {0, 0, 0}, 0, 0.3f);
-    hip.soft({-0.236f, 0.21f, 0}, {0.012f, 0.16f, 0.16f}, p.team);
     for (int s = -1; s <= 1; s += 2) {
-        hip.cap({-0.19f, 0.17f, 0.15f * s}, {0.075f, 0.27f, 0.075f}, TANK, {0, 0, 0}, 0, 0.62f);  // oxygen tanks
         if (fine) {
-            hip.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.015f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
-            hip.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.015f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
+            hip.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);  // tank bands
+            hip.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
         }
         hip.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
         hip.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
@@ -247,8 +385,6 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             flame(hip, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
         }
     }
-    if (fine)
-        for (int i = 0; i < 4; ++i) hip.soft({-0.17f, 0.343f, -0.075f + i * 0.05f}, {0.09f, 0.012f, 0.03f}, JOINT, {0, 0, 0}, 0, 0.5f);  // vents
 
     // ---- wingsuit membranes ----
     if (p.gliding) {
@@ -258,7 +394,7 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             hip.soft({0, 0.16f, 0.32f * s}, {0.26f, 0.015f, 0.36f}, wing, {0.04f * s, 0, 0});
             if (fine)
                 for (int r = 0; r < 3; ++r)  // ribs
-                    hip.cyl({0.08f - r * 0.08f, 0.168f, 0.32f * s}, {0.012f, 0.34f, 0.012f}, seam, {PI / 2 + 0.04f * s, 0, 0});
+                    hip.cyl({0.08f - r * 0.08f, 0.168f, 0.32f * s}, {0.012f, 0.34f, 0.012f}, SEAM, {PI / 2 + 0.04f * s, 0, 0});
         }
         hip.soft({0, -0.25f, 0}, {0.22f, 0.012f, 0.3f}, wing);
     }
@@ -273,42 +409,29 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         else if (aiming) rot = {0.0f, 0.55f, PI / 2 + aim - 0.1f};       // left arm supports it
         else rot = {0.08f * s, 0, -swing * s * 0.8f};
         Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
-        upper.ball({0, -0.005f, 0}, {0.135f, 0.13f, 0.135f}, suit);                               // shoulder
-        upper.ballHi({0, 0.02f, 0.01f * s}, {0.16f, 0.085f, 0.16f}, p.team, 0, 0.35f);            // shoulder pad
-        upper.ring({0, -0.04f, 0}, {0.13f, 0.025f, 0.13f}, JOINT, {0, 0, 0}, 0, 0.6f);           // arm bearing
-        upper.cap({0, -0.12f, 0}, {0.115f, 0.21f, 0.115f}, suit);
+        upper.mesh(K.upper, tint, 0.3f);
+        upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
         Rig lower = upper.child({0, -0.21f, 0}, {0, 0, aiming ? 0.0f : 0.25f});
-        lower.ball({0, 0, 0}, {0.11f, 0.1f, 0.11f}, suit);                                        // elbow
-        if (fine)
-            for (int k = 0; k < 2; ++k) lower.ring({0, 0.012f - k * 0.02f, 0}, {0.118f, 0.02f, 0.118f}, seam, {0, 0, 0}, 0, 0.2f);
-        lower.cap({0, -0.09f, 0}, {0.105f, 0.18f, 0.105f}, suit);
-        if (fine && s < 0) {  // wrist computer on the left arm
-            lower.soft({0.0f, -0.11f, -0.05f}, {0.07f, 0.06f, 0.02f}, {60, 62, 70, 255}, {0, 0, 0}, 0, 0.4f);
-            lower.box({0.0f, -0.11f, -0.061f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);
-        }
+        lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
+        if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
         if (aiming && s > 0) {
             // hand at the end of the arm; the gun points along the arm
             Rig hand = lower.child({0, -0.2f, 0}, {0, 0, -PI / 2});
             drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), hand.base), t);
-            glove(lower.child({0, -0.17f, 0}, {0, 0, 0}), p.team, fine, false);
+            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, false);
         } else {
-            glove(lower.child({0, -0.17f, 0}, {0, 0, 0}), p.team, fine, p.gliding);
+            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, p.gliding);
         }
     }
 
     // ---- helmet ----
     Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0, p.gliding ? 1.0f : aim * 0.4f});
-    head.ballHi({0, 0, 0}, {0.27f, 0.27f, 0.27f}, suit, 0, 0.62f);                    // glossy shell
-    head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR_GOLD, 0.0f, 1.0f);            // gold visor (mirror)
-    head.ring({0.085f, 0.0f, 0}, {0.2f, 0.028f, 0.235f}, seam, {0, 0, PI / 2}, 0, 0.5f);  // visor frame
-    head.ring({0, -0.115f, 0}, {0.2f, 0.04f, 0.2f}, JOINT, {0, 0, 0}, 0, 0.6f);        // neck seal
-    for (int s = -1; s <= 1; s += 2) {
-        head.soft({0.075f, 0.075f, 0.088f * s}, {0.05f, 0.032f, 0.036f}, JOINT, {0.5f * s, 0, -0.5f}, 0, 0.6f);  // lamp housing
-        head.ball({0.098f, 0.077f, 0.09f * s}, {0.012f, 0.022f, 0.026f}, LAMP, {0.5f * s, 0, -0.5f}, 1);        // lamp
-    }
+    head.mesh(K.helmet, tint, 0.62f);                                                  // glossy shell
+    head.ballHi({0.045f, 0.0f, 0}, {0.2f, 0.18f, 0.22f}, VISOR_GOLD, 0.0f, 1.0f);      // gold visor (mirror)
+    head.ring({0.085f, 0.0f, 0}, {0.2f, 0.024f, 0.235f}, SEAM, {0, 0, PI / 2}, 0, 0.5f);  // visor frame
+    for (int s = -1; s <= 1; s += 2) head.ball({0.099f, 0.075f, 0.09f * s}, {0.01f, 0.024f, 0.03f}, LAMP, {0, 0, 0}, 1);  // lamps
     if (fine) {
-        head.soft({-0.03f, 0.05f, -0.135f}, {0.07f, 0.04f, 0.03f}, JOINT, {0, 0, 0}, 0, 0.45f);  // helmet camera
-        head.cyl({0.008f, 0.05f, -0.135f}, {0.02f, 0.012f, 0.02f}, {20, 20, 24, 255}, {0, 0, PI / 2}, 0, 0.95f);
+        head.cyl({-0.0f, 0.05f, -0.133f}, {0.02f, 0.012f, 0.02f}, {20, 20, 24, 255}, {0, 0, PI / 2}, 0, 0.95f);  // camera lens
         head.cyl({-0.05f, 0.14f, 0.09f}, {0.012f, 0.12f, 0.012f}, JOINT);  // antenna
         head.ball({-0.05f, 0.2f, 0.09f}, {0.025f, 0.025f, 0.025f}, p.team, {0, 0, 0}, 0.8f);
     }

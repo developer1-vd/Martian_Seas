@@ -783,6 +783,7 @@ void Gfx::endShadow() {
     rlEnableBackfaceCulling();
     EndMode3D();
     EndTextureMode();
+    rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);  // back to the defaults
     shadowPass = false;
     shadowReady = true;
 }

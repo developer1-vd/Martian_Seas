@@ -58,12 +58,15 @@ Change it and build again.
   toward the sun. The picture is rendered in HDR, then bloom (lights, flames,
   the sun), a filmic tone curve, a light colour grade and a vignette are
   applied.
-- **Astronauts** are built from smooth tapered limbs with pleated knee and
-  elbow joints, gloves with fingers, boots with soles and straps, a chest
-  control module with a screen and dials, hoses to the backpack, oxygen
-  tanks, rocket nozzles, shoulder pads, a wrist computer, helmet lamps and
-  camera, and a mirrored gold visor. Distant astronauts drop the small
-  details to stay fast.
+- **Astronauts** are sculpted, not stacked from boxes: each body part is a
+  smooth distance-field shape (torso, chest, shoulders and backpack with its
+  oxygen tanks blended into one piece; tapered arms and legs with cloth folds
+  and pleated knee and elbow joints; boots with toe caps and tread; gloves
+  with jointed fingers; the helmet with lamp housings and camera) meshed at
+  start-up into a dense, seamless surface with smooth normals and painted
+  colours. Details on top: chest control module with screen and dials, hoses,
+  rocket nozzles, team shoulder pads, wrist computer and a mirrored gold
+  visor. Astronauts more than 16 m away use a lighter mesh.
 - **High-poly models.** Every box part is bevelled, the astronaut's suit is
   padded and rounded with capsule-shaped arms and legs, and tyres have
   rounded sidewalls, hubs and tread. Cliffs and the border wall are finely
