@@ -9,6 +9,28 @@ Astronauts, guns, rovers, SUVs and spaceships are all modelled
 in code; Mars and the sky use the Mars texture and the nebula skybox in
 `assets/textures`.
 
+## Download
+
+Ready-made builds for **Windows**, **macOS** and **Linux** are on the
+[Releases page](https://github.com/developer1-vd/martian_seas/releases).
+Unzip, keep the `assets` folder next to the programs, and run
+`martian_seas` (OpenGL 3.3, start with this one) or `martian_seas_vk` (Vulkan 1.3).
+The downloads always start the game, whatever the flag below says.
+
+The programs are not code-signed, so Windows SmartScreen and macOS Gatekeeper ask
+before the first run: on Windows choose *More info*, then *Run anyway*; on macOS
+right-click the program and choose *Open*. The macOS zip carries its own Vulkan
+loader and MoltenVK for the Vulkan version.
+
+To publish a new release, push a tag that starts with `v`:
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+`.github/workflows/release.yml` builds all three on every push; on a `v` tag it
+also attaches the zips to a release.
+
 ## Build and run
 
 You need CMake 3.16+, a C++17 compiler and an OpenGL 3.3 graphics driver.
@@ -70,7 +92,8 @@ static constexpr bool BLACKHOLE = true;
 - `true`: plays the animated black hole in the terminal and saves it as `blackhole.gif`
 - `false`: starts **Martian Seas**
 
-Change it and build again.
+Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
+(as the downloads are) start the game either way.
 
 ## Graphics
 
@@ -245,7 +268,7 @@ space, and time played. See them under **Account → My stats**, where you can
 also change your password, log out or delete the account. Guests play the same
 game, but nothing is saved.
 
-Accounts are stored on your own computer in `~/.martian_seas/accounts.tsv`
+Accounts are stored on your own computer in `~/.martian_seas/accounts.tsv` (`%APPDATA%\MartianSeas` on Windows)
 (only you can read it). Passwords are never saved, only a salted and
 stretched SHA-256 hash of them. Set `MARTIAN_SEAS_HOME` to keep accounts in a
 different folder.
