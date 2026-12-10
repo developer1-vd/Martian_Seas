@@ -364,8 +364,15 @@ void Gfx::loadCommon() {
     bell = buildBell();
 
     // Fonts are loaded big and drawn smaller, so text stays sharp at any size.
-    font = LoadFontEx(assetPath("fonts/DejaVuSans.ttf").c_str(), 96, nullptr, 0);
-    bold = LoadFontEx(assetPath("fonts/DejaVuSans-Bold.ttf").c_str(), 144, nullptr, 0);
+    // Every letter the translations use: ASCII, Latin-1 and Latin Extended-A
+    // (Spanish, French, German, Portuguese...), Cyrillic, and a few symbols.
+    std::vector<int> cps;
+    for (int c = 32; c < 127; ++c) cps.push_back(c);
+    for (int c = 0xA0; c <= 0x17F; ++c) cps.push_back(c);
+    for (int c = 0x400; c <= 0x45F; ++c) cps.push_back(c);
+    for (int c : {0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x201E, 0x2026, 0x2022, 0x221E, 0x2665}) cps.push_back(c);
+    font = LoadFontEx(assetPath("fonts/DejaVuSans.ttf").c_str(), 96, cps.data(), int(cps.size()));
+    bold = LoadFontEx(assetPath("fonts/DejaVuSans-Bold.ttf").c_str(), 144, cps.data(), int(cps.size()));
     GenTextureMipmaps(&font.texture);
     GenTextureMipmaps(&bold.texture);
     SetTextureFilter(font.texture, TEXTURE_FILTER_TRILINEAR);

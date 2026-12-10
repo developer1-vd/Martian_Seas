@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <sstream>
 
+#include "i18n.hpp"
 #include "accounts.hpp"
 #include "game.hpp"
 #include "gfx.hpp"
@@ -36,6 +37,11 @@ struct Settings {
 // Small helpers (sizes are 1080p units; gfx scales them to the window)
 // ---------------------------------------------------------------------------
 float K() { return gfx.ui(); }
+// The largest size, up to `size`, at which s fits in `width` (1080p units).
+float fitSize(const std::string& s, float size, float width, bool isBold = false) {
+    float w = gfx.textWidth(s, size, isBold);
+    return w > width ? size * width / w : size;
+}
 float RW() { return GetScreenWidth() / K(); }  // window width in 1080p units
 void rect(float x, float y, float w, float h, Color c) { DrawRectangleRec({x * K(), y * K(), w * K(), h * K()}, c); }
 void frame(float x, float y, float w, float h, Color c, float th = 2) { DrawRectangleLinesEx({x * K(), y * K(), w * K(), h * K()}, th * K(), c); }
@@ -195,7 +201,7 @@ float drawLogo(float x, float y, float s, float t, bool centred, bool tagline = 
         if (i) DrawLineEx(prev, q, 4 * s * k, fade(sea, 0.85f));
         prev = q;
     }
-    if (tagline) gfx.text("a shooter on the red planet", tx + 4 * s, wy + 18 * s, 30 * s, kDim);
+    if (tagline) gfx.text(tr("a shooter on the red planet"), tx + 4 * s, wy + 18 * s, 30 * s, kDim);
     return total;
 }
 
@@ -265,10 +271,10 @@ struct Menu {
                     rect(x - 10, y + i * 62 - 6, 620, 56, {255, 210, 90, 40});
                     rect(x - 10, y + i * 62 - 6, 6, 56, kGold);
                 }
-                gfx.text(items[size_t(i)], x + 16, y + i * 62, 34, on ? kGold : kText, on);
+                gfx.text(items[size_t(i)], x + 16, y + i * 62, fitSize(items[size_t(i)], 34, 590, on), on ? kGold : kText, on);
                 if (on && size_t(i) < notes.size()) gfx.text(notes[size_t(i)], x + 650, y + i * 62 + 8, 26, kDim);
             }
-            gfx.text("Up/Down or mouse to choose    Enter select    Esc back", 90, 1080 - 70, 22, kDim);
+            gfx.text(tr("Up/Down or mouse to choose    Enter select    Esc back"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
         }
         return -1;
@@ -291,7 +297,7 @@ struct Menu {
             std::string shown = secret ? std::string(value.size(), '*') : value;
             if (std::fmod(GetTime(), 1.0) < 0.5) shown += "_";
             gfx.text(shown, 110, 414, 38, kGold);
-            gfx.text("Type, then Enter    Esc cancel", 90, 1080 - 70, 22, kDim);
+            gfx.text(tr("Type, then Enter    Esc cancel"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
         }
         return false;
@@ -311,7 +317,7 @@ struct Menu {
             rect(70, y - 30, 900, h, {0, 0, 0, 150});
             for (size_t i = 0; i < lines.size(); ++i)
                 gfx.text(lines[i], 100, y + i * 46, i == 0 ? 36 : 30, i == 0 ? kGold : kText, i == 0);
-            gfx.text("Press any key", 90, 1080 - 70, 22, kDim);
+            gfx.text(tr("Press any key"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
         }
     }
@@ -534,19 +540,18 @@ struct Hud {
         Color hc = me.hp > 60 ? kGood : me.hp > 30 ? Color{240, 200, 60, 255} : kBad;
         bar(x, y, 380, 40, me.hp / 100.0f, hc, "HP " + std::to_string(std::max(0, me.hp)));
         bar(x, y + 50, 380, 30, me.fuel, me.thrusting ? Color{255, 150, 60, 255} : Color{230, 160, 90, 200},
-            me.gliding ? "WINGSUIT  " + std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : "JETPACK");
+            me.gliding ? std::string(tr("WINGSUIT")) + "  " + std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : std::string(tr("JETPACK")));
         if (me.vehicle >= 0 && size_t(me.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(me.vehicle)];
             const VehicleInfo& vi = kVehicles[v.kind];
-            char buf[96];
-            std::snprintf(buf, sizeof buf, "%s  %d km/h%s", vi.name, int(std::fabs(v.speed) * 10),
-                          vi.flies ? ("  alt " + std::to_string(int(v.z * 2)) + " m").c_str() : "");
-            bar(x, y - 50, 380, 40, v.hp / vi.hp, Color{kSky.r, kSky.g, kSky.b, 220}, buf);
+            std::string label = std::string(vi.name) + "  " + std::to_string(int(std::fabs(v.speed) * 10)) + " km/h";
+            if (vi.flies) label += "  " + trf("alt {0} m", {std::to_string(int(v.z * 2))});
+            bar(x, y - 50, 380, 40, v.hp / vi.hp, Color{kSky.r, kSky.g, kSky.b, 220}, label);
         }
         if (w.mode == Mode::LMS) {
-            std::string lives = "Lives ";
-            for (int i = 0; i < std::max(0, me.lives); ++i) lives += "\xE2\x99\xA5";  // hearts need a font that has them
-            gfx.text("Lives: " + std::to_string(std::max(0, me.lives)), x, y - 95, 28, kBad, true);
+            std::string lives = std::string(tr("Lives")) + "  ";
+            for (int i = 0; i < std::max(0, me.lives); ++i) lives += "\xE2\x99\xA5";  // U+2665, a heart per life
+            gfx.text(lives, x, y - 95, 28, kBad, true);
         }
     }
 
@@ -560,7 +565,7 @@ struct Hud {
             float yy = y + slot * 40;
             rect(x, yy, 400, 36, on ? Color{0, 0, 0, 170} : Color{0, 0, 0, 90});
             rect(x, yy, 6, 36, gc);
-            std::string ammo = me.ammo[g] < 0 ? "inf" : std::to_string(me.ammo[g]);
+            std::string ammo = me.ammo[g] < 0 ? "\xE2\x88\x9E" : std::to_string(me.ammo[g]);  // U+221E infinity
             gfx.text(std::to_string((slot + 1) % 10), x + 16, yy + 6, 22, kDim, true);
             gfx.text(kGuns[g].name, x + 46, yy + 5, 24, on ? gc : fade(kText, 0.75f), on);
             gfx.text(ammo, x + 400 - 14 - gfx.textWidth(ammo, 24, true), yy + 5, 24, on ? kText : kDim, true);
@@ -572,14 +577,14 @@ struct Hud {
         if (w.mode == Mode::FFA) {
             const Player* lead = &w.players[0];
             for (auto& p : w.players) if (p.kills > lead->kills) lead = &p;
-            s = "Leader " + lead->name + "  " + std::to_string(lead->kills) + "/" + std::to_string(World::kTarget[0]);
+            s = trf("Leader {0}  {1}/{2}", {lead->name, std::to_string(lead->kills), std::to_string(World::kTarget[0])});
         } else if (w.mode == Mode::TDM) {
-            s = "Ares " + std::to_string(w.teamScore[0]) + " - " + std::to_string(w.teamScore[1]) + " Olympus   (to " +
-                std::to_string(World::kTarget[1]) + ", you are " + (me.team == 0 ? "Ares)" : "Olympus)");
+            s = trf("Ares {0} - {1} Olympus   (to {2}, you are {3})", {std::to_string(w.teamScore[0]), std::to_string(w.teamScore[1]),
+                                                                       std::to_string(World::kTarget[1]), me.team == 0 ? "Ares" : "Olympus"});
         } else {
             int standing = 0;
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
-            s = "Standing " + std::to_string(standing);
+            s = trf("Standing {0}", {std::to_string(standing)});
         }
         std::string head = std::string(modeName(w.mode)) + "    " + s + "    " + mmss(w.timeLeft) + "    K " +
                            std::to_string(me.kills) + "  D " + std::to_string(me.deaths);
@@ -604,21 +609,21 @@ struct Hud {
         std::string p;
         if (me.vehicle >= 0) {
             const Vehicle& v = w.vehicles[size_t(me.vehicle)];
-            p = me.seat == 0 ? (kVehicles[v.kind].flies ? "W/S throttle  A/D turn  Space up  Ctrl down  F get out"
-                                                        : "W/S drive  A/D steer  Ctrl handbrake  F get out")
-                             : "Riding along - shoot away!  F get out";
+            p = tr(me.seat == 0 ? (kVehicles[v.kind].flies ? "W/S throttle  A/D turn  Space up  Ctrl down  F get out"
+                                                           : "W/S drive  A/D steer  Ctrl handbrake  F get out")
+                                : "Riding along - shoot away!  F get out");
         } else {
             for (auto& v : w.vehicles) {
                 if (!v.alive) continue;
                 if (std::hypot(v.x - me.x, v.y - me.y) < kVehicles[v.kind].radius + 1.3f && std::fabs(v.z - me.z) < 1.6f) {
-                    p = std::string("F  ") + (v.driver() < 0 ? "drive the " : "ride in the ") + kVehicles[v.kind].name;
+                    p = trf(v.driver() < 0 ? "F  drive the {0}" : "F  ride in the {0}", {kVehicles[v.kind].name});
                     break;
                 }
             }
-            if (p.empty() && me.z - w.groundAt(me.x, me.y) > 1.5f && !me.gliding) p = "G  open the wingsuit";
-            if (me.gliding) p = "Look down: dive for speed   Look up: climb   Turn to steer   Space: rocket boost   G: close";
+            if (p.empty() && me.z - w.groundAt(me.x, me.y) > 1.5f && !me.gliding) p = tr("G  open the wingsuit");
+            if (me.gliding) p = tr("Look down: dive for speed   Look up: climb   Turn to steer   Space: rocket boost   G: close");
         }
-        if (nearLander) p = "U  launch the lander into space!";
+        if (nearLander) p = tr("U  launch the lander into space!");
         if (!p.empty()) {
             float tw = gfx.textWidth(p, 26, true);
             rect(RW() / 2 - tw / 2 - 16, 700, tw + 32, 44, {0, 0, 0, 140});
@@ -631,15 +636,15 @@ struct Hud {
         if (me && !me->alive && !w.over() && w.mode != Mode::Explore) {
             rect(0, 0, RW(), 1080, {120, 0, 0, 60});
             const Player* k = findPlayer(w, me->killedBy);
-            if (w.mode == Mode::LMS && me->lives <= 0) gfx.textCentered("ELIMINATED - spectating", RW() / 2, 360, 48, kBad, true);
+            if (w.mode == Mode::LMS && me->lives <= 0) gfx.textCentered(tr("ELIMINATED - spectating"), RW() / 2, 360, 48, kBad, true);
             else {
-                gfx.textCentered(k ? "You were taken out by " + k->name : "You died", RW() / 2, 360, 48, kBad, true);
-                gfx.textCentered("Back in " + std::to_string(int(std::ceil(std::max(0.0f, me->respawn)))), RW() / 2, 420, 32, kText);
+                gfx.textCentered(k ? trf("You were taken out by {0}", {k->name}) : std::string(tr("You died")), RW() / 2, 360, 48, kBad, true);
+                gfx.textCentered(trf("Back in {0}", {std::to_string(int(std::ceil(std::max(0.0f, me->respawn))))}), RW() / 2, 420, 32, kText);
             }
         }
         if (w.over()) {
             gfx.textCentered(w.winner, RW() / 2, 150, 54, kGold, true);
-            gfx.textCentered("Next match in " + std::to_string(int(std::ceil(w.overTimer))), RW() / 2, 215, 28, kDim);
+            gfx.textCentered(trf("Next match in {0}", {std::to_string(int(std::ceil(w.overTimer)))}), RW() / 2, 215, 28, kDim);
         }
         if ((scores || w.over()) && w.mode != Mode::Explore) {
             std::vector<const Player*> order;
@@ -651,15 +656,15 @@ struct Hud {
             });
             float x = RW() / 2 - 400, y = 280;
             rect(x, y, 800, 70 + 44.0f * order.size(), {0, 0, 0, 180});
-            gfx.text("NAME", x + 30, y + 18, 24, kDim, true);
-            gfx.text(w.mode == Mode::TDM ? "TEAM" : "", x + 330, y + 18, 24, kDim, true);
+            gfx.text(tr("NAME"), x + 30, y + 18, 24, kDim, true);
+            gfx.text(w.mode == Mode::TDM ? tr("TEAM") : "", x + 330, y + 18, 24, kDim, true);
             gfx.text("K", x + 520, y + 18, 24, kDim, true);
             gfx.text("D", x + 600, y + 18, 24, kDim, true);
-            if (w.mode == Mode::LMS) gfx.text("LIVES", x + 680, y + 18, 24, kDim, true);
+            if (w.mode == Mode::LMS) gfx.text(tr("LIVES"), x + 680, y + 18, 24, kDim, true);
             y += 60;
             for (auto* p : order) {
                 Color c = p->id == myId ? kGold : teamCol(w, *p);
-                gfx.text(p->name + (p->human ? "" : "  (bot)"), x + 30, y, 28, c, p->id == myId);
+                gfx.text(p->name + (p->human ? std::string() : std::string("  ") + tr("(bot)")), x + 30, y, 28, c, p->id == myId);
                 if (w.mode == Mode::TDM) gfx.text(p->team == 0 ? "Ares" : "Olympus", x + 330, y, 28, c);
                 gfx.text(std::to_string(p->kills), x + 520, y, 28, c);
                 gfx.text(std::to_string(p->deaths), x + 600, y, 28, c);
@@ -678,9 +683,11 @@ struct Hud {
                 if (d < bd) { bd = d; goal = &l; }
             }
         float tod = std::fmod(w.clock / 240.0f + 0.25f, 1.0f) * 24;
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "Explore Mars    Discovered %d/%zu    Sol %d  %02d:%02d", w.foundCount(), w.landmarks.size(),
-                      int(w.clock / 240) + 1, int(tod), int(std::fmod(tod, 1.0f) * 60));
+        char clock[16];
+        std::snprintf(clock, sizeof clock, "%02d:%02d", int(tod), int(std::fmod(tod, 1.0f) * 60));
+        std::string buf = std::string(tr("Explore Mars")) + "    " +
+                          trf("Discovered {0}/{1}", {std::to_string(w.foundCount()), std::to_string(w.landmarks.size())}) + "    " +
+                          trf("Sol {0}", {std::to_string(int(w.clock / 240) + 1)}) + "  " + clock;
         float tw = gfx.textWidth(buf, 28, true);
         rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
         gfx.textCentered(buf, RW() / 2, 28, 28, kText, true);
@@ -696,17 +703,17 @@ struct Hud {
             DrawCircleV(c, r * 1.25f, {0, 0, 0, 140});
             DrawTriangle(p1, p3, p2, kGold);
             DrawTriangle(p1, p2, p3, kGold);
-            gfx.textCentered("Signal  " + std::to_string(int(bd * 2)) + " m", cx, 165, 24, kGold, true);
+            gfx.textCentered(trf("Signal  {0} m", {std::to_string(int(bd * 2))}), cx, 165, 24, kGold, true);
         } else {
-            gfx.textCentered("Everything on this map found!", RW() / 2, 90, 26, kGold, true);
+            gfx.textCentered(tr("Everything on this map found!"), RW() / 2, 90, 26, kGold, true);
         }
         for (auto& l : w.landmarks)
             if (std::hypot(l.x - me.x, l.y - me.y) < 4.5f) gfx.textCentered(l.name, RW() / 2, 300, 44, kGold, true);
     }
 
     void help(bool explore) {
-        std::string h = explore ? "WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu"
-                                : "WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu";
+        std::string h = explore ? tr("WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu")
+                                : tr("WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu");
         gfx.textCentered(h, RW() / 2, 1080 - 34, 20, fade(kDim, 0.9f));
     }
 
@@ -727,24 +734,40 @@ void fpsCorner() {
     gfx.text(buf, RW() - 170, 1080 - 34, 20, kDim);
 }
 
+// "Label: value" for menus.
+std::string opt(const char* label, const std::string& value) { return std::string(tr(label)) + ": " + value; }
+std::string onOff(bool on) { return tr(on ? "on" : "off"); }
+std::string qualityName() { return tr(gfx.ssaa >= 2 ? "Ultra (4K supersampled)" : gfx.ssaa >= 1.5f ? "High" : "Standard"); }
+
+// Every language, each written in itself, so anyone can find their own.
+void languageMenu() {
+    std::vector<std::string> items;
+    for (int i = 0; i < LANG_COUNT; ++i) items.push_back(langName(i));
+    int c = Menu::choose(std::string(tr("Language")) + (gLang == LANG_EN ? "" : " / Language"), items, gLang);
+    if (c >= 0 && c < LANG_COUNT && c != gLang) {
+        gLang = c;
+        saveLanguage();
+    }
+}
+
 // The in-game menu (Esc). Returns true to leave the match.
 bool pauseMenu(bool space) {
     EnableCursor();
     int sel = 0;
     for (;;) {
         if (closing()) return true;
-        const char* q = gfx.ssaa >= 2 ? "Ultra (4K supersampled)" : gfx.ssaa >= 1.5f ? "High" : "Standard";
         std::vector<std::string> items = {
-            "Resume",
-            std::string("Camera: ") + (space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)),
-            std::string("Graphics: ") + q,
-            std::string("Mouse speed: ") + std::to_string(int(settings.sensitivity * 4000 + 0.5f)),
-            std::string("Invert mouse: ") + (settings.invertY ? "on" : "off"),
-            std::string("Fullscreen: ") + (IsWindowFullscreen() ? "on" : "off"),
-            std::string("Show FPS: ") + (settings.showFps ? "on" : "off"),
-            "Leave",
+            tr("Resume"),
+            opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)),
+            opt("Graphics", qualityName()),
+            opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))),
+            opt("Invert mouse", onOff(settings.invertY)),
+            opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
+            opt("Show FPS", onOff(settings.showFps)),
+            opt("Language", langName(gLang)),
+            tr("Leave"),
         };
-        int c = Menu::choose("Paused", items, sel);
+        int c = Menu::choose(tr("Paused"), items, sel);
         if (c < 0 || c == 0) return gQuit;
         sel = c;
         switch (c) {
@@ -760,7 +783,8 @@ bool pauseMenu(bool space) {
             case 4: settings.invertY = !settings.invertY; break;
             case 5: ToggleBorderlessWindowed(); break;
             case 6: settings.showFps = !settings.showFps; break;
-            case 7: return true;
+            case 7: languageMenu(); break;
+            case 8: return true;
         }
     }
 }
@@ -804,8 +828,8 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
 // Keys every surface game shares. Returns false to leave.
 bool commonKeys(Hud& hud, bool& captured, bool space = false) {
     if (IsKeyPressed(KEY_V)) {
-        if (space) { settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; hud.say(std::string("Camera: ") + spaceCamName(settings.spaceCam)); }
-        else { settings.camMode = (settings.camMode + 1) % CAM_COUNT; hud.say(std::string("Camera: ") + camName(settings.camMode)); }
+        if (space) { settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; hud.say(opt("Camera", spaceCamName(settings.spaceCam))); }
+        else { settings.camMode = (settings.camMode + 1) % CAM_COUNT; hud.say(opt("Camera", camName(settings.camMode))); }
     }
     if (IsKeyPressed(KEY_F1)) settings.showFps = !settings.showFps;
     if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
@@ -852,11 +876,11 @@ bool pickWhere(Where& out) {
     std::vector<std::string> items, notes;
     for (int i = 0; i < kSiteCount; ++i) {
         items.push_back(kSites[i].name);
-        notes.push_back(std::string(kSites[i].blurb) + "  (" + siteLabel(kSites[i].lat, kSites[i].lon) + ")");
+        notes.push_back(std::string(tr(kSites[i].blurb)) + "  (" + siteLabel(kSites[i].lat, kSites[i].lon) + ")");
     }
-    items.push_back("Anywhere - a random spot");
-    notes.push_back("any latitude and longitude on the planet");
-    int c = Menu::choose("Where on Mars?", items, 0, notes);
+    items.push_back(tr("Anywhere - a random spot"));
+    notes.push_back(tr("any latitude and longitude on the planet"));
+    int c = Menu::choose(tr("Where on Mars?"), items, 0, notes);
     if (c < 0) return false;
     if (c < kSiteCount) { out = Where{}; out.site = c; }
     else out = randomWhere();
@@ -864,14 +888,14 @@ bool pickWhere(Where& out) {
 }
 
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
-    loadingFrame(mode == Mode::Explore ? "Landing on Mars..." : "Building the arena...");
+    loadingFrame(tr(mode == Mode::Explore ? "Landing on Mars..." : "Building the arena..."));
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
     w.generate(seed, mode, where.site, where.lat, where.lon);
     {
         std::string at = w.siteName;
         if (where.site >= 0) at += " (" + siteLabel(w.lat, w.lon) + ")";
-        w.addFeed((mode == Mode::Explore ? "Landed at " : "Battle at ") + at + " - " + w.style.blurb, 8);
+        w.addFeed(trf(mode == Mode::Explore ? "Landed at {0} - {1}" : "Battle at {0} - {1}", {at, tr(w.style.blurb)}), 8);
     }
     w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
     if (!greeting.empty()) w.addFeed(greeting, 6);
@@ -882,8 +906,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     if (port > 0) {
         std::string err;
         lfd = netListen(port, err);
-        if (lfd < 0) { Menu::tell("Could not host on port " + std::to_string(port) + ": " + err); return Next::Menu; }
-        w.addFeed("Server up - friends can join now", 6);
+        if (lfd < 0) { Menu::tell(trf("Could not host on port {0}: {1}", {std::to_string(port), err})); return Next::Menu; }
+        w.addFeed(tr("Server up - friends can join now"), 6);
     }
 
     SurfaceView sv;
@@ -899,7 +923,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     MatchTracker tracker;
     float time = 0;
     bool wasAlive = true;
-    hud.say(std::string("Camera: ") + camName(settings.camMode) + "   (V to change)");
+    hud.say(opt("Camera", camName(settings.camMode)) + "   " + tr("(V to change)"));
 
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
@@ -947,8 +971,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.fd < 0; }), remotes.end());
             int humans = 1 + int(std::count_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.playerId >= 0; }));
             static std::vector<std::string> addrs = localAddresses();
-            netInfo = "Hosting on port " + std::to_string(port) + (addrs.empty() ? "" : "  (others join at " + addrs[0] + ")") +
-                      "   people " + std::to_string(humans) + "   bots " + std::to_string(World::kMaxPlayers - humans);
+            netInfo = trf("Hosting on port {0}", {std::to_string(port)}) + (addrs.empty() ? "" : "  " + trf("(others join at {0})", {addrs[0]})) +
+                      "   " + trf("people {0}   bots {1}", {std::to_string(humans), std::to_string(World::kMaxPlayers - humans)});
         }
 
         // --- simulate
@@ -997,11 +1021,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
 // Joining someone else's game
 // ---------------------------------------------------------------------------
 Next runJoin(const std::string& host, int port, Profile& prof) {
-    loadingFrame("Connecting to " + host + ":" + std::to_string(port) + " ...");
+    loadingFrame(trf("Connecting to {0} ...", {host + ":" + std::to_string(port)}));
     std::string err;
     Conn conn;
     conn.fd = netConnect(host, port, err);
-    if (conn.fd < 0) { Menu::tell("Could not connect: " + err); return Next::Menu; }
+    if (conn.fd < 0) { Menu::tell(trf("Could not connect: {0}", {err})); return Next::Menu; }
     conn.out = "JOIN " + sanitizeName(prof.name) + "\n";
 
     int myId = -1;
@@ -1013,7 +1037,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         netPump(conn);
         std::string line;
         while (netLine(conn, line)) {
-            if (line == "FULL") { netClose(conn); Menu::tell("That game is full."); return Next::Menu; }
+            if (line == "FULL") { netClose(conn); Menu::tell(tr("That game is full.")); return Next::Menu; }
             if (line.rfind("HELLO ", 0) == 0) {
                 std::istringstream is(line.substr(6));
                 is >> myId >> seed >> mode;
@@ -1021,10 +1045,10 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
                 break;
             }
         }
-        if (conn.closed || GetTime() > deadline) { netClose(conn); Menu::tell("No answer from the host."); return Next::Menu; }
+        if (conn.closed || GetTime() > deadline) { netClose(conn); Menu::tell(tr("No answer from the host.")); return Next::Menu; }
         if (closing() || IsKeyPressed(KEY_ESCAPE)) { netClose(conn); return Next::Menu; }
         gBack->draw();
-        gfx.text("Connecting to " + host + " ...", 90, 330, 40, kText, true);
+        gfx.text(trf("Connecting to {0} ...", {host}), 90, 330, 40, kText, true);
         EndDrawing();
     }
 
@@ -1052,7 +1076,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             if (line == "E") { w.applySnapshot(pending); pending.clear(); haveSnap = true; }
             else pending.push_back(line);
         }
-        if (conn.closed) { lost = "Lost connection to the host."; break; }
+        if (conn.closed) { lost = tr("Lost connection to the host."); break; }
 
         const Player* me = findPlayer(w, myId);
         int wantGun = gunInput(me);
@@ -1070,10 +1094,10 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         netPump(conn);
 
         if (me && haveSnap) {
-            drawSurfaceFrame(sv, hud, w, myId, look, time, dt, "Connected to " + host + ":" + std::to_string(port), false);
+            drawSurfaceFrame(sv, hud, w, myId, look, time, dt, trf("Connected to {0}", {host + ":" + std::to_string(port)}), false);
         } else {
             gBack->draw();
-            gfx.text("Waiting for the host...", 90, 330, 40, kText, true);
+            gfx.text(tr("Waiting for the host..."), 90, 330, 40, kText, true);
             EndDrawing();
         }
     }
@@ -1088,7 +1112,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
 // Explore Space
 // ---------------------------------------------------------------------------
 Next runSpace(Profile& prof) {
-    loadingFrame("Generating the solar system...");
+    loadingFrame(tr("Generating the solar system..."));
     Space s(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff));
     SpaceView view;
     view.build(s);
@@ -1097,7 +1121,7 @@ Next runSpace(Profile& prof) {
     DisableCursor();
     Next result = Next::Menu;
     float time = 0;
-    hud.say(std::string("Camera: ") + spaceCamName(settings.spaceCam) + "   (V to change)");
+    hud.say(opt("Camera", spaceCamName(settings.spaceCam)) + "   " + tr("(V to change)"));
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
@@ -1138,9 +1162,9 @@ Next runSpace(Profile& prof) {
             gfx.text(b.name + "  " + distStr(std::max(0.0f, d - b.r)), sp.x / K() + 14, sp.y / K() - 12, 22, col, true);
         }
         (void)fwd;
-        char buf[200];
-        std::snprintf(buf, sizeof buf, "Explore Space    Speed %.0f    Nearest %s    Discovered %d/%d", s.speed(), s.nearestInfo().c_str(),
-                      s.found(), s.total());
+        std::string buf = std::string(tr("Explore Space")) + "    " + trf("Speed {0}", {std::to_string(int(s.speed() + 0.5f))}) + "    " +
+                          trf("Nearest {0}", {s.nearestInfo()}) + "    " +
+                          trf("Discovered {0}/{1}", {std::to_string(s.found()), std::to_string(s.total())});
         float tw = gfx.textWidth(buf, 28, true);
         rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
         gfx.textCentered(buf, RW() / 2, 28, 28, kText, true);
@@ -1149,7 +1173,7 @@ Next runSpace(Profile& prof) {
             float cx = RW() / 2;
             DrawCircleLinesV({cx * K(), 540 * K()}, 18 * K(), {255, 255, 255, 160});
         }
-        gfx.textCentered("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land",
+        gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land"),
                          RW() / 2, 1080 - 34, 20, kDim);
         hud.camToastDraw(dt);
         fpsCorner();
@@ -1170,19 +1194,19 @@ std::string playTime(double s) {
 // Log in, create an account, or play as a guest. Returns false to quit.
 bool welcome(Profile& prof) {
     for (;;) {
-        int c = Menu::choose("Log in to keep your stats", {"Log in", "Create account", "Play as guest", "Back"});
+        int c = Menu::choose(tr("Log in to keep your stats"), {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")});
         if (c < 0 || c == 3) return false;
         if (c == 2) { prof.name = "Guest"; prof.guest = true; return true; }
         std::string name, pw, pw2, err;
-        if (!Menu::ask(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)", name)) continue;
-        if (!Menu::ask("Password", pw, true)) continue;
+        if (!Menu::ask(tr(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)"), name)) continue;
+        if (!Menu::ask(tr("Password"), pw, true)) continue;
         if (c == 0) {
             if (!prof.store.login(name, pw, err)) { Menu::tell(err); continue; }
         } else {
-            if (!Menu::ask("Type the password again", pw2, true)) continue;
-            if (pw != pw2) { Menu::tell("The passwords did not match."); continue; }
+            if (!Menu::ask(tr("Type the password again"), pw2, true)) continue;
+            if (pw != pw2) { Menu::tell(tr("The passwords did not match.")); continue; }
             if (!prof.store.create(name, pw, err)) { Menu::tell(err); continue; }
-            Menu::tell("Account created. Welcome, " + name + "!");
+            Menu::tell(trf("Account created. Welcome, {0}!", {name}));
         }
         prof.name = prof.store.canonicalName(name);
         prof.guest = false;
@@ -1194,40 +1218,41 @@ bool welcome(Profile& prof) {
 // Returns false when the player logged out (or deleted the account).
 bool accountMenu(Profile& prof) {
     if (prof.guest) {
-        int c = Menu::choose("Playing as a guest - nothing is saved", {"Log in or create an account", "Back"});
+        int c = Menu::choose(tr("Playing as a guest - nothing is saved"), {tr("Log in or create an account"), tr("Back")});
         return c != 0;
     }
     for (;;) {
-        int c = Menu::choose("Account: " + prof.name, {"My stats", "Change password", "Log out", "Delete account", "Back"});
+        int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"), tr("Back")});
         if (c < 0 || c == 4) return true;
         std::string err;
         if (c == 0) {
             prof.save();
             const Account* a = prof.store.get(prof.name);
-            if (!a) { Menu::tell("Could not read your account."); continue; }
+            if (!a) { Menu::tell(tr("Could not read your account.")); continue; }
             const Stats& s = a->stats;
             char kd[32];
             std::snprintf(kd, sizeof kd, "%.2f", s.deaths ? double(s.kills) / double(s.deaths) : double(s.kills));
-            Menu::show({"Stats for " + a->name, "Matches played    " + std::to_string(s.matches), "Matches won    " + std::to_string(s.wins),
-                        "Kills    " + std::to_string(s.kills), "Deaths    " + std::to_string(s.deaths), "Kill/death ratio    " + std::string(kd),
-                        "Landmarks found    " + std::to_string(s.landmarks.size()) + " / 8",
-                        "Worlds visited    " + std::to_string(s.planets.size()), "Time played    " + playTime(s.playSeconds)});
+            auto row = [](const char* label, const std::string& v) { return std::string(tr(label)) + "    " + v; };
+            Menu::show({trf("Stats for {0}", {a->name}), row("Matches played", std::to_string(s.matches)), row("Matches won", std::to_string(s.wins)),
+                        row("Kills", std::to_string(s.kills)), row("Deaths", std::to_string(s.deaths)), row("Kill/death ratio", kd),
+                        row("Landmarks found", std::to_string(s.landmarks.size()) + " / 8"),
+                        row("Worlds visited", std::to_string(s.planets.size())), row("Time played", playTime(s.playSeconds))});
         } else if (c == 1) {
             std::string oldPw, newPw, again;
-            if (!Menu::ask("Current password", oldPw, true) || !Menu::ask("New password", newPw, true) ||
-                !Menu::ask("New password again", again, true))
+            if (!Menu::ask(tr("Current password"), oldPw, true) || !Menu::ask(tr("New password"), newPw, true) ||
+                !Menu::ask(tr("New password again"), again, true))
                 continue;
-            if (newPw != again) { Menu::tell("The new passwords did not match."); continue; }
-            Menu::tell(prof.store.changePassword(prof.name, oldPw, newPw, err) ? "Password changed." : err);
+            if (newPw != again) { Menu::tell(tr("The new passwords did not match.")); continue; }
+            Menu::tell(prof.store.changePassword(prof.name, oldPw, newPw, err) ? std::string(tr("Password changed.")) : err);
         } else if (c == 2) {
             prof.save();
             return false;
         } else if (c == 3) {
             std::string pw;
-            if (!Menu::ask("Type your password to delete " + prof.name + " for good", pw, true)) continue;
+            if (!Menu::ask(trf("Type your password to delete {0} for good", {prof.name}), pw, true)) continue;
             if (!prof.store.remove(prof.name, pw, err)) { Menu::tell(err); continue; }
             prof.pending = Stats();
-            Menu::tell("Account deleted.");
+            Menu::tell(tr("Account deleted."));
             return false;
         }
     }
@@ -1236,30 +1261,31 @@ bool accountMenu(Profile& prof) {
 void settingsMenu() {
     int sel = 0;
     for (;;) {
-        const char* q = gfx.ssaa >= 2 ? "Ultra (4K supersampled)" : gfx.ssaa >= 1.5f ? "High" : "Standard";
         std::vector<std::string> items = {
-            std::string("Graphics: ") + q,
-            std::string("Auto quality: ") + (settings.autoQuality ? "on" : "off"),
-            std::string("Camera on foot: ") + camName(settings.camMode),
-            std::string("Camera in space: ") + spaceCamName(settings.spaceCam),
-            std::string("Mouse speed: ") + std::to_string(int(settings.sensitivity * 4000 + 0.5f)),
-            std::string("Invert mouse: ") + (settings.invertY ? "on" : "off"),
-            std::string("Fullscreen: ") + (IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) ? "on" : "off"),
-            std::string("Show FPS: ") + (settings.showFps ? "on" : "off"),
-            "Back",
+            opt("Language", langName(gLang)),
+            opt("Graphics", qualityName()),
+            opt("Auto quality", onOff(settings.autoQuality)),
+            opt("Camera on foot", camName(settings.camMode)),
+            opt("Camera in space", spaceCamName(settings.spaceCam)),
+            opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))),
+            opt("Invert mouse", onOff(settings.invertY)),
+            opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
+            opt("Show FPS", onOff(settings.showFps)),
+            tr("Back"),
         };
-        int c = Menu::choose("Settings", items, sel);
-        if (c < 0 || c == 8) return;
+        int c = Menu::choose(tr("Settings"), items, sel);
+        if (c < 0 || c == 9) return;
         sel = c;
         switch (c) {
-            case 0: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; settings.autoQuality = false; break;
-            case 1: settings.autoQuality = !settings.autoQuality; break;
-            case 2: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
-            case 3: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
-            case 4: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
-            case 5: settings.invertY = !settings.invertY; break;
-            case 6: ToggleBorderlessWindowed(); break;
-            case 7: settings.showFps = !settings.showFps; break;
+            case 0: languageMenu(); break;
+            case 1: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; settings.autoQuality = false; break;
+            case 2: settings.autoQuality = !settings.autoQuality; break;
+            case 3: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
+            case 4: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
+            case 5: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
+            case 6: settings.invertY = !settings.invertY; break;
+            case 7: ToggleBorderlessWindowed(); break;
+            case 8: settings.showFps = !settings.showFps; break;
         }
     }
 }
@@ -1269,7 +1295,7 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Account, Settings, Quit };
+enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Account, Settings, Language, Quit };
 
 struct StartTile {
     std::string title, sub;
@@ -1279,21 +1305,22 @@ struct StartTile {
 
 Start startScreen(const Profile& prof, int& sel) {
     const std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
-        {"BATTLE THE BOTS",
-         {{"Free For All", "first to 15 kills", Start::FFA, {240, 150, 60, 255}},
-          {"Team Deathmatch", "Ares vs. Olympus, first to 30", Start::TDM, {230, 90, 70, 255}},
-          {"Last Man Standing", "3 lives, last one wins", Start::LMS, {200, 110, 230, 255}}}},
-        {"MULTIPLAYER",
-         {{"Host a game", "friends join, bots fill the rest", Start::Host, {120, 190, 235, 255}},
-          {"Join a game", "connect to a host", Start::Join, {90, 160, 230, 255}}}},
-        {"EXPLORE",
-         {{"Explore Mars", "landmarks, day and night", Start::Mars, {230, 120, 60, 255}},
-          {"Explore Space", "planets, moons, a black hole", Start::Space, {150, 120, 240, 255}}}},
+        {tr("BATTLE THE BOTS"),
+         {{tr("Free For All"), tr("first to 15 kills"), Start::FFA, {240, 150, 60, 255}},
+          {tr("Team Deathmatch"), tr("Ares vs. Olympus, first to 30"), Start::TDM, {230, 90, 70, 255}},
+          {tr("Last Man Standing"), tr("3 lives, last one wins"), Start::LMS, {200, 110, 230, 255}}}},
+        {tr("MULTIPLAYER"),
+         {{tr("Host a game"), tr("friends join, bots fill the rest"), Start::Host, {120, 190, 235, 255}},
+          {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
+        {tr("EXPLORE"),
+         {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
+          {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}}}},
         {"",
-         {{prof.guest ? "Log in" : "Account", prof.guest ? "guest now: log in to save stats" : "signed in as " + prof.name, Start::Account,
-           {100, 225, 120, 255}},
-          {"Settings", "graphics, cameras, mouse", Start::Settings, {170, 165, 175, 255}},
-          {"Quit", "back to Earth", Start::Quit, {255, 95, 75, 255}}}},
+         {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf("signed in as {0}", {prof.name}),
+           Start::Account, {100, 225, 120, 255}},
+          {tr("Settings"), tr("graphics, cameras, mouse"), Start::Settings, {170, 165, 175, 255}},
+          {tr("Language"), langName(gLang), Start::Language, {240, 200, 90, 255}},
+          {tr("Quit"), tr("back to Earth"), Start::Quit, {255, 95, 75, 255}}}},
     };
     // flatten for selection
     std::vector<std::pair<int, int>> idx;
@@ -1350,15 +1377,15 @@ Start startScreen(const Profile& prof, int& sel) {
                 if (on) rect(tx, y, tw, tileH, fade(tile.accent, 0.10f + 0.06f * pulse));
                 rect(tx, y, 6, tileH, tile.accent);
                 frame(tx, y, tw, tileH, on ? kGold : Color{255, 255, 255, 28}, on ? 2.5f : 1.5f);
-                gfx.text(tile.title, tx + 26, y + 14, 32, on ? kGold : kText, true);
-                gfx.text(tile.sub, tx + 27, y + 56, 20, on ? kText : kDim);
+                gfx.text(tile.title, tx + 26, y + 14, fitSize(tile.title, 32, tw - 40, true), on ? kGold : kText, true);
+                gfx.text(tile.sub, tx + 27, y + 56, fitSize(tile.sub, 20, tw - 40), on ? kText : kDim);
             }
             y += tileH + gap + 6;
         }
         // footer
-        std::string who = prof.guest ? "Playing as a guest" : "Signed in as " + prof.name;
+        std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf("Signed in as {0}", {prof.name});
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
-        gfx.textCentered("Arrows or mouse to choose    Enter to start", W / 2, 1080 - 56, 22, kDim);
+        gfx.textCentered(tr("Arrows or mouse to choose    Enter to start"), W / 2, 1080 - 56, 22, kDim);
 #ifdef MARTIAN_SEAS_VULKAN
         std::string ver = "C++ / Vulkan build";
 #else
@@ -1372,6 +1399,7 @@ Start startScreen(const Profile& prof, int& sel) {
 }
 
 int runGame(const std::string& ownerAccount) {
+    loadLanguage();
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1280, 720, "Martian Seas");
@@ -1396,14 +1424,14 @@ int runGame(const std::string& ownerAccount) {
         prof.ownerAccount = ownerAccount;
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
-        const std::vector<std::string> modes = {"Free For All", "Team Deathmatch", "Last Man Standing"};
+        const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS)};
 
         {
             Next next = Next::Menu;
             int sel = 0;
             while (!gQuit) {
                 if (next == Next::ToSpace) { next = runSpace(prof); continue; }
-                if (next == Next::ToMars) { next = runLocal(Mode::Explore, prof, -1, "Touchdown on Mars!"); continue; }
+                if (next == Next::ToMars) { next = runLocal(Mode::Explore, prof, -1, tr("Touchdown on Mars!")); continue; }
                 Start act = startScreen(prof, sel);
                 if (gQuit) break;
                 Where wh;
@@ -1416,15 +1444,15 @@ int runGame(const std::string& ownerAccount) {
                     case Start::Host: case Start::Join: {
                         if (prof.guest) {  // guests pick a name for the match; accounts use their own
                             std::string n = prof.name;
-                            if (!Menu::ask("Your name in this game", n)) break;
+                            if (!Menu::ask(tr("Your name in this game"), n)) break;
                             prof.name = sanitizeName(n);
                         }
                         if (act == Start::Host) {
-                            int m = Menu::choose("Host - pick a mode", modes);
-                            if (m < 0 || !pickWhere(wh) || !Menu::ask("Port", portStr)) break;
+                            int m = Menu::choose(tr("Host - pick a mode"), modes);
+                            if (m < 0 || !pickWhere(wh) || !Menu::ask(tr("Port"), portStr)) break;
                             next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "", wh);
                         } else {
-                            if (!Menu::ask("Host address", host) || !Menu::ask("Port", portStr)) break;
+                            if (!Menu::ask(tr("Host address"), host) || !Menu::ask(tr("Port"), portStr)) break;
                             next = runJoin(host, std::atoi(portStr.c_str()), prof);
                         }
                         break;
@@ -1438,6 +1466,7 @@ int runGame(const std::string& ownerAccount) {
                         else if (!accountMenu(prof)) { prof.name = "Guest"; prof.guest = true; prof.pending = Stats(); }
                         break;
                     case Start::Settings: settingsMenu(); break;
+                    case Start::Language: languageMenu(); break;
                     case Start::Quit: gQuit = true; break;
                 }
             }

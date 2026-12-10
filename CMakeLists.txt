@@ -43,6 +43,7 @@ function(martian_seas_platform target)
   if(APPLE)
     # Look for libraries shipped next to the program (the macOS download's Vulkan loader).
     set_target_properties(${target} PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
+    target_link_libraries(${target} PRIVATE "-framework CoreFoundation")  # the system language
   endif()
 endfunction()
 

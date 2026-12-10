@@ -46,3 +46,7 @@ private:
 };
 
 std::string sha256Hex(const std::string& data);
+
+// The folder for this player's saved files: accounts and settings.
+std::string dataDir();
+void makeDirs(const std::string& dir);  // mkdir -p

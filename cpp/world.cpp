@@ -1,3 +1,4 @@
+#include "i18n.hpp"
 #include "world.hpp"
 
 #include <algorithm>
@@ -13,10 +14,10 @@ static constexpr float PI = 3.14159265f;
 
 const char* modeName(Mode m) {
     switch (m) {
-        case Mode::FFA: return "Free For All";
-        case Mode::TDM: return "Team Deathmatch";
-        case Mode::LMS: return "Last Man Standing";
-        case Mode::Explore: return "Explore Mars";
+        case Mode::FFA: return tr("Free For All");
+        case Mode::TDM: return tr("Team Deathmatch");
+        case Mode::LMS: return tr("Last Man Standing");
+        case Mode::Explore: return tr("Explore Mars");
     }
     return "?";
 }
@@ -75,7 +76,7 @@ SiteStyle randomSite(float lat, float lon) {
     // The same coordinates always give the same kind of ground.
     Rng r(uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)));
     SiteStyle st{};
-    st.name = "Uncharted ground";
+    st.name = tr("Uncharted ground");
     st.lat = lat; st.lon = lon;
     st.hills = r.uni(0.2f, 0.6f);
     st.craters = r.uni(0.15f, 1.0f);
@@ -86,7 +87,7 @@ SiteStyle randomSite(float lat, float lon) {
     if (r.uni() < 0.15f) st.maze = r.uni(0.5f, 1.0f);
     if (r.uni() < 0.2f) st.slope = r.uni(0.4f, 1.0f);
     st.ice = std::fabs(lat) > 75;
-    st.blurb = st.ice ? "frozen polar ground" : "somewhere nobody has walked before";
+    st.blurb = st.ice ? tr("frozen polar ground") : tr("somewhere nobody has walked before");
     return st;
 }
 
@@ -571,7 +572,7 @@ void World::fire(Player& p) {
 }
 
 void World::kill(Player& v, Player* k, int gun) {
-    static const char* verbs[] = {"vaporized", "zapped", "blasted", "dusted", "fried", "melted"};
+    static const char* verbs[] = {"{0} vaporized {1}", "{0} zapped {1}", "{0} blasted {1}", "{0} dusted {1}", "{0} fried {1}", "{0} melted {1}"};
     v.alive = false;
     v.hp = 0;
     v.deaths++;
@@ -584,10 +585,10 @@ void World::kill(Player& v, Player* k, int gun) {
         k->kills++;
         if (mode == Mode::TDM) teamScore[k->team]++;
         const char* how = gun >= 0 ? kGuns[gun].name : kVehicles[std::clamp(-1 - gun, 0, VEH_COUNT - 1)].name;
-        if (gun < 0) addFeed(k->name + " ran over " + v.name + " [" + how + "]");
-        else addFeed(k->name + " " + verbs[rng_.range(0, 5)] + " " + v.name + " [" + how + "]");
+        if (gun < 0) addFeed(trf("{0} ran over {1}", {k->name, v.name}) + " [" + how + "]");
+        else addFeed(trf(verbs[rng_.range(0, 5)], {k->name, v.name}) + " [" + how + "]");
     }
-    if (mode == Mode::LMS && v.lives <= 0) addFeed(v.name + " is out!");
+    if (mode == Mode::LMS && v.lives <= 0) addFeed(trf("{0} is out!", {v.name}));
 }
 
 void World::checkWin() {
@@ -598,17 +599,17 @@ void World::checkWin() {
         if (done || timeLeft <= 0) {
             const Player* best = &players[0];
             for (auto& p : players) if (p.kills > best->kills) best = &p;
-            winner = best->name + " wins with " + std::to_string(best->kills) + " kills!";
+            winner = trf("{0} wins with {1} kills!", {best->name, std::to_string(best->kills)});
             winnerId = best->id;
             done = true;
         }
     } else if (mode == Mode::TDM) {
         if (teamScore[0] >= kTarget[1] || teamScore[1] >= kTarget[1] || timeLeft <= 0) {
             done = true;
-            if (teamScore[0] == teamScore[1]) winner = "It's a draw!";
+            if (teamScore[0] == teamScore[1]) winner = tr("It's a draw!");
             else {
                 winnerTeam = teamScore[0] > teamScore[1] ? 0 : 1;
-                winner = std::string("Team ") + (winnerTeam == 0 ? "Ares" : "Olympus") + " wins!";
+                winner = trf("Team {0} wins!", {winnerTeam == 0 ? "Ares" : "Olympus"});
             }
         }
     } else if (mode == Mode::LMS) {
@@ -617,12 +618,12 @@ void World::checkWin() {
         for (auto& p : players) if (p.alive || p.lives > 0) { standing++; last = &p; }
         if (standing <= 1 || timeLeft <= 0) {
             done = true;
-            if (standing == 1) { winner = last->name + " is the last one standing!"; winnerId = last->id; }
+            if (standing == 1) { winner = trf("{0} is the last one standing!", {last->name}); winnerId = last->id; }
             else {
                 const Player* best = &players[0];
                 for (auto& p : players)
                     if (p.lives > best->lives || (p.lives == best->lives && p.kills > best->kills)) best = &p;
-                winner = "Time! " + best->name + " wins.";
+                winner = trf("Time! {0} wins.", {best->name});
                 winnerId = best->id;
             }
         }
@@ -687,14 +688,14 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 bool fresh = !p.has(pk.gun);
                 p.ammo[pk.gun] = std::max(0, p.ammo[pk.gun]) + kGuns[pk.gun].ammo;
                 if (fresh && pk.gun > p.gun) p.gun = pk.gun;  // pick up something better: hold it
-                if (p.human) addFeed(p.name + " picked up the " + kGuns[pk.gun].name, 3);
+                if (p.human) addFeed(trf("{0} picked up the {1}", {p.name, kGuns[pk.gun].name}), 3);
                 pk.timer = 20;
             }
         }
         for (auto& l : landmarks)
             if (!l.found && std::hypot(l.x - p.x, l.y - p.y) < 3.0f) {
                 l.found = true;
-                addFeed("Discovered: " + l.name, 6);
+                addFeed(trf("Discovered: {0}", {l.name}), 6);
             }
     }
     for (auto& v : vehicles) stepVehicle(v, dt, inputs);
@@ -857,7 +858,7 @@ int World::humanJoin(const std::string& name) {
         p.kills = p.deaths = 0;
         p.enemy = -1;
         p.path.clear();
-        addFeed(name + " joined");
+        addFeed(trf("{0} joined", {name}));
         return p.id;
     }
     return -1;
@@ -866,7 +867,7 @@ int World::humanJoin(const std::string& name) {
 void World::humanLeave(int id) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
-    addFeed(p.name + " left");
+    addFeed(trf("{0} left", {p.name}));
     leaveVehicle(p);
     p.human = false;
     p.name = botNames_[size_t(id - 1) % botNames_.size()];

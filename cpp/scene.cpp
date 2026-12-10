@@ -1,4 +1,5 @@
 // The 3D scenes: the surface of Mars and Explore Space.
+#include "i18n.hpp"
 #include "scene.hpp"
 
 #include <algorithm>
@@ -11,11 +12,11 @@
 
 const char* camName(int m) {
     static const char* n[] = {"First person", "Over the shoulder", "Chase", "Orbit", "Top down"};
-    return n[std::clamp(m, 0, CAM_COUNT - 1)];
+    return tr(n[std::clamp(m, 0, CAM_COUNT - 1)]);
 }
 const char* spaceCamName(int m) {
     static const char* n[] = {"Cockpit", "Chase", "Orbit"};
-    return n[std::clamp(m, 0, SCAM_COUNT - 1)];
+    return tr(n[std::clamp(m, 0, SCAM_COUNT - 1)]);
 }
 
 namespace {

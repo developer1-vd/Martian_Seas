@@ -1,3 +1,4 @@
+#include "i18n.hpp"
 #include "space.hpp"
 
 #include <algorithm>
@@ -177,19 +178,19 @@ void Space::update(float dt, const SpaceInput& in) {
         float discover = b.kind == BODY_SUN ? b.r * 8 : b.kind == BODY_BLACKHOLE ? b.r * 20 : b.r * 4 + 30;
         if (!b.found && b.kind != BODY_ASTEROID && d < discover) {
             b.found = true;
-            say("Discovered: " + b.name);
+            say(trf("Discovered: {0}", {b.name}));
         }
         if (b.kind == BODY_MARS && d < b.r + 1) {
             landed = true;
-            say(len(vel_) > 300 ? "Hard landing on Mars!" : "Touchdown on Mars.");
+            say(tr(len(vel_) > 300 ? "Hard landing on Mars!" : "Touchdown on Mars."));
             return;
         }
         if (b.kind == BODY_SUN && d < b.r * 1.6f) {
             pos_ = b.c + norm(to) * (b.r * 1.6f);
             vel_ = norm(to) * 200;
-            say("Too hot! Shields pushed you back.");
+            say(tr("Too hot! Shields pushed you back."));
         } else if (b.kind == BODY_BLACKHOLE && d < b.r) {
-            say("Spaghettified! The ship rebuilt you near Mars.");
+            say(tr("Spaghettified! The ship rebuilt you near Mars."));
             std::string m = message;
             reset();
             message = m;
@@ -198,7 +199,7 @@ void Space::update(float dt, const SpaceInput& in) {
         } else if (b.kind != BODY_BLACKHOLE && b.kind != BODY_SUN && d < b.r + 1) {
             pos_ = b.c + norm(to) * (b.r + 1.5f);
             vel_ = {};
-            say("Bonk! You bumped into " + b.name + ".");
+            say(trf("Bonk! You bumped into {0}.", {b.name}));
         }
     }
 }

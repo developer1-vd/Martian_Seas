@@ -29,7 +29,7 @@ jobs:
             package: MartianSeas-windows-x64
             cmake_args: -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DUSE_MSVC_RUNTIME_LIBRARY_DLL=OFF
           - name: macOS
-            os: macos-14
+            os: macos-latest
             package: MartianSeas-macos-universal
             cmake_args: '"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0'
           - name: Linux

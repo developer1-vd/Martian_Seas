@@ -277,6 +277,21 @@ In multiplayer, your stats go to the account you're logged into on your own
 computer. Accounts aren't shared between computers, so another player could
 use the same name as you.
 
+## Languages
+
+Martian Seas speaks **English, Español, Français, Deutsch, Português and Русский**.
+Pick one with the **Language** tile on the start screen, or under Settings or the
+Esc menu; each language is listed in its own name. The first time, the game
+uses your computer's language if it is one of these. The choice is saved in
+`language.txt` next to the accounts file.
+
+Translations live in `cpp/i18n.cpp`, one row per sentence, keyed by the English.
+To add a language, add it to `Lang` in `cpp/i18n.hpp`, give it a name and code
+in `cpp/i18n.cpp`, and add a column to every row (an empty string falls back to
+English). The fonts include Latin, Latin Extended-A and Cyrillic; other scripts
+need a font that has them. In multiplayer, match messages (kills, joins, the
+winner) come from the host, in the host's language.
+
 ## Controls
 
 | Key | On foot | Driving | In space |

@@ -160,6 +160,8 @@ int nextCodepoint(const char* s, int* bytes) {
 }
 
 int glyphIndex(const Font& f, int cp) {
+    // The game's fonts start with ASCII in order.
+    if (cp >= 32 && cp < 127 && cp - 32 < f.glyphCount && f.glyphs[cp - 32].value == cp) return cp - 32;
     int fallback = 0;
     for (int i = 0; i < f.glyphCount; ++i) {
         if (f.glyphs[i].value == cp) return i;

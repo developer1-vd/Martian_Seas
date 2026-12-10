@@ -1,0 +1,457 @@
+#include "i18n.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string_view>
+#include <unordered_map>
+
+#include "accounts.hpp"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
+int gLang = LANG_EN;
+
+namespace {
+
+const char* const kNames[LANG_COUNT] = {"English", "Español", "Français", "Deutsch", "Português", "Русский"};
+const char* const kCodes[LANG_COUNT] = {"en", "es", "fr", "de", "pt", "ru"};
+
+// English, Spanish, French, German, Portuguese (Brazil), Russian.
+// Proper names (guns, vehicles, places, planets, teams) are left as they are.
+using Row = const char* [LANG_COUNT];
+const Row kTable[] = {
+    // --- menus
+    {"a shooter on the red planet", "un shooter en el planeta rojo", "un jeu de tir sur la planète rouge", "ein Shooter auf dem roten Planeten",
+     "um jogo de tiro no planeta vermelho", "шутер на красной планете"},
+    {"Up/Down or mouse to choose    Enter select    Esc back", "Arriba/Abajo o ratón para elegir    Enter elegir    Esc volver",
+     "Haut/Bas ou souris pour choisir    Entrée valider    Échap retour", "Hoch/Runter oder Maus zum Wählen    Enter auswählen    Esc zurück",
+     "Cima/Baixo ou mouse para escolher    Enter selecionar    Esc voltar", "Вверх/Вниз или мышь — выбор    Enter — выбрать    Esc — назад"},
+    {"Type, then Enter    Esc cancel", "Escribe y pulsa Enter    Esc cancelar", "Tapez, puis Entrée    Échap annuler",
+     "Eingeben, dann Enter    Esc abbrechen", "Digite e tecle Enter    Esc cancelar", "Введите и нажмите Enter    Esc — отмена"},
+    {"Press any key", "Pulsa cualquier tecla", "Appuyez sur une touche", "Beliebige Taste drücken", "Pressione qualquer tecla",
+     "Нажмите любую клавишу"},
+    {"Back", "Volver", "Retour", "Zurück", "Voltar", "Назад"},
+    {"Language", "Idioma", "Langue", "Sprache", "Idioma", "Язык"},
+
+    // --- start screen
+    {"BATTLE THE BOTS", "COMBATE CONTRA BOTS", "AFFRONTEZ LES BOTS", "GEGEN BOTS KÄMPFEN", "LUTE CONTRA BOTS", "БОЙ С БОТАМИ"},
+    {"Free For All", "Todos contra todos", "Chacun pour soi", "Jeder gegen jeden", "Todos contra todos", "Каждый за себя"},
+    {"first to 15 kills", "gana quien llegue a 15 bajas", "le premier à 15 éliminations", "wer zuerst 15 Abschüsse hat", "o primeiro a 15 abates",
+     "до 15 убийств"},
+    {"Team Deathmatch", "Duelo por equipos", "Match à mort par équipe", "Team-Deathmatch", "Mata-mata em equipe", "Командный бой"},
+    {"Ares vs. Olympus, first to 30", "Ares contra Olympus, a 30", "Ares contre Olympus, en 30", "Ares gegen Olympus, bis 30",
+     "Ares x Olympus, até 30", "Ares против Olympus, до 30"},
+    {"Last Man Standing", "Último en pie", "Dernier survivant", "Last Man Standing", "Último sobrevivente", "Последний выживший"},
+    {"3 lives, last one wins", "3 vidas, gana el último", "3 vies, le dernier gagne", "3 Leben, der Letzte gewinnt", "3 vidas, o último vence",
+     "3 жизни, побеждает последний"},
+    {"MULTIPLAYER", "MULTIJUGADOR", "MULTIJOUEUR", "MEHRSPIELER", "MULTIJOGADOR", "СЕТЕВАЯ ИГРА"},
+    {"Host a game", "Crear partida", "Héberger une partie", "Spiel hosten", "Hospedar partida", "Создать игру"},
+    {"friends join, bots fill the rest", "se unen amigos, bots el resto", "vos amis viennent, des bots complètent",
+     "Freunde kommen, Bots füllen auf", "amigos entram, bots completam", "друзья заходят, остальные — боты"},
+    {"Join a game", "Unirse a una partida", "Rejoindre une partie", "Spiel beitreten", "Entrar em partida", "Присоединиться"},
+    {"connect to a host", "conectar con un anfitrión", "se connecter à un hôte", "mit einem Host verbinden", "conectar a um host",
+     "подключиться к хосту"},
+    {"EXPLORE", "EXPLORAR", "EXPLORER", "ERKUNDEN", "EXPLORAR", "ИССЛЕДОВАНИЕ"},
+    {"Explore Mars", "Explorar Marte", "Explorer Mars", "Mars erkunden", "Explorar Marte", "Исследовать Марс"},
+    {"landmarks, day and night", "lugares, día y noche", "sites, jour et nuit", "Orte, Tag und Nacht", "marcos, dia e noite", "места, день и ночь"},
+    {"Explore Space", "Explorar el espacio", "Explorer l'espace", "Weltall erkunden", "Explorar o espaço", "Исследовать космос"},
+    {"planets, moons, a black hole", "planetas, lunas, un agujero negro", "planètes, lunes, un trou noir", "Planeten, Monde, ein Schwarzes Loch",
+     "planetas, luas, um buraco negro", "планеты, луны, чёрная дыра"},
+    {"Log in", "Iniciar sesión", "Se connecter", "Anmelden", "Entrar", "Войти"},
+    {"Account", "Cuenta", "Compte", "Konto", "Conta", "Аккаунт"},
+    {"guest now: log in to save stats", "invitado: inicia sesión para guardar", "invité : connectez-vous pour garder vos stats",
+     "Gast: anmelden, um zu speichern", "convidado: entre para salvar", "гость: войдите, чтобы сохранять"},
+    {"signed in as {0}", "sesión de {0}", "connecté : {0}", "angemeldet als {0}", "conectado como {0}", "вы вошли как {0}"},
+    {"Settings", "Ajustes", "Paramètres", "Einstellungen", "Configurações", "Настройки"},
+    {"graphics, cameras, mouse", "gráficos, cámaras, ratón", "graphismes, caméras, souris", "Grafik, Kameras, Maus", "gráficos, câmeras, mouse",
+     "графика, камеры, мышь"},
+    {"Quit", "Salir", "Quitter", "Beenden", "Sair", "Выход"},
+    {"back to Earth", "de vuelta a la Tierra", "retour sur Terre", "zurück zur Erde", "de volta à Terra", "назад на Землю"},
+    {"Playing as a guest", "Jugando como invitado", "Partie en invité", "Du spielst als Gast", "Jogando como convidado", "Игра гостем"},
+    {"Signed in as {0}", "Sesión iniciada: {0}", "Connecté : {0}", "Angemeldet als {0}", "Conectado como {0}", "Вы вошли как {0}"},
+    {"Arrows or mouse to choose    Enter to start", "Flechas o ratón para elegir    Enter para empezar",
+     "Flèches ou souris pour choisir    Entrée pour lancer", "Pfeiltasten oder Maus zum Wählen    Enter zum Starten",
+     "Setas ou mouse para escolher    Enter para começar", "Стрелки или мышь — выбор    Enter — старт"},
+
+    // --- settings and pause
+    {"Resume", "Continuar", "Reprendre", "Weiter", "Continuar", "Продолжить"},
+    {"Camera", "Cámara", "Caméra", "Kamera", "Câmera", "Камера"},
+    {"Graphics", "Gráficos", "Graphismes", "Grafik", "Gráficos", "Графика"},
+    {"Ultra (4K supersampled)", "Ultra (supermuestreo 4K)", "Ultra (suréchantillonnage 4K)", "Ultra (4K-Supersampling)", "Ultra (supersampling 4K)",
+     "Ультра (суперсэмплинг 4K)"},
+    {"High", "Alta", "Élevée", "Hoch", "Alta", "Высокая"},
+    {"Standard", "Estándar", "Standard", "Standard", "Padrão", "Стандарт"},
+    {"Auto quality", "Calidad automática", "Qualité auto", "Automatische Qualität", "Qualidade automática", "Автокачество"},
+    {"Camera on foot", "Cámara a pie", "Caméra à pied", "Kamera zu Fuß", "Câmera a pé", "Камера пешком"},
+    {"Camera in space", "Cámara en el espacio", "Caméra dans l'espace", "Kamera im All", "Câmera no espaço", "Камера в космосе"},
+    {"Mouse speed", "Velocidad del ratón", "Vitesse de la souris", "Mausgeschwindigkeit", "Velocidade do mouse", "Скорость мыши"},
+    {"Invert mouse", "Invertir ratón", "Inverser la souris", "Maus invertieren", "Inverter mouse", "Инверсия мыши"},
+    {"Fullscreen", "Pantalla completa", "Plein écran", "Vollbild", "Tela cheia", "Полный экран"},
+    {"Show FPS", "Mostrar FPS", "Afficher les FPS", "FPS anzeigen", "Mostrar FPS", "Показывать FPS"},
+    {"on", "sí", "oui", "an", "sim", "вкл"},
+    {"off", "no", "non", "aus", "não", "выкл"},
+    {"Leave", "Abandonar partida", "Quitter la partie", "Spiel verlassen", "Sair da partida", "Покинуть игру"},
+    {"Paused", "En pausa", "Pause", "Pausiert", "Pausado", "Пауза"},
+    {"(V to change)", "(V para cambiar)", "(V pour changer)", "(V zum Wechseln)", "(V para trocar)", "(V — сменить)"},
+    {"First person", "Primera persona", "Première personne", "Ego-Perspektive", "Primeira pessoa", "От первого лица"},
+    {"Over the shoulder", "Sobre el hombro", "Par-dessus l'épaule", "Über die Schulter", "Sobre o ombro", "Из-за плеча"},
+    {"Chase", "Persecución", "Poursuite", "Verfolger", "Perseguição", "Сзади"},
+    {"Orbit", "Órbita", "Orbite", "Orbit", "Órbita", "Орбита"},
+    {"Top down", "Cenital", "Vue de dessus", "Von oben", "Visão de cima", "Сверху"},
+    {"Cockpit", "Cabina", "Cockpit", "Cockpit", "Cabine", "Кабина"},
+
+    // --- accounts
+    {"Log in to keep your stats", "Inicia sesión para guardar tus estadísticas", "Connectez-vous pour garder vos stats",
+     "Melde dich an, um deine Statistik zu speichern", "Entre para salvar suas estatísticas", "Войдите, чтобы сохранять статистику"},
+    {"Create account", "Crear cuenta", "Créer un compte", "Konto erstellen", "Criar conta", "Создать аккаунт"},
+    {"Play as guest", "Jugar como invitado", "Jouer en invité", "Als Gast spielen", "Jogar como convidado", "Играть как гость"},
+    {"Account name", "Nombre de la cuenta", "Nom du compte", "Kontoname", "Nome da conta", "Имя аккаунта"},
+    {"Pick an account name (3-12 letters, numbers, _ -)", "Elige un nombre de cuenta (3-12 letras, números, _ -)",
+     "Choisissez un nom de compte (3-12 lettres, chiffres, _ -)", "Wähle einen Kontonamen (3-12 Buchstaben, Ziffern, _ -)",
+     "Escolha um nome de conta (3-12 letras, números, _ -)", "Придумайте имя (3-12 латинских букв, цифр, _ -)"},
+    {"Password", "Contraseña", "Mot de passe", "Passwort", "Senha", "Пароль"},
+    {"Type the password again", "Escribe la contraseña otra vez", "Retapez le mot de passe", "Passwort wiederholen", "Digite a senha novamente",
+     "Введите пароль ещё раз"},
+    {"The passwords did not match.", "Las contraseñas no coinciden.", "Les mots de passe ne correspondent pas.",
+     "Die Passwörter stimmen nicht überein.", "As senhas não coincidem.", "Пароли не совпадают."},
+    {"Account created. Welcome, {0}!", "Cuenta creada. ¡Te damos la bienvenida, {0}!", "Compte créé. Bienvenue, {0} !",
+     "Konto erstellt. Willkommen, {0}!", "Conta criada. Boas-vindas, {0}!", "Аккаунт создан. Добро пожаловать, {0}!"},
+    {"Playing as a guest - nothing is saved", "Jugando como invitado: no se guarda nada", "Partie en invité : rien n'est enregistré",
+     "Du spielst als Gast - nichts wird gespeichert", "Jogando como convidado: nada é salvo", "Игра гостем — ничего не сохраняется"},
+    {"Log in or create an account", "Inicia sesión o crea una cuenta", "Se connecter ou créer un compte", "Anmelden oder Konto erstellen",
+     "Entrar ou criar uma conta", "Войти или создать аккаунт"},
+    {"Account: {0}", "Cuenta: {0}", "Compte : {0}", "Konto: {0}", "Conta: {0}", "Аккаунт: {0}"},
+    {"My stats", "Mis estadísticas", "Mes stats", "Meine Statistik", "Minhas estatísticas", "Моя статистика"},
+    {"Change password", "Cambiar contraseña", "Changer le mot de passe", "Passwort ändern", "Alterar senha", "Сменить пароль"},
+    {"Log out", "Cerrar sesión", "Se déconnecter", "Abmelden", "Sair da conta", "Выйти из аккаунта"},
+    {"Delete account", "Eliminar cuenta", "Supprimer le compte", "Konto löschen", "Excluir conta", "Удалить аккаунт"},
+    {"Could not read your account.", "No se pudo leer tu cuenta.", "Impossible de lire votre compte.", "Dein Konto konnte nicht gelesen werden.",
+     "Não foi possível ler sua conta.", "Не удалось прочитать аккаунт."},
+    {"Stats for {0}", "Estadísticas de {0}", "Stats de {0}", "Statistik von {0}", "Estatísticas de {0}", "Статистика: {0}"},
+    {"Matches played", "Partidas jugadas", "Parties jouées", "Gespielte Matches", "Partidas jogadas", "Сыграно матчей"},
+    {"Matches won", "Partidas ganadas", "Parties gagnées", "Gewonnene Matches", "Partidas vencidas", "Выиграно матчей"},
+    {"Kills", "Bajas", "Éliminations", "Abschüsse", "Abates", "Убийства"},
+    {"Deaths", "Muertes", "Morts", "Tode", "Mortes", "Смерти"},
+    {"Kill/death ratio", "Relación bajas/muertes", "Ratio éliminations/morts", "K/D-Verhältnis", "Proporção abates/mortes",
+     "Соотношение убийств и смертей"},
+    {"Landmarks found", "Lugares descubiertos", "Sites découverts", "Entdeckte Orte", "Marcos encontrados", "Найдено мест"},
+    {"Worlds visited", "Mundos visitados", "Mondes visités", "Besuchte Welten", "Mundos visitados", "Посещено миров"},
+    {"Time played", "Tiempo jugado", "Temps de jeu", "Spielzeit", "Tempo jogado", "Время в игре"},
+    {"Current password", "Contraseña actual", "Mot de passe actuel", "Aktuelles Passwort", "Senha atual", "Текущий пароль"},
+    {"New password", "Nueva contraseña", "Nouveau mot de passe", "Neues Passwort", "Nova senha", "Новый пароль"},
+    {"New password again", "Repite la nueva contraseña", "Retapez le nouveau mot de passe", "Neues Passwort wiederholen", "Repita a nova senha",
+     "Повторите новый пароль"},
+    {"The new passwords did not match.", "Las contraseñas nuevas no coinciden.", "Les nouveaux mots de passe ne correspondent pas.",
+     "Die neuen Passwörter stimmen nicht überein.", "As novas senhas não coincidem.", "Новые пароли не совпадают."},
+    {"Password changed.", "Contraseña cambiada.", "Mot de passe changé.", "Passwort geändert.", "Senha alterada.", "Пароль изменён."},
+    {"Type your password to delete {0} for good", "Escribe tu contraseña para borrar {0} para siempre",
+     "Tapez votre mot de passe pour supprimer {0} définitivement", "Passwort eingeben, um {0} endgültig zu löschen",
+     "Digite sua senha para excluir {0} de vez", "Введите пароль, чтобы навсегда удалить {0}"},
+    {"Account deleted.", "Cuenta eliminada.", "Compte supprimé.", "Konto gelöscht.", "Conta excluída.", "Аккаунт удалён."},
+    {"Name must be 3 to 12 characters.", "El nombre debe tener de 3 a 12 caracteres.", "Le nom doit faire 3 à 12 caractères.",
+     "Der Name muss 3 bis 12 Zeichen lang sein.", "O nome deve ter de 3 a 12 caracteres.", "Имя должно быть от 3 до 12 символов."},
+    {"Use only letters, numbers, _ and -.", "Usa solo letras, números, _ y -.", "Uniquement des lettres, chiffres, _ et -.",
+     "Nur Buchstaben, Ziffern, _ und -.", "Use apenas letras, números, _ e -.", "Только латинские буквы, цифры, _ и -."},
+    {"That name is reserved.", "Ese nombre está reservado.", "Ce nom est réservé.", "Dieser Name ist reserviert.", "Esse nome é reservado.",
+     "Это имя зарезервировано."},
+    {"Password must be at least 4 characters.", "La contraseña debe tener al menos 4 caracteres.", "Le mot de passe doit faire au moins 4 caractères.",
+     "Das Passwort muss mindestens 4 Zeichen lang sein.", "A senha deve ter pelo menos 4 caracteres.", "Пароль должен быть не короче 4 символов."},
+    {"That name is taken.", "Ese nombre ya está en uso.", "Ce nom est déjà pris.", "Dieser Name ist vergeben.", "Esse nome já está em uso.",
+     "Это имя занято."},
+    {"Wrong name or password.", "Nombre o contraseña incorrectos.", "Nom ou mot de passe incorrect.", "Falscher Name oder falsches Passwort.",
+     "Nome ou senha incorretos.", "Неверное имя или пароль."},
+    {"Account not found.", "Cuenta no encontrada.", "Compte introuvable.", "Konto nicht gefunden.", "Conta não encontrada.", "Аккаунт не найден."},
+    {"Current password is wrong.", "La contraseña actual es incorrecta.", "Le mot de passe actuel est incorrect.", "Das aktuelle Passwort ist falsch.",
+     "A senha atual está incorreta.", "Текущий пароль неверен."},
+    {"New password must be at least 4 characters.", "La nueva contraseña debe tener al menos 4 caracteres.",
+     "Le nouveau mot de passe doit faire au moins 4 caractères.", "Das neue Passwort muss mindestens 4 Zeichen lang sein.",
+     "A nova senha deve ter pelo menos 4 caracteres.", "Новый пароль должен быть не короче 4 символов."},
+    {"Wrong password.", "Contraseña incorrecta.", "Mot de passe incorrect.", "Falsches Passwort.", "Senha incorreta.", "Неверный пароль."},
+    {"could not read {0}", "no se pudo leer {0}", "impossible de lire {0}", "{0} konnte nicht gelesen werden", "não foi possível ler {0}",
+     "не удалось прочитать {0}"},
+    {"could not write {0}", "no se pudo escribir {0}", "impossible d'écrire {0}", "{0} konnte nicht geschrieben werden", "não foi possível gravar {0}",
+     "не удалось записать {0}"},
+    {"could not save {0}", "no se pudo guardar {0}", "impossible d'enregistrer {0}", "{0} konnte nicht gespeichert werden",
+     "não foi possível salvar {0}", "не удалось сохранить {0}"},
+
+    // --- starting a game
+    {"Anywhere - a random spot", "Cualquier sitio: un punto al azar", "N'importe où : un lieu au hasard", "Irgendwo - ein zufälliger Ort",
+     "Qualquer lugar: um ponto aleatório", "Где угодно — случайная точка"},
+    {"any latitude and longitude on the planet", "cualquier latitud y longitud del planeta", "n'importe quelle latitude et longitude",
+     "beliebige Breite und Länge auf dem Planeten", "qualquer latitude e longitude do planeta", "любая широта и долгота планеты"},
+    {"Where on Mars?", "¿Dónde en Marte?", "Où sur Mars ?", "Wo auf dem Mars?", "Onde em Marte?", "Где на Марсе?"},
+    {"Landing on Mars...", "Aterrizando en Marte...", "Atterrissage sur Mars...", "Landung auf dem Mars...", "Pousando em Marte...",
+     "Посадка на Марс..."},
+    {"Building the arena...", "Construyendo la arena...", "Construction de l'arène...", "Die Arena wird gebaut...", "Construindo a arena...",
+     "Строим арену..."},
+    {"Landed at {0} - {1}", "Aterrizaje en {0}: {1}", "Atterrissage : {0} - {1}", "Gelandet: {0} - {1}", "Pouso em {0}: {1}", "Посадка: {0} — {1}"},
+    {"Battle at {0} - {1}", "Batalla en {0}: {1}", "Bataille : {0} - {1}", "Schlacht: {0} - {1}", "Batalha em {0}: {1}", "Битва: {0} — {1}"},
+    {"Touchdown on Mars!", "¡Aterrizaje en Marte!", "Atterrissage sur Mars !", "Aufgesetzt auf dem Mars!", "Pouso em Marte!", "Посадка на Марс!"},
+    {"Your name in this game", "Tu nombre en esta partida", "Votre nom dans cette partie", "Dein Name in diesem Spiel", "Seu nome nesta partida",
+     "Ваше имя в этой игре"},
+    {"Host - pick a mode", "Crear partida: elige un modo", "Héberger : choisissez un mode", "Hosten - Modus wählen", "Hospedar: escolha um modo",
+     "Создать игру — выберите режим"},
+    {"Port", "Puerto", "Port", "Port", "Porta", "Порт"},
+    {"Host address", "Dirección del anfitrión", "Adresse de l'hôte", "Host-Adresse", "Endereço do host", "Адрес хоста"},
+    {"Generating the solar system...", "Generando el sistema solar...", "Génération du système solaire...", "Das Sonnensystem entsteht...",
+     "Gerando o sistema solar...", "Создаём солнечную систему..."},
+
+    // --- multiplayer
+    {"Could not host on port {0}: {1}", "No se pudo abrir la partida en el puerto {0}: {1}", "Impossible d'héberger sur le port {0} : {1}",
+     "Hosten auf Port {0} fehlgeschlagen: {1}", "Não foi possível hospedar na porta {0}: {1}", "Не удалось открыть игру на порту {0}: {1}"},
+    {"Server up - friends can join now", "Servidor listo: tus amigos ya pueden unirse", "Serveur prêt : vos amis peuvent rejoindre",
+     "Server läuft - Freunde können jetzt beitreten", "Servidor no ar: amigos já podem entrar", "Сервер запущен — друзья могут подключаться"},
+    {"Hosting on port {0}", "Partida en el puerto {0}", "Hébergé sur le port {0}", "Host auf Port {0}", "Hospedando na porta {0}", "Игра на порту {0}"},
+    {"(others join at {0})", "(los demás se unen en {0})", "(les autres rejoignent sur {0})", "(andere verbinden sich mit {0})", "(outros entram em {0})",
+     "(адрес для подключения: {0})"},
+    {"people {0}   bots {1}", "personas {0}   bots {1}", "joueurs {0}   bots {1}", "Menschen {0}   Bots {1}", "pessoas {0}   bots {1}",
+     "людей {0}   ботов {1}"},
+    {"Connecting to {0} ...", "Conectando con {0} ...", "Connexion à {0} ...", "Verbinde mit {0} ...", "Conectando a {0} ...", "Подключение к {0} ..."},
+    {"Could not connect: {0}", "No se pudo conectar: {0}", "Connexion impossible : {0}", "Verbindung fehlgeschlagen: {0}",
+     "Não foi possível conectar: {0}", "Не удалось подключиться: {0}"},
+    {"That game is full.", "Esa partida está llena.", "Cette partie est pleine.", "Das Spiel ist voll.", "Essa partida está cheia.",
+     "Эта игра заполнена."},
+    {"No answer from the host.", "El anfitrión no responde.", "L'hôte ne répond pas.", "Keine Antwort vom Host.", "O host não respondeu.",
+     "Хост не отвечает."},
+    {"Lost connection to the host.", "Se perdió la conexión con el anfitrión.", "Connexion à l'hôte perdue.", "Verbindung zum Host verloren.",
+     "Conexão com o host perdida.", "Связь с хостом потеряна."},
+    {"Connected to {0}", "Conectado a {0}", "Connecté à {0}", "Verbunden mit {0}", "Conectado a {0}", "Подключено к {0}"},
+    {"Waiting for the host...", "Esperando al anfitrión...", "En attente de l'hôte...", "Warte auf den Host...", "Aguardando o host...",
+     "Ожидание хоста..."},
+
+    // --- HUD
+    {"WINGSUIT", "TRAJE ALADO", "WINGSUIT", "WINGSUIT", "WINGSUIT", "ВИНГСЬЮТ"},
+    {"JETPACK", "JETPACK", "JETPACK", "JETPACK", "JETPACK", "ДЖЕТПАК"},
+    {"alt {0} m", "alt. {0} m", "alt. {0} m", "Höhe {0} m", "alt. {0} m", "выс. {0} м"},
+    {"Lives", "Vidas", "Vies", "Leben", "Vidas", "Жизни"},
+    {"Leader {0}  {1}/{2}", "Líder {0}  {1}/{2}", "En tête : {0}  {1}/{2}", "Führung: {0}  {1}/{2}", "Líder {0}  {1}/{2}", "Лидер {0}  {1}/{2}"},
+    {"Ares {0} - {1} Olympus   (to {2}, you are {3})", "Ares {0} - {1} Olympus   (a {2}, tu equipo: {3})",
+     "Ares {0} - {1} Olympus   (en {2}, votre équipe : {3})", "Ares {0} - {1} Olympus   (bis {2}, dein Team: {3})",
+     "Ares {0} - {1} Olympus   (até {2}, sua equipe: {3})", "Ares {0} - {1} Olympus   (до {2}, ваша команда: {3})"},
+    {"Standing {0}", "En pie: {0}", "Encore debout : {0}", "Noch dabei: {0}", "De pé: {0}", "В строю: {0}"},
+    {"W/S throttle  A/D turn  Space up  Ctrl down  F get out", "W/S acelerar  A/D girar  Espacio subir  Ctrl bajar  F salir",
+     "W/S gaz  A/D tourner  Espace monter  Ctrl descendre  F sortir", "W/S Schub  A/D drehen  Leertaste hoch  Strg runter  F aussteigen",
+     "W/S acelerar  A/D virar  Espaço subir  Ctrl descer  F sair", "W/S тяга  A/D поворот  Пробел вверх  Ctrl вниз  F выйти"},
+    {"W/S drive  A/D steer  Ctrl handbrake  F get out", "W/S conducir  A/D girar  Ctrl freno de mano  F salir",
+     "W/S rouler  A/D diriger  Ctrl frein à main  F sortir", "W/S fahren  A/D lenken  Strg Handbremse  F aussteigen",
+     "W/S dirigir  A/D virar  Ctrl freio de mão  F sair", "W/S ехать  A/D руль  Ctrl ручник  F выйти"},
+    {"Riding along - shoot away!  F get out", "De pasajero: ¡a disparar!  F salir", "Passager : tirez à volonté !  F sortir",
+     "Mitfahrer - Feuer frei!  F aussteigen", "De carona: pode atirar!  F sair", "Вы пассажир — стреляйте!  F выйти"},
+    {"F  drive the {0}", "F  conducir: {0}", "F  conduire : {0}", "F  {0} fahren", "F  dirigir: {0}", "F  сесть за руль: {0}"},
+    {"F  ride in the {0}", "F  subir: {0}", "F  monter : {0}", "F  in {0} mitfahren", "F  entrar: {0}", "F  сесть в {0}"},
+    {"G  open the wingsuit", "G  abrir el traje alado", "G  ouvrir la wingsuit", "G  Wingsuit öffnen", "G  abrir o wingsuit", "G  раскрыть вингсьют"},
+    {"Look down: dive for speed   Look up: climb   Turn to steer   Space: rocket boost   G: close",
+     "Mira abajo: picado   Mira arriba: subir   Gira para dirigir   Espacio: impulso   G: cerrar",
+     "Regard en bas : piqué   Regard en haut : montée   Tournez pour diriger   Espace : boost   G : fermer",
+     "Nach unten: Sturzflug   Nach oben: steigen   Drehen zum Lenken   Leertaste: Raketenschub   G: schließen",
+     "Olhe para baixo: mergulho   Olhe para cima: subida   Vire para guiar   Espaço: impulso   G: fechar",
+     "Взгляд вниз: пике   Вверх: набор высоты   Поворот: руление   Пробел: ускорение   G: сложить"},
+    {"U  launch the lander into space!", "U  ¡lanza el módulo al espacio!", "U  lancez l'atterrisseur dans l'espace !", "U  Lander ins All starten!",
+     "U  lance o módulo ao espaço!", "U  запустить модуль в космос!"},
+    {"ELIMINATED - spectating", "ELIMINADO: de espectador", "ÉLIMINÉ : spectateur", "AUSGESCHIEDEN - Zuschauer", "ELIMINADO: assistindo",
+     "ВЫБЫЛИ — наблюдение"},
+    {"You were taken out by {0}", "Te eliminó {0}", "Éliminé par {0}", "Erwischt von {0}", "Você foi abatido por {0}", "Вас сразил {0}"},
+    {"You died", "Has muerto", "Vous êtes mort", "Du bist gestorben", "Você morreu", "Вы погибли"},
+    {"Back in {0}", "Vuelves en {0}", "Retour dans {0}", "Zurück in {0}", "Volta em {0}", "Возрождение через {0}"},
+    {"Next match in {0}", "Siguiente partida en {0}", "Prochaine partie dans {0}", "Nächstes Match in {0}", "Próxima partida em {0}",
+     "Следующий матч через {0}"},
+    {"NAME", "NOMBRE", "NOM", "NAME", "NOME", "ИМЯ"},
+    {"TEAM", "EQUIPO", "ÉQUIPE", "TEAM", "EQUIPE", "КОМАНДА"},
+    {"LIVES", "VIDAS", "VIES", "LEBEN", "VIDAS", "ЖИЗНИ"},
+    {"(bot)", "(bot)", "(bot)", "(Bot)", "(bot)", "(бот)"},
+    {"Discovered {0}/{1}", "Descubierto {0}/{1}", "Découvert {0}/{1}", "Entdeckt {0}/{1}", "Descoberto {0}/{1}", "Найдено {0}/{1}"},
+    {"Sol {0}", "Sol {0}", "Sol {0}", "Sol {0}", "Sol {0}", "Сол {0}"},
+    {"Signal  {0} m", "Señal  {0} m", "Signal  {0} m", "Signal  {0} m", "Sinal  {0} m", "Сигнал  {0} м"},
+    {"Everything on this map found!", "¡Has encontrado todo en este mapa!", "Tout a été trouvé sur cette carte !", "Alles auf dieser Karte gefunden!",
+     "Tudo neste mapa foi encontrado!", "На этой карте найдено всё!"},
+    {"WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu",
+     "WASD mover  Ratón mirar  Espacio saltar/jetpack  G traje alado  F vehículos  V cámara  Esc menú",
+     "WASD bouger  Souris regarder  Espace sauter/jetpack  G wingsuit  F véhicules  V caméra  Échap menu",
+     "WASD bewegen  Maus umsehen  Leertaste springen/Jetpack  G Wingsuit  F Fahrzeuge  V Kamera  Esc Menü",
+     "WASD mover  Mouse olhar  Espaço pular/jetpack  G wingsuit  F veículos  V câmera  Esc menu",
+     "WASD ходьба  Мышь обзор  Пробел прыжок/ранец  G вингсьют  F транспорт  V камера  Esc меню"},
+    {"WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu",
+     "WASD mover  Ratón apuntar  Clic disparar  Espacio saltar/jetpack  G traje alado  F vehículos  1-9/rueda armas  V cámara  Tab puntos  Esc menú",
+     "WASD bouger  Souris viser  Clic tirer  Espace sauter/jetpack  G wingsuit  F véhicules  1-9/molette armes  V caméra  Tab scores  Échap menu",
+     "WASD bewegen  Maus zielen  Klick feuern  Leertaste springen/Jetpack  G Wingsuit  F Fahrzeuge  1-9/Mausrad Waffen  V Kamera  Tab Punkte  Esc Menü",
+     "WASD mover  Mouse mirar  Clique atirar  Espaço pular/jetpack  G wingsuit  F veículos  1-9/roda armas  V câmera  Tab placar  Esc menu",
+     "WASD ходьба  Мышь прицел  Клик огонь  Пробел прыжок/ранец  G вингсьют  F транспорт  1-9/колесо оружие  V камера  Tab счёт  Esc меню"},
+    {"Speed {0}", "Velocidad {0}", "Vitesse {0}", "Tempo {0}", "Velocidade {0}", "Скорость {0}"},
+    {"Nearest {0}", "Más cercano: {0}", "Plus proche : {0}", "Nächstes: {0}", "Mais próximo: {0}", "Ближайшее: {0}"},
+    {"Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land",
+     "Ratón dirigir  W/S empuje  Shift turbo  A/D girar  Espacio frenar  Alt derrapar  V cámara  Esc menú    Vuela hacia Marte para aterrizar",
+     "Souris diriger  W/S poussée  Maj boost  A/D tourner  Espace freiner  Alt dérive  V caméra  Échap menu    Foncez sur Mars pour atterrir",
+     "Maus steuern  W/S Schub  Umschalt Boost  A/D drehen  Leertaste bremsen  Alt driften  V Kamera  Esc Menü    Zum Landen auf den Mars zufliegen",
+     "Mouse guiar  W/S empuxo  Shift turbo  A/D virar  Espaço frear  Alt derivar  V câmera  Esc menu    Voe até Marte para pousar",
+     "Мышь руль  W/S тяга  Shift ускорение  A/D поворот  Пробел тормоз  Alt дрейф  V камера  Esc меню    Летите к Марсу для посадки"},
+
+    // --- game modes and places
+    {"Uncharted ground", "Terreno inexplorado", "Terre inconnue", "Unerforschtes Gelände", "Terreno inexplorado", "Неизведанная земля"},
+    {"frozen polar ground", "suelo polar helado", "sol polaire gelé", "gefrorener Polarboden", "solo polar congelado", "мёрзлая полярная земля"},
+    {"somewhere nobody has walked before", "un lugar que nadie ha pisado", "un lieu où personne n'a jamais marché", "wo noch niemand gegangen ist",
+     "um lugar que ninguém pisou", "место, где ещё никто не ходил"},
+    {"an old lake bed ringed by crater walls", "un antiguo lecho de lago rodeado de paredes de cráter", "un ancien lit de lac cerclé de parois de cratère",
+     "ein altes Seebett, umringt von Kraterwänden", "um antigo leito de lago cercado por paredes de cratera", "древнее дно озера в кольце стен кратера"},
+    {"Mount Sharp rises in layered terraces", "el monte Sharp se alza en terrazas", "le mont Sharp s'élève en terrasses", "Mount Sharp ragt in Terrassen auf",
+     "o monte Sharp ergue-se em terraços", "гора Шарп поднимается террасами"},
+    {"a canyon deeper than any on Earth", "un cañón más profundo que cualquiera de la Tierra", "un canyon plus profond que tous ceux de la Terre",
+     "ein Canyon, tiefer als jeder auf der Erde", "um cânion mais fundo que qualquer um da Terra", "каньон глубже любого на Земле"},
+    {"lava slopes of the biggest volcano known", "laderas de lava del mayor volcán conocido", "les pentes de lave du plus grand volcan connu",
+     "Lavahänge des größten bekannten Vulkans", "encostas de lava do maior vulcão conhecido", "лавовые склоны крупнейшего известного вулкана"},
+    {"a vast low basin of drifting dunes", "una vasta cuenca de dunas errantes", "un vaste bassin de dunes mouvantes", "ein weites Becken voller Wanderdünen",
+     "uma vasta bacia de dunas errantes", "огромная низина с кочующими дюнами"},
+    {"flat plains peppered with craters", "llanuras salpicadas de cráteres", "des plaines criblées de cratères", "flache Ebenen voller Krater",
+     "planícies salpicadas de crateras", "равнины, усеянные кратерами"},
+    {"a maze of collapsed valleys", "un laberinto de valles hundidos", "un labyrinthe de vallées effondrées", "ein Labyrinth eingestürzter Täler",
+     "um labirinto de vales desabados", "лабиринт обрушившихся долин"},
+    {"layered ice and frozen dust", "hielo en capas y polvo helado", "glace en couches et poussière gelée", "geschichtetes Eis und gefrorener Staub",
+     "gelo em camadas e poeira congelada", "слоистый лёд и мёрзлая пыль"},
+
+    // --- match feed
+    {"{0} vaporized {1}", "{0} vaporizó a {1}", "{0} a vaporisé {1}", "{0} hat {1} verdampft", "{0} vaporizou {1}", "{0} испарил {1}"},
+    {"{0} zapped {1}", "{0} electrocutó a {1}", "{0} a foudroyé {1}", "{0} hat {1} gegrillt", "{0} eletrocutou {1}", "{0} прошил {1}"},
+    {"{0} blasted {1}", "{0} reventó a {1}", "{0} a explosé {1}", "{0} hat {1} weggepustet", "{0} detonou {1}", "{0} взорвал {1}"},
+    {"{0} dusted {1}", "{0} hizo polvo a {1}", "{0} a réduit {1} en poussière", "{0} hat {1} zu Staub gemacht", "{0} transformou {1} em pó",
+     "{0} стёр в пыль {1}"},
+    {"{0} fried {1}", "{0} frió a {1}", "{0} a frit {1}", "{0} hat {1} gebraten", "{0} fritou {1}", "{0} зажарил {1}"},
+    {"{0} melted {1}", "{0} derritió a {1}", "{0} a fait fondre {1}", "{0} hat {1} geschmolzen", "{0} derreteu {1}", "{0} расплавил {1}"},
+    {"{0} ran over {1}", "{0} atropelló a {1}", "{0} a écrasé {1}", "{0} hat {1} überfahren", "{0} atropelou {1}", "{0} переехал {1}"},
+    {"{0} is out!", "¡{0} queda fuera!", "{0} est éliminé !", "{0} ist raus!", "{0} está fora!", "{0} выбывает!"},
+    {"{0} wins with {1} kills!", "¡{0} gana con {1} bajas!", "{0} gagne avec {1} éliminations !", "{0} gewinnt mit {1} Abschüssen!",
+     "{0} vence com {1} abates!", "{0} побеждает, убийств: {1}!"},
+    {"It's a draw!", "¡Empate!", "Égalité !", "Unentschieden!", "Empate!", "Ничья!"},
+    {"Team {0} wins!", "¡Gana el equipo {0}!", "L'équipe {0} gagne !", "Team {0} gewinnt!", "A equipe {0} vence!", "Команда {0} побеждает!"},
+    {"{0} is the last one standing!", "¡{0} es el último en pie!", "{0} est le dernier survivant !", "{0} ist als Letzter übrig!",
+     "{0} é o último sobrevivente!", "{0} — последний выживший!"},
+    {"Time! {0} wins.", "¡Tiempo! Gana {0}.", "Temps écoulé ! {0} gagne.", "Zeit! {0} gewinnt.", "Tempo! {0} vence.", "Время! Побеждает {0}."},
+    {"{0} picked up the {1}", "{0} cogió: {1}", "{0} a ramassé : {1}", "{0} hat {1} aufgehoben", "{0} pegou: {1}", "{0} подобрал {1}"},
+    {"Discovered: {0}", "Descubierto: {0}", "Découvert : {0}", "Entdeckt: {0}", "Descoberto: {0}", "Найдено: {0}"},
+    {"{0} joined", "{0} se ha unido", "{0} a rejoint la partie", "{0} ist beigetreten", "{0} entrou", "{0} подключился"},
+    {"{0} left", "{0} se ha ido", "{0} est parti", "{0} hat das Spiel verlassen", "{0} saiu", "{0} вышел"},
+    {"{0} flew into a wall", "{0} se estrelló contra un muro", "{0} s'est écrasé contre un mur", "{0} ist gegen eine Wand geflogen",
+     "{0} voou contra uma parede", "{0} влетел в стену"},
+    {"{0} hit the ground too hard", "{0} se dio un golpe demasiado fuerte contra el suelo", "{0} a heurté le sol trop fort",
+     "{0} ist zu hart aufgeschlagen", "{0} bateu no chão com força demais", "{0} слишком жёстко приземлился"},
+    {"{0} is driving the {1}", "{0} conduce: {1}", "{0} conduit : {1}", "{0} fährt {1}", "{0} está dirigindo: {1}", "{0} за рулём: {1}"},
+    {"{0} hopped in the {1}", "{0} se subió: {1}", "{0} est monté : {1}", "{0} ist in {1} eingestiegen", "{0} entrou: {1}", "{0} сел в {1}"},
+    {"{0} wrecked a {1}", "{0} destrozó: {1}", "{0} a détruit : {1}", "{0} hat {1} zerstört", "{0} destruiu: {1}", "{0} разбил {1}"},
+
+    // --- space
+    {"Hard landing on Mars!", "¡Aterrizaje forzoso en Marte!", "Atterrissage brutal sur Mars !", "Harte Landung auf dem Mars!",
+     "Pouso forçado em Marte!", "Жёсткая посадка на Марс!"},
+    {"Touchdown on Mars.", "Aterrizaje en Marte.", "Atterrissage sur Mars.", "Aufgesetzt auf dem Mars.", "Pouso em Marte.", "Посадка на Марс."},
+    {"Too hot! Shields pushed you back.", "¡Demasiado calor! Los escudos te han repelido.", "Trop chaud ! Les boucliers vous ont repoussé.",
+     "Zu heiß! Die Schilde haben dich zurückgestoßen.", "Quente demais! Os escudos te empurraram.", "Слишком жарко! Щиты отбросили вас."},
+    {"Spaghettified! The ship rebuilt you near Mars.", "¡Espaguetizado! La nave te reconstruyó cerca de Marte.",
+     "Spaghettifié ! Le vaisseau vous a reconstruit près de Mars.", "Spaghettifiziert! Das Schiff hat dich beim Mars neu zusammengesetzt.",
+     "Espaguetificado! A nave te reconstruiu perto de Marte.", "Спагеттификация! Корабль восстановил вас у Марса."},
+    {"Bonk! You bumped into {0}.", "¡Bonk! Chocaste con {0}.", "Bonk ! Vous avez percuté {0}.", "Bonk! Du bist gegen {0} gestoßen.",
+     "Bonk! Você bateu em {0}.", "Бум! Вы врезались в {0}."},
+};
+
+const std::unordered_map<std::string_view, const Row*>& table() {
+    static const std::unordered_map<std::string_view, const Row*> map = [] {
+        std::unordered_map<std::string_view, const Row*> m;
+        for (const Row& r : kTable) m.emplace(r[0], &r);
+        return m;
+    }();
+    return map;
+}
+
+int fromCode(const std::string& s) {
+    for (int i = 0; i < LANG_COUNT; ++i)
+        if (s.size() >= 2 && s.compare(0, 2, kCodes[i]) == 0) return i;
+    return -1;
+}
+
+std::string settingsFile() { return dataDir() + "/language.txt"; }
+
+}  // namespace
+
+const char* langName(int lang) { return lang >= 0 && lang < LANG_COUNT ? kNames[lang] : kNames[0]; }
+
+int systemLanguage() {
+#if defined(_WIN32)
+    switch (GetUserDefaultUILanguage() & 0x3ff) {  // the primary language id
+        case 0x0a: return LANG_ES;
+        case 0x0c: return LANG_FR;
+        case 0x07: return LANG_DE;
+        case 0x16: return LANG_PT;
+        case 0x19: return LANG_RU;
+        default: return LANG_EN;
+    }
+#elif defined(__APPLE__)
+    int found = LANG_EN;
+    if (CFArrayRef langs = CFLocaleCopyPreferredLanguages()) {
+        if (CFArrayGetCount(langs) > 0) {
+            char buf[16] = {0};
+            if (CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), buf, sizeof buf, kCFStringEncodingUTF8)) {
+                int l = fromCode(buf);
+                if (l >= 0) found = l;
+            }
+        }
+        CFRelease(langs);
+    }
+    return found;
+#else
+    for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* v = std::getenv(var);
+        if (v && *v) {
+            int l = fromCode(v);
+            return l >= 0 ? l : LANG_EN;
+        }
+    }
+    return LANG_EN;
+#endif
+}
+
+void loadLanguage() {
+    std::ifstream in(settingsFile());
+    std::string code;
+    if (in >> code) {
+        int l = fromCode(code);
+        if (l >= 0) { gLang = l; return; }
+    }
+    gLang = systemLanguage();
+}
+
+void saveLanguage() {
+    makeDirs(dataDir());
+    std::ofstream out(settingsFile(), std::ios::trunc);
+    out << kCodes[gLang] << "\n";
+}
+
+const char* tr(const char* english) {
+    if (gLang == LANG_EN || !english) return english;
+    auto it = table().find(english);
+    if (it == table().end()) return english;
+    const char* t = (*it->second)[gLang];
+    return t && *t ? t : english;
+}
+
+std::string trf(const char* english, std::initializer_list<std::string> args) {
+    // One pass, so text inside an argument (a player's name) is never treated as a {n}.
+    const std::string pattern = tr(english);
+    std::string out;
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] == '{' && i + 2 < pattern.size() && pattern[i + 1] >= '0' && pattern[i + 1] <= '9' && pattern[i + 2] == '}') {
+            size_t n = size_t(pattern[i + 1] - '0');
+            if (n < args.size()) out += *(args.begin() + n);
+            i += 2;
+        } else {
+            out += pattern[i];
+        }
+    }
+    return out;
+}

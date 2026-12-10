@@ -1,3 +1,4 @@
+#include "i18n.hpp"
 #include "accounts.hpp"
 
 #include <algorithm>
@@ -196,12 +197,16 @@ std::string sha256Hex(const std::string& data) {
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
-AccountStore::AccountStore() {
-    if (const char* custom = std::getenv("MARTIAN_SEAS_HOME")) dir_ = custom;
+std::string dataDir() {
+    if (const char* custom = std::getenv("MARTIAN_SEAS_HOME")) return custom;
 #if defined(_WIN32)
-    else if (const char* app = std::getenv("APPDATA")) dir_ = std::string(app) + "/MartianSeas";
+    if (const char* app = std::getenv("APPDATA")) return std::string(app) + "/MartianSeas";
 #endif
-    else dir_ = std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.martian_seas";
+    return std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.martian_seas";
+}
+
+AccountStore::AccountStore() {
+    dir_ = dataDir();
     path_ = dir_ + "/accounts.tsv";
 }
 
@@ -239,7 +244,7 @@ bool AccountStore::load(std::string& err) {
         a.stats.planets = splitSet(f[9]);
         accounts_.push_back(a);
     }
-    if (in.bad()) { err = "could not read " + path_; return false; }
+    if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
     return true;
 }
 
@@ -248,7 +253,7 @@ bool AccountStore::save(std::string& err) const {
     std::string tmp = path_ + ".tmp";
     {
         std::ofstream out(tmp, std::ios::trunc);
-        if (!out) { err = "could not write " + tmp; return false; }
+        if (!out) { err = trf("could not write {0}", {tmp}); return false; }
         out << "# Martian Seas accounts. Passwords are stored only as salted hashes.\n";
         for (auto& a : accounts_) {
             char nums[128];
@@ -257,26 +262,26 @@ bool AccountStore::save(std::string& err) const {
             out << a.name << '\t' << a.salt << '\t' << a.hash << '\t' << nums << '\t' << joinSet(a.stats.landmarks) << '\t'
                 << joinSet(a.stats.planets) << '\n';
         }
-        if (!out) { err = "could not write " + tmp; return false; }
+        if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
 #if defined(_WIN32)
-    if (!MoveFileExA(tmp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING)) { err = "could not save " + path_; return false; }
+    if (!MoveFileExA(tmp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING)) { err = trf("could not save {0}", {path_}); return false; }
 #else
     chmod(tmp.c_str(), 0600);
-    if (std::rename(tmp.c_str(), path_.c_str()) != 0) { err = "could not save " + path_; return false; }
+    if (std::rename(tmp.c_str(), path_.c_str()) != 0) { err = trf("could not save {0}", {path_}); return false; }
 #endif
     return true;
 }
 
 bool AccountStore::create(const std::string& name, const std::string& password, std::string& err) {
-    if (name.size() < 3 || name.size() > 12) { err = "Name must be 3 to 12 characters."; return false; }
+    if (name.size() < 3 || name.size() > 12) { err = tr("Name must be 3 to 12 characters."); return false; }
     for (char c : name)
-        if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') { err = "Use only letters, numbers, _ and -."; return false; }
-    if (lower(name) == "guest" || lower(name) == "player") { err = "That name is reserved."; return false; }
-    if (password.size() < 4) { err = "Password must be at least 4 characters."; return false; }
+        if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') { err = tr("Use only letters, numbers, _ and -."); return false; }
+    if (lower(name) == "guest" || lower(name) == "player") { err = tr("That name is reserved."); return false; }
+    if (password.size() < 4) { err = tr("Password must be at least 4 characters."); return false; }
     FileLock lock(dir_);
     if (!load(err)) return false;
-    if (find(name)) { err = "That name is taken."; return false; }
+    if (find(name)) { err = tr("That name is taken."); return false; }
     Account a;
     a.name = name;
     a.salt = newSalt();
@@ -289,7 +294,7 @@ bool AccountStore::login(const std::string& name, const std::string& password, s
     if (!load(err)) return false;
     Account* a = find(name);
     // Same message either way, so it does not reveal which names exist.
-    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = "Wrong name or password."; return false; }
+    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = tr("Wrong name or password."); return false; }
     return true;
 }
 
@@ -297,9 +302,9 @@ bool AccountStore::changePassword(const std::string& name, const std::string& ol
     FileLock lock(dir_);
     if (!load(err)) return false;
     Account* a = find(name);
-    if (!a) { err = "Account not found."; return false; }
-    if (!sameHash(a->hash, hashPassword(a->salt, oldPw))) { err = "Current password is wrong."; return false; }
-    if (newPw.size() < 4) { err = "New password must be at least 4 characters."; return false; }
+    if (!a) { err = tr("Account not found."); return false; }
+    if (!sameHash(a->hash, hashPassword(a->salt, oldPw))) { err = tr("Current password is wrong."); return false; }
+    if (newPw.size() < 4) { err = tr("New password must be at least 4 characters."); return false; }
     a->salt = newSalt();
     a->hash = hashPassword(a->salt, newPw);
     return save(err);
@@ -309,7 +314,7 @@ bool AccountStore::remove(const std::string& name, const std::string& password, 
     FileLock lock(dir_);
     if (!load(err)) return false;
     Account* a = find(name);
-    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = "Wrong password."; return false; }
+    if (!a || !sameHash(a->hash, hashPassword(a->salt, password))) { err = tr("Wrong password."); return false; }
     std::string n = lower(name);
     accounts_.erase(std::remove_if(accounts_.begin(), accounts_.end(), [&](const Account& x) { return lower(x.name) == n; }),
                     accounts_.end());
@@ -320,7 +325,7 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     FileLock lock(dir_);
     if (!load(err)) return false;
     Account* a = find(name);
-    if (!a) { err = "Account not found."; return false; }
+    if (!a) { err = tr("Account not found."); return false; }
     a->stats.kills += d.kills;
     a->stats.deaths += d.deaths;
     a->stats.matches += d.matches;

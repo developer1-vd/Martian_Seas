@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "i18n.hpp"
 #include "world.hpp"
 
 static constexpr float PI = 3.14159265f;
@@ -194,7 +195,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
         if (glideBefore > 9) {
             p.hp -= int((glideBefore - 9) * 6);
             p.hurt = 0.35f;
-            if (p.hp <= 0) { addFeed(p.name + " flew into a wall"); kill(p, nullptr, GUN_BOB); return; }
+            if (p.hp <= 0) { addFeed(trf("{0} flew into a wall", {p.name})); kill(p, nullptr, GUN_BOB); return; }
         }
     }
     p.z += p.vz * dt;
@@ -205,7 +206,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
         if (p.vz < -8.5f) {  // hard landing (flying into the ground counts too)
             p.hp -= int((-p.vz - 8.5f) * 9);
             p.hurt = 0.35f;
-            if (p.hp <= 0) { addFeed(p.name + " hit the ground too hard"); kill(p, nullptr, GUN_BOB); return; }
+            if (p.hp <= 0) { addFeed(trf("{0} hit the ground too hard", {p.name})); kill(p, nullptr, GUN_BOB); return; }
         }
         p.z = g;
         p.vz = 0;
@@ -301,7 +302,7 @@ void World::enterOrExit(Player& p) {
             p.seat = s;
             p.gliding = false;
             p.vx = p.vy = p.vz = 0;
-            if (p.human) addFeed(p.name + (s == 0 ? " is driving the " : " hopped in the ") + vi.name, 3);
+            if (p.human) addFeed(trf(s == 0 ? "{0} is driving the {1}" : "{0} hopped in the {1}", {p.name, vi.name}), 3);
             return;
         }
 }
@@ -313,7 +314,7 @@ void World::destroyVehicle(Vehicle& v, Player* by) {
     v.respawn = 25;
     v.speed = v.vz = 0;
     effects.push_back({FX_BLAST, v.x, v.y, v.x, v.y, 0.8f, GUN_PLASMA, v.z + 0.5f, v.z + 0.5f});
-    if (by) addFeed(by->name + " wrecked a " + vi.name, 4);
+    if (by) addFeed(trf("{0} wrecked a {1}", {by->name, vi.name}), 4);
     for (int s = 0; s < 4; ++s) {
         int id = v.seats[s];
         if (id < 0) continue;
