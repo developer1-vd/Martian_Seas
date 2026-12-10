@@ -347,6 +347,18 @@ const Row kTable[] = {
     {"{0} hopped in the {1}", "{0} se subió: {1}", "{0} est monté : {1}", "{0} ist in {1} eingestiegen", "{0} entrou: {1}", "{0} сел в {1}"},
     {"{0} wrecked a {1}", "{0} destrozó: {1}", "{0} a détruit : {1}", "{0} hat {1} zerstört", "{0} destruiu: {1}", "{0} разбил {1}"},
 
+    // --- rover bots
+    {"B  deploy a rover bot", "B  desplegar un robot rover", "B  déployer un robot rover", "B  Rover-Bot aussetzen", "B  lançar um robô rover",
+     "B  выпустить робота-ровера"},
+    {"Rover bot in {0} s", "Robot rover en {0} s", "Robot rover dans {0} s", "Rover-Bot in {0} s", "Robô rover em {0} s", "Робот-ровер через {0} с"},
+    {"Rover bots {0}/{1}", "Robots rover {0}/{1}", "Robots rover {0}/{1}", "Rover-Bots {0}/{1}", "Robôs rover {0}/{1}", "Роботы-роверы {0}/{1}"},
+    {"{0} deployed a rover bot", "{0} desplegó un robot rover", "{0} a déployé un robot rover", "{0} hat einen Rover-Bot ausgesetzt",
+     "{0} lançou um robô rover", "{0} выпустил робота-ровера"},
+    {"{0}'s rover bot got {1}", "El robot rover de {0} eliminó a {1}", "Le robot rover de {0} a eu {1}", "Der Rover-Bot von {0} hat {1} erwischt",
+     "O robô rover de {0} abateu {1}", "Робот-ровер игрока {0} уничтожил {1}"},
+    {"{0}'s rover bot was destroyed", "El robot rover de {0} fue destruido", "Le robot rover de {0} a été détruit", "Der Rover-Bot von {0} wurde zerstört",
+     "O robô rover de {0} foi destruído", "Робот-ровер игрока {0} уничтожен"},
+
     // --- space
     {"Hard landing on Mars!", "¡Aterrizaje forzoso en Marte!", "Atterrissage brutal sur Mars !", "Harte Landung auf dem Mars!",
      "Pouso forçado em Marte!", "Жёсткая посадка на Марс!"},

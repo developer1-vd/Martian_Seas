@@ -23,6 +23,9 @@ enum Gun : int {
     GUN_OWNER,      // owner only
     GUN_COUNT
 };
+// Not a gun: what kill() is told when a rover bot made the kill.
+constexpr int GUN_HELPER = 100;
+
 
 struct GunInfo {
     const char* name;

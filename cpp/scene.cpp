@@ -759,6 +759,11 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
         }
         drawVehicle(v, vm, time, !v.alive);
     }
+    for (const auto& h : w.helpers) {
+        if (h.owner < 0 || size_t(h.owner) >= w.players.size()) continue;
+        drawRoverBot(place(h.x, h.y, h.z, h.a), wrapAngle(h.turret - h.a), h.wheel, h.flash, h.hp / World::kHelperHp,
+                     teamColor(w, w.players[size_t(h.owner)]), time);
+    }
     drawPlayers(w, viewId, camMode, time, shadow);
 
 }

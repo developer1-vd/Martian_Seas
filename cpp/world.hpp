@@ -59,6 +59,7 @@ struct Input {
     bool down = false;     // descend (Sky Skiff) / brake
     bool glide = false;    // pressed: open or close the wingsuit
     bool use = false;      // pressed: get in or out of a vehicle
+    bool helper = false;   // pressed: deploy a rover bot
 };
 
 struct Player {
@@ -81,6 +82,7 @@ struct Player {
     float glideSpeed = 0;
     bool thrusting = false;
     int vehicle = -1, seat = -1;
+    float helperCool = 0;  // seconds until another rover bot can be deployed
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
@@ -118,6 +120,16 @@ struct Vehicle {
 };
 struct FeedItem { std::string text; float ttl; };
 
+// A small robot rover that follows its owner and shoots the owner's enemies.
+struct Helper {
+    int id = 0, owner = -1;
+    float x = 0, y = 0, z = 0, a = 0;  // a: which way the body faces
+    float turret = 0;                  // which way the gun points
+    float hp = 0, cool = 0, think = 0, stuck = 0, wheel = 0, speed = 0, flash = 0;
+    int target = -1;       // a player id, or -2 - helper id for an enemy rover bot
+    float side = 1;        // follows on this side of its owner
+};
+
 enum LandmarkKind { LM_BEACON, LM_ROVER, LM_LANDER, LM_MONOLITH, LM_FLAG, LM_ICE, LM_DISH, LM_SKULL };
 
 class World {
@@ -134,6 +146,11 @@ public:
     std::vector<Effect> effects;
     std::vector<Landmark> landmarks;
     std::vector<Vehicle> vehicles;
+    std::vector<Helper> helpers;
+    static constexpr int kMaxHelpers = 2;          // rover bots per player at once
+    static constexpr float kHelperCooldown = 20;   // seconds between deployments
+    static constexpr float kHelperHp = 70;
+    int helpersOf(int owner) const;
     std::deque<FeedItem> feed;
     int teamScore[2] = {0, 0};
     float timeLeft = 0, overTimer = 0, clock = 0;
@@ -204,6 +221,11 @@ private:
     void leaveVehicle(Player& p);
     void destroyVehicle(Vehicle& v, Player* by);
     void placeVehicles(Rng& r);
+    void spawnHelper(Player& p);
+    void stepHelpers(float dt);
+    void helperShoot(Helper& h, float tx, float ty, float tz, Player* victim, Helper* rival);
+    void destroyHelper(Helper& h, Player* by);
+    int nextHelperId_ = 0;
     void fire(Player& p);
     void damage(Player& victim, int amount, Player& attacker, int gun);
     void kill(Player& victim, Player* killer, int gun);

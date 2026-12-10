@@ -292,6 +292,16 @@ English). The fonts include Latin, Latin Extended-A and Cyrillic; other scripts
 need a font that has them. In multiplayer, match messages (kills, joins, the
 winner) come from the host, in the host's language.
 
+## Rover bots
+
+Press **B** to drop a rover bot in from orbit: a small six-wheeled robot that
+follows you and turns its laser turret on your enemies, people and their rover
+bots alike. You can have two out at once, and a new one is ready 20 seconds
+after the last. Their kills count as yours. They have 70 HP, so enemies can shoot them
+down (bots will, when nobody better is in sight); the status light goes from
+green to yellow to blinking red as they wear out. If one gets stuck or left far
+behind, it drops back in beside you. In Explore Mars they just keep you company.
+
 ## Controls
 
 | Key | On foot | Driving | In space |
@@ -306,6 +316,7 @@ winner) come from the host, in the host's language.
 | Alt | | | drift (no flight assist) |
 | G | wingsuit | | |
 | F | get in a vehicle | get out | |
+| B | deploy a rover bot | deploy a rover bot | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |

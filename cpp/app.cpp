@@ -428,6 +428,7 @@ Input readInput(Look& look, bool captured) {
     in.down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_C);
     in.glide = IsKeyPressed(KEY_G);
     in.use = IsKeyPressed(KEY_F);
+    in.helper = IsKeyPressed(KEY_B);
     return in;
 }
 
@@ -539,6 +540,17 @@ struct Hud {
         float x = 40, y = 1080 - 150;
         Color hc = me.hp > 60 ? kGood : me.hp > 30 ? Color{240, 200, 60, 255} : kBad;
         bar(x, y, 380, 40, me.hp / 100.0f, hc, "HP " + std::to_string(std::max(0, me.hp)));
+        {  // rover bots: how many are out, and when the next one is ready
+            int out = w.helpersOf(me.id);
+            std::string rb = trf("Rover bots {0}/{1}", {std::to_string(out), std::to_string(World::kMaxHelpers)});
+            gfx.text(rb, x + 400, y + 2, 20, kSky, true);
+            if (out >= World::kMaxHelpers) {
+            } else if (me.helperCool > 0) {
+                gfx.text(trf("Rover bot in {0} s", {std::to_string(int(std::ceil(me.helperCool)))}), x + 400, y + 26, 20, kDim);
+            } else {
+                gfx.text(tr("B  deploy a rover bot"), x + 400, y + 26, 20, kGold, true);
+            }
+        }
         bar(x, y + 50, 380, 30, me.fuel, me.thrusting ? Color{255, 150, 60, 255} : Color{230, 160, 90, 200},
             me.gliding ? std::string(tr("WINGSUIT")) + "  " + std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : std::string(tr("JETPACK")));
         if (me.vehicle >= 0 && size_t(me.vehicle) < w.vehicles.size()) {
@@ -950,15 +962,16 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                       std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + "\n";
                     } else if (line.rfind("IN ", 0) == 0) {
                         std::istringstream is(line.substr(3));
-                        int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0;
+                        int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0;
                         float pitch = 0;
-                        is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use;
+                        is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
                         r.input.fire = f != 0;
                         r.input.pitch = pitch;
                         r.input.up = up;
                         r.input.down = down;
                         if (glide) r.input.glide = true;  // kept until the next step uses it
                         if (use) r.input.use = true;
+                        if (helper) r.input.helper = true;
                         if (g >= 0) r.input.gun = g;
                         r.input.useAngle = true;
                     }
@@ -986,7 +999,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             if (r.conn.playerId >= 0) {
                 inputs[size_t(r.conn.playerId)] = r.input;
                 r.input.gun = -1;
-                r.input.glide = r.input.use = false;
+                r.input.glide = r.input.use = r.input.helper = false;
             }
         w.step(dt, inputs);
 
@@ -1088,8 +1101,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             wasAlive = me->alive;
         }
         char buf[160];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
-                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use));
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper));
         conn.out += buf;
         netPump(conn);
 

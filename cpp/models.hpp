@@ -43,6 +43,9 @@ void drawGunModel(int gun, Matrix base, float time, float flash = 0);
 // A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.
 void drawGlove(Matrix base, Color cuff, bool fine = true);
 void drawVehicle(const Vehicle& v, Matrix base, float time, bool wrecked);
+// A rover bot: base faces its body heading, the turret turns by turretYaw (radians, relative).
+// accent: its owner's colour.
+void drawRoverBot(Matrix base, float turretYaw, float wheelSpin, float flash, float hpFrac, Color accent, float time);
 Vector3 seatOffset(int kind, int seat);  // where a seated astronaut goes, in the vehicle's frame
 void drawShip(Matrix base, float thrust, float time);
 void drawLandmark(int kind, Matrix base, float time);

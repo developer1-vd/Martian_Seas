@@ -732,6 +732,42 @@ static void wheel(const Rig& r, Vector3 pos, float rad, float width, float spin,
         s.soft({0, 0, 0}, {rad * 2.06f, rad * 0.16f, width * 0.85f}, {38, 36, 34, 255}, {0, 0, i * PI / 8});
 }
 
+void drawRoverBot(Matrix base, float turretYaw, float wheelSpin, float flash, float hpFrac, Color accent, float t) {
+    Rig r{base};
+    Color shell{205, 208, 214, 255}, dark{55, 57, 63, 255}, metal{150, 152, 158, 255};
+    // chassis on six small wheels, like a little Mars rover
+    r.soft({0, 0.3f, 0}, {0.78f, 0.16f, 0.5f}, shell, {0, 0, 0}, 0, 0.45f);
+    r.box({0, 0.23f, 0}, {0.7f, 0.05f, 0.44f}, dark);
+    r.box({0, 0.39f, 0}, {0.6f, 0.03f, 0.46f}, accent, {0, 0, 0}, 0.15f, 0.5f);  // owner's colour stripe
+    for (int s = -1; s <= 1; s += 2) {
+        for (int k = -1; k <= 1; ++k) {
+            Rig w = r.child({0.27f * k, 0.12f, 0.29f * s}, {0, 0, -wheelSpin});
+            w.cyl({0, 0, 0}, {0.22f, 0.09f, 0.22f}, {44, 42, 40, 255}, {PI / 2, 0, 0}, 0, 0.1f);
+            w.cyl({0, 0, 0}, {0.11f, 0.1f, 0.11f}, metal, {PI / 2, 0, 0}, 0, 0.6f);
+            w.box({0, 0, 0}, {0.2f, 0.03f, 0.1f}, {34, 32, 30, 255});  // a tread bar shows the spin
+        }
+        r.box({0, 0.2f, 0.27f * s}, {0.62f, 0.03f, 0.03f}, metal);  // rocker arm
+    }
+    // status light: green when healthy, red when nearly gone
+    Color lamp = hpFrac > 0.5f ? Color{90, 255, 120, 255} : hpFrac > 0.25f ? Color{255, 210, 70, 255} : Color{255, 70, 50, 255};
+    float blink = hpFrac > 0.25f ? 1.0f : (std::fmod(t * 6, 1.0f) < 0.5f ? 1.0f : 0.2f);
+    r.ball({-0.33f, 0.44f, 0.16f}, {0.06f, 0.06f, 0.06f}, lamp, {0, 0, 0}, blink);
+    // antenna
+    r.cyl({-0.3f, 0.55f, -0.16f}, {0.015f, 0.26f, 0.015f}, metal);
+    r.ball({-0.3f, 0.69f, -0.16f}, {0.04f, 0.04f, 0.04f}, accent, {0, 0, 0}, 0.8f);
+    // turret: a dome with a laser barrel and a sensor eye
+    Rig tu = r.child({0.04f, 0.45f, 0}, {0, -turretYaw, 0});
+    tu.ballHi({0, 0, 0}, {0.32f, 0.22f, 0.32f}, shell, 0, 0.6f);
+    tu.ring({0, 0.0f, 0}, {0.33f, 0.03f, 0.33f}, dark);
+    tu.cyl({0.24f, 0.07f, 0}, {0.06f, 0.3f, 0.06f}, dark, {0, 0, -PI / 2});
+    tu.cyl({0.4f, 0.07f, 0}, {0.075f, 0.05f, 0.075f}, metal, {0, 0, -PI / 2}, 0, 0.7f);
+    tu.ball({0.13f, 0.1f, 0.09f}, {0.07f, 0.07f, 0.04f}, {120, 220, 255, 255}, {0, 0, 0}, 0.9f);  // eye
+    if (flash > 0) {
+        tu.ball({0.47f, 0.07f, 0}, {0.14f, 0.14f, 0.14f}, {120, 255, 150, 255}, {0, 0, 0}, 1);
+        tu.ball({0.47f, 0.07f, 0}, {0.06f, 0.06f, 0.06f}, WHITE, {0, 0, 0}, 1);
+    }
+}
+
 void drawVehicle(const Vehicle& v, Matrix base, float t, bool wrecked) {
     Rig r{base};
     const VehicleInfo& vi = kVehicles[v.kind];
