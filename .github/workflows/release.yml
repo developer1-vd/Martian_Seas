@@ -1,0 +1,159 @@
+# Builds Martian Seas for Windows, macOS and Linux.
+#
+# - Every push and pull request: build all three and keep the zips as workflow artifacts.
+# - A tag that starts with "v" (for example v1.0.0): also publish them on the Releases page.
+#
+# The downloads start the game (MARTIAN_SEAS_FORCE_GAME); main.cpp's BLACKHOLE flag is left as it is.
+name: Build and release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            package: MartianSeas-windows-x64
+            cmake_args: -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DUSE_MSVC_RUNTIME_LIBRARY_DLL=OFF
+          - name: macOS
+            os: macos-14
+            package: MartianSeas-macos-universal
+            cmake_args: '"-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0'
+          - name: Linux
+            os: ubuntu-22.04
+            package: MartianSeas-linux-x64
+            cmake_args: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libgl1-mesa-dev libasound2-dev
+
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: true
+          cache: true
+          stripdown: true
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMARTIAN_SEAS_FORCE_GAME=ON ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="dist/${{ matrix.package }}"
+          mkdir -p "$out"
+          # Multi-config generators (Visual Studio) put the programs in build/Release.
+          bin=build; [ -d build/Release ] && bin=build/Release
+          for exe in martian_seas martian_seas_vk; do
+            for f in "$bin/$exe" "$bin/$exe.exe"; do [ -f "$f" ] && cp "$f" "$out/"; done
+          done
+          [ -f "$out/martian_seas" ] || [ -f "$out/martian_seas.exe" ] || { echo "OpenGL build missing"; exit 1; }
+          [ -f "$out/martian_seas_vk" ] || [ -f "$out/martian_seas_vk.exe" ] || { echo "Vulkan build missing"; exit 1; }
+          cp -R assets "$out/assets"
+          cp README.md "$out/README.md"
+
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # Macs have no Vulkan loader of their own: ship the SDK's loader and MoltenVK
+            # next to the program. The program points the loader at vulkan/icd.d itself.
+            loader=$(find "$VULKAN_SDK" -name 'libvulkan.1.dylib' | head -1)
+            moltenvk=$(find "$VULKAN_SDK" -name 'libMoltenVK.dylib' | head -1)
+            [ -n "$loader" ] && [ -n "$moltenvk" ] || { echo "Vulkan loader or MoltenVK not found in $VULKAN_SDK"; exit 1; }
+            cp -L "$loader" "$out/libvulkan.1.dylib"
+            cp -L "$moltenvk" "$out/libMoltenVK.dylib"
+            mkdir -p "$out/vulkan/icd.d"
+            cat > "$out/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
+          {
+              "file_format_version": "1.0.0",
+              "ICD": {
+                  "library_path": "../../libMoltenVK.dylib",
+                  "api_version": "1.3.0",
+                  "is_portability_driver": true
+              }
+          }
+          EOF
+            otool -L "$out/martian_seas_vk" | grep -i vulkan
+          fi
+
+          cat > "$out/HOW-TO-PLAY.txt" <<'EOF'
+          Martian Seas
+          ============
+
+          Two versions of the same game are in this folder:
+
+            martian_seas      OpenGL 3.3 - runs almost everywhere. Start with this one.
+            martian_seas_vk   Vulkan 1.3 - needs a graphics driver with Vulkan 1.3.
+
+          Keep the "assets" folder next to the programs.
+
+          Windows: double-click martian_seas.exe. If SmartScreen warns about an
+                   unknown publisher, choose "More info" then "Run anyway".
+          macOS:   the programs are not signed. Right-click martian_seas, choose
+                   Open, then Open again. Or in Terminal, inside this folder:
+                     xattr -dr com.apple.quarantine .
+          Linux:   ./martian_seas
+          EOF
+
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -tzip "${{ matrix.package }}.zip" "${{ matrix.package }}" > /dev/null
+          else
+            # zip keeps the programs' executable bits.
+            zip -qry "${{ matrix.package }}.zip" "${{ matrix.package }}"
+          fi
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.package }}
+          path: dist/${{ matrix.package }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Martian Seas ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*.zip
+          body: |
+            Downloads for Windows, macOS and Linux. Unzip, keep the `assets` folder next to the programs, and run:
+
+            - **martian_seas** — the OpenGL 3.3 version (start with this one)
+            - **martian_seas_vk** — the Vulkan 1.3 version
+
+            The programs are not code-signed: Windows SmartScreen and macOS Gatekeeper will ask before the first run. `HOW-TO-PLAY.txt` in each zip says how.

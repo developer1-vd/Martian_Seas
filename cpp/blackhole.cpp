@@ -38,7 +38,7 @@ public:
         const float scale = std::min(w_, h_) / 320.0f;
         const float cx = w_ / 2.0f, cy = h_ / 2.0f;
         const float horizon = 46 * scale, diskIn = 58 * scale, diskOut = 150 * scale;
-        const float phase = 2.0f * static_cast<float>(M_PI) * f / frames;
+        const float phase = 2.0f * 3.14159265f * f / frames;
 
         for (int y = 0; y < h_; ++y) {
             for (int x = 0; x < w_; ++x) {
@@ -56,7 +56,7 @@ public:
                 float radial = std::clamp((r - diskIn) / (12 * scale), 0.0f, 1.0f) *
                                std::clamp((diskOut - r) / (60 * scale), 0.0f, 1.0f);
                 float disk = radial * (0.35f + 0.65f * swirl) * (1.4f - r / diskOut);
-                disk *= 0.6f + 0.4f * std::cos(th + static_cast<float>(M_PI));  // Doppler
+                disk *= 0.6f + 0.4f * std::cos(th + 3.14159265f);  // Doppler
 
                 float d = rr - horizon - 4 * scale;
                 float ring = std::exp(-(d * d) / (10 * scale * scale)) *

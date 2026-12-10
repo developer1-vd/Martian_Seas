@@ -1,9 +1,43 @@
 #include "net.hpp"
 
-#include <arpa/inet.h>
 #include <cerrno>
+#include <cstdint>
 #include <csignal>
 #include <cstring>
+
+#if defined(_WIN32)
+// Winsock: sockets are handles, errors come from WSAGetLastError and there is no SIGPIPE.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#if defined(_MSC_VER)
+using ssize_t = long long;
+#endif
+#define MSG_NOSIGNAL 0
+static bool wouldBlock() {
+    int e = WSAGetLastError();
+    return e == WSAEWOULDBLOCK || e == WSAEINTR;
+}
+static std::string lastError() { return "network error " + std::to_string(WSAGetLastError()); }
+static void closeSocket(int fd) { closesocket(SOCKET(fd)); }
+static void netStart() {
+    static bool started = false;
+    if (!started) {
+        WSADATA w;
+        started = WSAStartup(MAKEWORD(2, 2), &w) == 0;
+    }
+}
+static void setNonBlocking(int fd) {
+    u_long on = 1;
+    ioctlsocket(SOCKET(fd), FIONBIO, &on);
+}
+#else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <netdb.h>
@@ -11,40 +45,49 @@
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0  // macOS: SIGPIPE is ignored below instead
+#endif
+static bool wouldBlock() { return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR; }
+static std::string lastError() { return std::strerror(errno); }
+static void closeSocket(int fd) { close(fd); }
+static void netStart() { std::signal(SIGPIPE, SIG_IGN); }  // a closed connection is an error, not a crash
+static void setNonBlocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK); }
+#endif
 
 static void nonBlocking(int fd) {
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    setNonBlocking(fd);
     int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
 }
 
 int netListen(int port, std::string& err) {
-    std::signal(SIGPIPE, SIG_IGN);
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { err = std::strerror(errno); return -1; }
+    netStart();
+    int fd = int(socket(AF_INET, SOCK_STREAM, 0));
+    if (fd < 0) { err = lastError(); return -1; }
     int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons(uint16_t(port));
     if (bind(fd, (sockaddr*)&a, sizeof a) < 0 || listen(fd, 8) < 0) {
-        err = std::strerror(errno);
-        close(fd);
+        err = lastError();
+        closeSocket(fd);
         return -1;
     }
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    setNonBlocking(fd);
     return fd;
 }
 
 int netAccept(int listenFd) {
-    int fd = accept(listenFd, nullptr, nullptr);
+    int fd = int(accept(listenFd, nullptr, nullptr));
     if (fd >= 0) nonBlocking(fd);
     return fd;
 }
 
 int netConnect(const std::string& host, int port, std::string& err) {
-    std::signal(SIGPIPE, SIG_IGN);
+    netStart();
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -52,13 +95,17 @@ int netConnect(const std::string& host, int port, std::string& err) {
     if (rc != 0) { err = gai_strerror(rc); return -1; }
     int fd = -1;
     for (addrinfo* p = res; p; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        fd = int(socket(p->ai_family, p->ai_socktype, p->ai_protocol));
         if (fd < 0) continue;
+#if defined(_WIN32)
+        DWORD tv = 5000;
+#else
         timeval tv{5, 0};
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
-        err = std::strerror(errno);
-        close(fd);
+#endif
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof tv);
+        if (connect(fd, p->ai_addr, int(p->ai_addrlen)) == 0) break;
+        err = lastError();
+        closeSocket(fd);
         fd = -1;
     }
     freeaddrinfo(res);
@@ -69,18 +116,18 @@ int netConnect(const std::string& host, int port, std::string& err) {
 void netPump(Conn& c) {
     if (c.closed || c.fd < 0) return;
     while (!c.out.empty()) {
-        ssize_t n = send(c.fd, c.out.data(), c.out.size(), MSG_NOSIGNAL);
+        ssize_t n = send(c.fd, c.out.data(), int(c.out.size()), MSG_NOSIGNAL);
         if (n > 0) { c.out.erase(0, size_t(n)); continue; }
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) break;
+        if (n < 0 && wouldBlock()) break;
         c.closed = true;
         return;
     }
     char buf[8192];
     for (;;) {
-        ssize_t n = recv(c.fd, buf, sizeof buf, 0);
+        ssize_t n = recv(c.fd, buf, int(sizeof buf), 0);
         if (n > 0) { c.in.append(buf, size_t(n)); continue; }
         if (n == 0) { c.closed = true; return; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+        if (wouldBlock()) return;
         c.closed = true;
         return;
     }
@@ -96,15 +143,30 @@ bool netLine(Conn& c, std::string& line) {
 }
 
 void netClose(Conn& c) {
-    if (c.fd >= 0) close(c.fd);
+    if (c.fd >= 0) closeSocket(c.fd);
     c.fd = -1;
     c.closed = true;
 }
 
-void netCloseFd(int fd) { if (fd >= 0) close(fd); }
+void netCloseFd(int fd) { if (fd >= 0) closeSocket(fd); }
 
 std::vector<std::string> localAddresses() {
     std::vector<std::string> out;
+#if defined(_WIN32)
+    netStart();  // starts Winsock
+    char name[256];
+    if (gethostname(name, sizeof name) != 0) return out;
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    if (getaddrinfo(name, nullptr, &hints, &res) != 0) return out;
+    for (addrinfo* p = res; p; p = p->ai_next) {
+        char buf[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &((sockaddr_in*)p->ai_addr)->sin_addr, buf, sizeof buf);
+        if (std::strncmp(buf, "127.", 4) != 0) out.push_back(buf);
+    }
+    freeaddrinfo(res);
+    return out;
+#else
     ifaddrs* list = nullptr;
     if (getifaddrs(&list) != 0) return out;
     for (ifaddrs* p = list; p; p = p->ifa_next) {
@@ -115,4 +177,5 @@ std::vector<std::string> localAddresses() {
     }
     freeifaddrs(list);
     return out;
+#endif
 }

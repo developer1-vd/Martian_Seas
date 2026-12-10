@@ -188,6 +188,15 @@ uint16_t toHalf(float f) {
 void SetConfigFlags(unsigned int flags) { C.flags |= flags; }
 
 void InitWindow(int width, int height, const char* title) {
+#if defined(__APPLE__)
+    // The macOS download carries its own Vulkan loader and MoltenVK driver next to
+    // the program; point the loader at that driver unless one was chosen already.
+    if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES")) {
+        std::string icd = std::string(GetApplicationDirectory()) + "vulkan/icd.d/MoltenVK_icd.json";
+        struct stat st;
+        if (stat(icd.c_str(), &st) == 0) setenv("VK_DRIVER_FILES", icd.c_str(), 0);
+    }
+#endif
     glfwSetErrorCallback(onError);
     if (!glfwInit()) return;
     if (!glfwVulkanSupported()) {

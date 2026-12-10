@@ -8,10 +8,23 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <random>
+#include <sys/stat.h>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <direct.h>
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // SHA-256
@@ -83,10 +96,15 @@ std::string hashPassword(const std::string& salt, const std::string& password) {
 
 std::string newSalt() {
     uint8_t b[16] = {};
+#if defined(_WIN32)
+    std::random_device rd;  // the system's secure generator on Windows
+    for (auto& x : b) x = uint8_t(rd());
+#else
     if (FILE* f = std::fopen("/dev/urandom", "rb")) {
         if (std::fread(b, 1, sizeof b, f) != sizeof b) std::memset(b, 0, sizeof b);
         std::fclose(f);
     }
+#endif
     return hex(b, sizeof b);
 }
 
@@ -121,7 +139,13 @@ std::set<std::string> splitSet(const std::string& s) {
 // mkdir -p
 void makeDirs(const std::string& dir) {
     for (size_t i = 1; i <= dir.size(); ++i)
-        if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0700);
+        if (i == dir.size() || dir[i] == '/' || dir[i] == '\\') {
+#if defined(_WIN32)
+            _mkdir(dir.substr(0, i).c_str());
+#else
+            mkdir(dir.substr(0, i).c_str(), 0700);
+#endif
+        }
 }
 
 // Holds an exclusive lock on the accounts folder while a change is made.
@@ -129,15 +153,38 @@ class FileLock {
 public:
     explicit FileLock(const std::string& dir) {
         makeDirs(dir);
+#if defined(_WIN32)
+        h_ = CreateFileA((dir + "/accounts.lock").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h_ != INVALID_HANDLE_VALUE) {
+            OVERLAPPED o{};
+            LockFileEx(h_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &o);
+        }
+#else
         fd_ = open((dir + "/accounts.lock").c_str(), O_CREAT | O_RDWR, 0600);
         if (fd_ >= 0) flock(fd_, LOCK_EX);
+#endif
     }
-    ~FileLock() { if (fd_ >= 0) { flock(fd_, LOCK_UN); close(fd_); } }
+    ~FileLock() {
+#if defined(_WIN32)
+        if (h_ != INVALID_HANDLE_VALUE) {
+            OVERLAPPED o{};
+            UnlockFileEx(h_, 0, 1, 0, &o);
+            CloseHandle(h_);
+        }
+#else
+        if (fd_ >= 0) { flock(fd_, LOCK_UN); close(fd_); }
+#endif
+    }
     FileLock(const FileLock&) = delete;
     FileLock& operator=(const FileLock&) = delete;
 
 private:
+#if defined(_WIN32)
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+#else
     int fd_ = -1;
+#endif
 };
 
 std::string sha256Hex(const std::string& data) {
@@ -151,6 +198,9 @@ std::string sha256Hex(const std::string& data) {
 // ---------------------------------------------------------------------------
 AccountStore::AccountStore() {
     if (const char* custom = std::getenv("MARTIAN_SEAS_HOME")) dir_ = custom;
+#if defined(_WIN32)
+    else if (const char* app = std::getenv("APPDATA")) dir_ = std::string(app) + "/MartianSeas";
+#endif
     else dir_ = std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.martian_seas";
     path_ = dir_ + "/accounts.tsv";
 }
@@ -209,8 +259,12 @@ bool AccountStore::save(std::string& err) const {
         }
         if (!out) { err = "could not write " + tmp; return false; }
     }
+#if defined(_WIN32)
+    if (!MoveFileExA(tmp.c_str(), path_.c_str(), MOVEFILE_REPLACE_EXISTING)) { err = "could not save " + path_; return false; }
+#else
     chmod(tmp.c_str(), 0600);
     if (std::rename(tmp.c_str(), path_.c_str()) != 0) { err = "could not save " + path_; return false; }
+#endif
     return true;
 }
 
