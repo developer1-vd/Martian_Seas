@@ -191,12 +191,15 @@ void SetConfigFlags(unsigned int flags) { C.flags |= flags; }
 
 void InitWindow(int width, int height, const char* title) {
 #if defined(__APPLE__)
-    // The macOS download carries its own Vulkan loader and MoltenVK driver next to
-    // the program; point the loader at that driver unless one was chosen already.
+    // The macOS download carries its own Vulkan loader and MoltenVK driver (inside
+    // the .app bundle, or next to a bare program); point the loader at that driver
+    // unless one was chosen already.
     if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES")) {
-        std::string icd = std::string(GetApplicationDirectory()) + "vulkan/icd.d/MoltenVK_icd.json";
-        struct stat st;
-        if (stat(icd.c_str(), &st) == 0) setenv("VK_DRIVER_FILES", icd.c_str(), 0);
+        for (const char* rel : {"../Resources/vulkan/icd.d/MoltenVK_icd.json", "vulkan/icd.d/MoltenVK_icd.json"}) {
+            std::string icd = std::string(GetApplicationDirectory()) + rel;
+            struct stat st;
+            if (stat(icd.c_str(), &st) == 0) { setenv("VK_DRIVER_FILES", icd.c_str(), 0); break; }
+        }
     }
 #endif
     glfwSetErrorCallback(onError);
@@ -372,6 +375,14 @@ bool FileExists(const char* path) {
     struct stat st;
     return path && stat(path, &st) == 0;
 }
+void SetWindowIcon(Image image) {
+    if (!C.win || !image.data || image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) return;
+#if !defined(__APPLE__)  // macOS windows have no icon of their own: the app bundle's is used
+    GLFWimage gi{image.width, image.height, (unsigned char*)image.data};
+    glfwSetWindowIcon(C.win, 1, &gi);
+#endif
+}
+
 const char* GetApplicationDirectory() {
     static std::string dir;
     char buf[4096] = {0};

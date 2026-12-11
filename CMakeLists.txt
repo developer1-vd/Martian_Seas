@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(martian_seas CXX C)
+project(martian_seas VERSION 1.1.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,7 +24,39 @@ endif()
 # it is in the source) and, on Windows, open without a console window.
 option(MARTIAN_SEAS_FORCE_GAME "Always start the game, whatever BLACKHOLE says in main.cpp" OFF)
 
-function(martian_seas_platform target)
+# The app icon (made by tools/make_icon.py) and how each system is given it:
+# Windows a resource in the .exe, macOS an .app bundle, Linux the window icon
+# (set by the game) plus the .desktop entry in packaging/linux.
+set(MS_ICON_DIR ${CMAKE_SOURCE_DIR}/assets/icon)
+if(WIN32)
+  enable_language(RC)
+endif()
+
+function(martian_seas_platform target display_name)
+  if(WIN32)
+    set(MS_ICON ${MS_ICON_DIR}/martian_seas.ico)
+    set(MS_DISPLAY_NAME "${display_name}")
+    set(MS_TARGET ${target})
+    configure_file(${CMAKE_SOURCE_DIR}/packaging/windows/martian_seas.rc.in ${CMAKE_BINARY_DIR}/${target}.rc @ONLY)
+    target_sources(${target} PRIVATE ${CMAKE_BINARY_DIR}/${target}.rc)
+  endif()
+  if(APPLE)
+    # An .app bundle: the Finder and the Dock show the icon, and the game finds
+    # its assets in Contents/Resources.
+    set(icns ${MS_ICON_DIR}/martian_seas.icns)
+    string(REPLACE "_" "-" bundle_id ${target})  # bundle ids may not contain "_"
+    target_sources(${target} PRIVATE ${icns})
+    set_source_files_properties(${icns} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(${target} PROPERTIES
+      MACOSX_BUNDLE ON
+      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in
+      MACOSX_BUNDLE_BUNDLE_NAME "${display_name}"
+      MACOSX_BUNDLE_EXECUTABLE_NAME ${target}
+      MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.martianseas.${bundle_id}"
+      MACOSX_BUNDLE_ICON_FILE martian_seas.icns
+      MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+      MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+  endif()
   if(MARTIAN_SEAS_FORCE_GAME)
     target_compile_definitions(${target} PRIVATE MARTIAN_SEAS_FORCE_GAME)
     if(WIN32)
@@ -41,8 +73,11 @@ function(martian_seas_platform target)
     target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
   endif()
   if(APPLE)
-    # Look for libraries shipped next to the program (the macOS download's Vulkan loader).
-    set_target_properties(${target} PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
+    # Look for libraries shipped in the bundle's Frameworks folder or next to the
+    # program (the macOS download's Vulkan loader).
+    set_target_properties(${target} PROPERTIES
+      BUILD_RPATH "@executable_path/../Frameworks;@executable_path"
+      INSTALL_RPATH "@executable_path/../Frameworks;@executable_path")
     target_link_libraries(${target} PRIVATE "-framework CoreFoundation")  # the system language
   endif()
 endfunction()
@@ -55,7 +90,7 @@ target_include_directories(martian_seas PRIVATE ${CMAKE_SOURCE_DIR}/cpp)
 find_package(OpenGL REQUIRED)
 target_link_libraries(martian_seas PRIVATE raylib OpenGL::GL)
 target_compile_definitions(martian_seas PRIVATE MARTIAN_SEAS_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
-martian_seas_platform(martian_seas)
+martian_seas_platform(martian_seas "Martian Seas")
 if(MSVC)
   target_compile_options(martian_seas PRIVATE /W3)
 else()
@@ -68,9 +103,17 @@ if(APPLE)
   target_link_libraries(martian_seas PRIVATE "-framework OpenGL" "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
 endif()
 
-# Copy the textures and fonts next to the program.
-add_custom_command(TARGET martian_seas POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:martian_seas>/assets)
+# Copy the textures and fonts next to the program (into the bundle on macOS).
+function(martian_seas_copy_assets target)
+  if(APPLE)
+    set(dest $<TARGET_BUNDLE_CONTENT_DIR:${target}>/Resources/assets)
+  else()
+    set(dest $<TARGET_FILE_DIR:${target}>/assets)
+  endif()
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets ${dest})
+endfunction()
+martian_seas_copy_assets(martian_seas)
 
 # ---------------------------------------------------------------------------
 # martian_seas_vk: the same game drawn with Vulkan 1.3. It needs the Vulkan
@@ -122,7 +165,7 @@ if(MARTIAN_SEAS_VULKAN)
                                $<TARGET_PROPERTY:raylib,INTERFACE_INCLUDE_DIRECTORIES>)
     target_compile_definitions(martian_seas_vk PRIVATE MARTIAN_SEAS_VULKAN MARTIAN_SEAS_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
     target_link_libraries(martian_seas_vk PRIVATE Vulkan::Vulkan glfw)
-    martian_seas_platform(martian_seas_vk)
+    martian_seas_platform(martian_seas_vk "Martian Seas (Vulkan)")
     if(MSVC)
       target_compile_options(martian_seas_vk PRIVATE /W3)
     else()
@@ -131,7 +174,6 @@ if(MARTIAN_SEAS_VULKAN)
     if(UNIX AND NOT APPLE)
       target_link_libraries(martian_seas_vk PRIVATE m pthread dl)
     endif()
-    add_custom_command(TARGET martian_seas_vk POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets $<TARGET_FILE_DIR:martian_seas_vk>/assets)
+    martian_seas_copy_assets(martian_seas_vk)
   endif()
 endif()

@@ -1428,6 +1428,16 @@ int runGame(const std::string& ownerAccount) {
     }
     SetTargetFPS(240);
     if (!gfx.init()) { CloseWindow(); return 1; }
+#if !defined(__APPLE__)
+    // The title bar and taskbar icon. (On macOS the app bundle's icon is used.)
+    {
+        Image icon = LoadImage(gfx.assetPath("icon/martian_seas.png").c_str());
+        if (icon.data) {
+            SetWindowIcon(icon);
+            UnloadImage(icon);
+        }
+    }
+#endif
 
     {
         Backdrop back;

@@ -324,7 +324,8 @@ bool Gfx::findAssets() {
     // Find the assets folder: next to the program, one level up, or the source tree.
     std::string app = GetApplicationDirectory();
     const char* env = std::getenv("MARTIAN_SEAS_ASSETS");
-    std::vector<std::string> tries = {env ? env : "", app + "assets", app + "../assets", app + "../../assets", "assets", "../assets"};
+    std::vector<std::string> tries = {env ? env : "", app + "assets", app + "../Resources/assets" /* macOS .app bundle */,
+                                      app + "../assets", app + "../../assets", "assets", "../assets"};
 #ifdef MARTIAN_SEAS_SOURCE_ASSETS
     tries.push_back(MARTIAN_SEAS_SOURCE_ASSETS);
 #endif

@@ -13,14 +13,31 @@ in code; Mars and the sky use the Mars texture and the nebula skybox in
 
 Ready-made builds for **Windows**, **macOS** and **Linux** are on the
 [Releases page](https://github.com/developer1-vd/martian_seas/releases).
-Unzip, keep the `assets` folder next to the programs, and run
-`martian_seas` (OpenGL 3.3, start with this one) or `martian_seas_vk` (Vulkan 1.3).
-The downloads always start the game, whatever the flag below says.
+Unzip and run the OpenGL 3.3 version (start with this one) or the Vulkan 1.3 version:
+
+| | OpenGL 3.3 | Vulkan 1.3 |
+|---|---|---|
+| Windows | `martian_seas.exe` | `martian_seas_vk.exe` |
+| macOS | *Martian Seas.app* | *Martian Seas (Vulkan).app* |
+| Linux | `martian_seas` | `martian_seas_vk` |
+
+On Windows and Linux keep the `assets` folder next to the programs; the macOS
+apps carry their own. The downloads always start the game, whatever the flag
+below says.
 
 The programs are not code-signed, so Windows SmartScreen and macOS Gatekeeper ask
 before the first run: on Windows choose *More info*, then *Run anyway*; on macOS
-right-click the program and choose *Open*. The macOS zip carries its own Vulkan
-loader and MoltenVK for the Vulkan version.
+right-click the app and choose *Open*. The macOS Vulkan app carries its own Vulkan
+loader and MoltenVK.
+
+### The app icon
+
+All three systems show the Martian Seas icon: Windows on the `.exe`, the window
+and the taskbar; macOS in the Finder and the Dock; Linux on the window. On Linux,
+run `./install-desktop-entry.sh` once in the unzipped folder to put both versions,
+with the icon, in your applications menu (`--remove` takes them out again).
+The icons are in `assets/icon/` and are drawn by `tools/make_icon.py`
+(`python3 tools/make_icon.py` redraws them; it needs numpy and Pillow).
 
 To publish a new release, push a tag that starts with `v`:
 
@@ -42,6 +59,8 @@ cmake -S . -B build
 cmake --build build -j
 ./build/martian_seas
 ```
+
+On macOS the build makes app bundles: `open build/martian_seas.app`.
 
 On Linux you also need the usual X11/OpenGL development packages, for example
 `sudo apt install libgl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev`.
