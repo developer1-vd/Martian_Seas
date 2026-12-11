@@ -255,8 +255,9 @@ In `cpp/main.cpp`, put your account name in `OWNER_ACCOUNT`, then build again:
 static constexpr const char* OWNER_ACCOUNT = "YourName";
 ```
 
-Log into that account and you start every life holding the Owner Gun. It's
-empty by default, so nobody has it. In multiplayer the host's game decides who
+Log into that account and you start every life holding the Owner Gun. It is
+set to `developer1xd`; the name is matched without regard to capitals. Set it
+to `""` and nobody has it. In multiplayer the host's game decides who
 gets the Owner Gun: you have it in games you host, not in games you join.
 
 ## Accounts

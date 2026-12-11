@@ -21,7 +21,7 @@ static constexpr bool BLACKHOLE = true;
 // ---- The owner -------------------------------------------------------------
 // Your Martian Seas account name. Only that account, logged in, can use the
 // Owner Gun. Leave it empty and nobody can.
-static constexpr const char* OWNER_ACCOUNT = "";
+static constexpr const char* OWNER_ACCOUNT = "developer1xd";
 
 int main() {
 #ifdef MARTIAN_SEAS_FORCE_GAME
