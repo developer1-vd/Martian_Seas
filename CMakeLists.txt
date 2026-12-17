@@ -7,8 +7,17 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# The browser demo (GitHub Pages) is built with Emscripten: emcmake cmake ...
+if(EMSCRIPTEN)
+  set(PLATFORM "Web" CACHE STRING "" FORCE)
+  set(OPENGL_VERSION "ES 3.0" CACHE STRING "" FORCE)
+  set(MARTIAN_SEAS_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
+
 # raylib: use an installed copy if there is one, otherwise download it.
-find_package(raylib 5.0 QUIET)
+if(NOT EMSCRIPTEN)
+  find_package(raylib 5.0 QUIET)
+endif()
 if(NOT raylib_FOUND)
   include(FetchContent)
   set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -21,7 +30,9 @@ if(NOT raylib_FOUND)
 endif()
 
 # miniaudio, for voice chat: raylib's copy, or a download when raylib is installed.
-if(DEFINED raylib_SOURCE_DIR AND EXISTS ${raylib_SOURCE_DIR}/src/external/miniaudio.h)
+if(EMSCRIPTEN)
+  # no voice chat in the browser demo
+elseif(DEFINED raylib_SOURCE_DIR AND EXISTS ${raylib_SOURCE_DIR}/src/external/miniaudio.h)
   set(MINIAUDIO_DIR ${raylib_SOURCE_DIR}/src/external)
 else()
   include(FetchContent)
@@ -46,6 +57,9 @@ if(WIN32)
 endif()
 
 function(martian_seas_platform target display_name)
+  if(EMSCRIPTEN)
+    return()
+  endif()
   # voice chat
   target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/cpp/miniaudio_impl.c)
   set_source_files_properties(${CMAKE_SOURCE_DIR}/cpp/miniaudio_impl.c PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
@@ -109,8 +123,23 @@ file(GLOB GAME_SOURCES ${CMAKE_SOURCE_DIR}/cpp/*.cpp)
 file(GLOB GL_SOURCES ${CMAKE_SOURCE_DIR}/cpp/gl/*.cpp)
 add_executable(martian_seas ${GAME_SOURCES} ${GL_SOURCES})
 target_include_directories(martian_seas PRIVATE ${CMAKE_SOURCE_DIR}/cpp)
-find_package(OpenGL REQUIRED)
-target_link_libraries(martian_seas PRIVATE raylib OpenGL::GL)
+if(EMSCRIPTEN)
+  # A web page: martian_seas.html/.js/.wasm/.data, the assets packed into the .data file.
+  target_link_libraries(martian_seas PRIVATE raylib)
+  target_compile_definitions(martian_seas PRIVATE MARTIAN_SEAS_FORCE_GAME)
+  set_target_properties(martian_seas PROPERTIES SUFFIX ".html")
+  target_link_options(martian_seas PRIVATE
+    -sUSE_GLFW=3 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536
+    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=1048576 -sFORCE_FILESYSTEM=1 -lidbfs.js
+    -sEXPORTED_RUNTIME_METHODS=[FS,ENV,IDBFS]
+    "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/assets/textures@/assets/textures"
+    "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/assets/fonts@/assets/fonts"
+    "SHELL:--shell-file ${CMAKE_SOURCE_DIR}/web/shell.html")
+  set_property(TARGET martian_seas APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/shell.html)
+else()
+  find_package(OpenGL REQUIRED)
+  target_link_libraries(martian_seas PRIVATE raylib OpenGL::GL)
+endif()
 target_compile_definitions(martian_seas PRIVATE MARTIAN_SEAS_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
 martian_seas_platform(martian_seas "Martian Seas")
 if(MSVC)
@@ -135,7 +164,9 @@ function(martian_seas_copy_assets target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets ${dest})
 endfunction()
-martian_seas_copy_assets(martian_seas)
+if(NOT EMSCRIPTEN)
+  martian_seas_copy_assets(martian_seas)
+endif()
 
 # ---------------------------------------------------------------------------
 # martian_seas_vk: the same game drawn with Vulkan 1.3. It needs the Vulkan

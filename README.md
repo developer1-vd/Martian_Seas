@@ -9,6 +9,14 @@ Astronauts, guns, rovers, SUVs and spaceships are all modelled
 in code; Mars and the sky use the Mars texture and the nebula skybox in
 `assets/textures`.
 
+## Play in your browser
+
+The **demo** runs in a web browser with WebGL 2 (Chrome, Edge, Firefox, Safari):
+**https://developer1-vd.github.io/Martian_Seas/play.html**, from the game's site,
+https://developer1-vd.github.io/Martian_Seas/. It has the single-player game:
+battles against bots and exploring Mars and space, with accounts kept in the
+browser. Multiplayer, chat, voice chat and online accounts are in the downloads.
+
 ## Download
 
 Ready-made builds for **Windows**, **macOS** and **Linux** are on the
@@ -282,7 +290,8 @@ gets the Owner Gun: you have it in games you host, not in games you join.
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a
-guest**. An account keeps your stats between games: matches played and won,
+guest**. With an online server set (below), you choose which kind of account:
+**online** (the same account on every computer) or **on this computer**. An account keeps your stats between games: matches played and won,
 kills, deaths, kill/death ratio, landmarks found on Mars, worlds visited in
 space, and time played. See them under **Account → My stats**, where you can
 also change your password, log out or delete the account. Guests play the same
@@ -387,7 +396,9 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |
 | U | launch at the lander (Explore Mars) | | |
-| Esc | menu (settings, leave) | menu | menu |
+| T or Enter | chat (multiplayer) | chat | |
+| Q (hold) | talk (multiplayer voice chat) | talk | |
+| Esc | menu (settings, players, leave) | menu | menu |
 | F11 / F1 | fullscreen / FPS counter | | |
 
 Click the window to grab the mouse again after leaving the menu.
@@ -398,3 +409,56 @@ One person picks **Multiplayer → Host a game**. The game shows the address and
 port (default 47100) to share. Everyone else picks **Join a game** and types
 those in. Players on another network need the host's port forwarded.
 Everyone needs the same version of the game.
+
+## Chat and voice chat
+
+In a multiplayer game press **T** (or Enter) to type a message and Enter to send
+it; Esc cancels. Hold **Q** to talk: voice chat sends your microphone to the
+other players while Q is down, and shows who is talking. Turn either off, change
+the voice volume or see who you muted in **Settings → Chat and voice** (also in
+the Esc menu during a game). The first time, macOS asks to let the game use the
+microphone.
+
+Voice is sent through the host at 16 kHz (about 11 KB/s per talking player), so
+it works wherever multiplayer works, with no extra ports.
+
+## Keeping it friendly
+
+- **Auto-censor**: swear words and slurs in chat are replaced with `*` in
+  English, Spanish, French, German, Portuguese and Russian, including spaced
+  out, accented, l33t and stretched spellings, without catching ordinary words
+  like *Scunthorpe*, *assassin* or *class*. Links in chat are removed. Player
+  names that are not allowed become *Player* in multiplayer, and accounts can't
+  be made with them. Add your own words, one per line, to `blocked_words.txt`
+  in the accounts folder.
+- **Limits**: at most 5 chat messages in 10 seconds, and not the same message
+  twice in a row.
+- **Players menu** (Esc → Players): **mute** anyone for yourself (chat and
+  voice, remembered between games) or **report** them (cheating, abusive chat,
+  abusive voice, offensive name, spam). Reports are saved with the recent chat
+  in `reports.txt` in the accounts folder, sent to the host, and, with an online
+  account, stored on the online server for its admins.
+- **The host** can also **mute for everyone**, **kick** and **ban**. A ban
+  covers the player's name and their network address in all games you host;
+  lift it in **Settings → Chat and voice → Banned players**.
+- The server admin can ban an online account in the Nakama console; the game
+  then tells the player the account is banned.
+
+## The website and the browser demo
+
+`web/site` is the game's website and `web/shell.html` the page around the demo.
+`.github/workflows/pages.yml` builds the demo with Emscripten and publishes the
+site to the `gh-pages` branch for every `v*` tag and every push to `main`
+(and when run by hand from the Actions tab). Once, turn the site on: **Settings
+→ Pages → Build and deployment → Source: Deploy from a branch**, branch
+`gh-pages`, folder `/ (root)`.
+
+To build the demo yourself with the [Emscripten SDK](https://emscripten.org):
+
+```bash
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web --target martian_seas
+```
+
+then serve `build-web` (for example `python3 -m http.server -d build-web`) and
+open `martian_seas.html`.

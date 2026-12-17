@@ -10,6 +10,9 @@
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 #include "i18n.hpp"
 #include "accounts.hpp"
@@ -249,8 +252,23 @@ Backdrop* gBack = nullptr;
 // running behind menus, called once per menu frame.
 std::function<void(float)> gMenuTick;
 
+#if defined(__EMSCRIPTEN__)
+constexpr bool kWebDemo = true;  // the browser demo on the GitHub Pages site
+#else
+constexpr bool kWebDemo = false;
+#endif
+
+#if defined(__EMSCRIPTEN__)
+// In a browser the game hands control back once a frame, so the page can show it.
+EM_ASYNC_JS(void, webNextFrame, (), { await new Promise(function(r) { requestAnimationFrame(r); }); });
+#endif
+
 bool closing() {
+#if defined(__EMSCRIPTEN__)
+    webNextFrame();
+#else
     if (WindowShouldClose()) gQuit = true;
+#endif
     static bool inTick = false;
     if (gMenuTick && !inTick) {
         inTick = true;
@@ -2004,7 +2022,9 @@ void settingsMenu() {
             }()),
             tr("Back"),
         };
-        int c = Menu::choose(tr("Settings"), items, sel);
+        if (kWebDemo) items.erase(items.begin() + 9, items.begin() + 11);  // no multiplayer in the browser demo
+        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 9 ? sel - 2 : sel);
+        if (kWebDemo && c >= 9) c += 2;
         if (c < 0 || c == 11) return;
         sel = c;
         switch (c) {
@@ -2037,7 +2057,7 @@ struct StartTile {
 };
 
 Start startScreen(const Profile& prof, int& sel) {
-    const std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
+    std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
         {tr("BATTLE THE BOTS"),
          {{tr("Free For All"), tr("first to 15 kills"), Start::FFA, {240, 150, 60, 255}},
           {tr("Team Deathmatch"), tr("Ares vs. Olympus, first to 30"), Start::TDM, {230, 90, 70, 255}},
@@ -2055,6 +2075,10 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("Language"), langName(gLang), Start::Language, {240, 200, 90, 255}},
           {tr("Quit"), tr("back to Earth"), Start::Quit, {255, 95, 75, 255}}}},
     };
+    if (kWebDemo) {  // the browser demo: no multiplayer, and the tab is closed instead of quitting
+        rows.erase(rows.begin() + 1);
+        rows.back().second.pop_back();
+    }
     // flatten for selection
     std::vector<std::pair<int, int>> idx;
     for (int r = 0; r < int(rows.size()); ++r)
@@ -2139,6 +2163,7 @@ int runGame(const std::string& ownerAccount) {
     if (!IsWindowReady()) return 1;
     SetWindowMinSize(640, 360);
     SetExitKey(KEY_NULL);  // Esc opens the menu instead of quitting
+#if !defined(__EMSCRIPTEN__)  // in a browser the page sizes the game
     {
         int m = GetCurrentMonitor();
         int mw = GetMonitorWidth(m), mh = GetMonitorHeight(m);
@@ -2147,8 +2172,9 @@ int runGame(const std::string& ownerAccount) {
         if (mw > 0) SetWindowPosition((mw - GetScreenWidth()) / 2, std::max(30, (mh - GetScreenHeight()) / 2));
     }
     SetTargetFPS(240);
+#endif
     if (!gfx.init()) { CloseWindow(); return 1; }
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
     // The title bar and taskbar icon. (On macOS the app bundle's icon is used.)
     {
         Image icon = LoadImage(gfx.assetPath("icon/martian_seas.png").c_str());

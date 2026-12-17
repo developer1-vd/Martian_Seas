@@ -455,6 +455,9 @@ bool Online::report(const std::string& target, const std::string& reason, const 
 // The background sender
 // ---------------------------------------------------------------------------
 void Online::startWorker() {
+#if defined(__EMSCRIPTEN__)
+    return;  // the browser demo has no threads (and no online accounts)
+#endif
     loadUnsent();
     {
         std::lock_guard<std::mutex> g(m_);

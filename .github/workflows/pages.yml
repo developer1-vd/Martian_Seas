@@ -1,0 +1,59 @@
+# The GitHub Pages site: web/site plus the browser demo (the game built with
+# Emscripten), published to the gh-pages branch.
+#
+# Every push builds it (so a broken demo shows up early); it is published for a
+# tag that starts with "v" (like the releases), for main, and when run by hand.
+# Once: Settings -> Pages -> Build and deployment -> Source "Deploy from a branch",
+# branch "gh-pages", folder "/ (root)".
+name: Pages site
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # to push the gh-pages branch
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.74
+
+      - name: Build the demo
+        run: |
+          emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web --target martian_seas -j 4
+
+      - name: Put the site together
+        run: |
+          mkdir -p site
+          cp -r web/site/. site/
+          cp build-web/martian_seas.html site/play.html
+          cp build-web/martian_seas.js build-web/martian_seas.wasm build-web/martian_seas.data site/
+          cp assets/icon/martian_seas_256.png site/icon.png
+          cp martian_seas_start.png martian_seas_preview.png guns_preview.png site/
+          touch site/.nojekyll
+          ls -la site
+
+      - name: Publish to gh-pages
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site for ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages

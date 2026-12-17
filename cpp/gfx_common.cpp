@@ -1,4 +1,5 @@
 #include "gfx.hpp"
+#include "workers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -39,14 +40,11 @@ Image makeImage(int w, int h, Color (*fn)(float u, float v)) {
     Image img = GenImageColor(w, h, BLACK);
     Color* px = (Color*)img.data;
     // Big textures: share the rows out between all the CPU cores.
-    int n = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
-    std::vector<std::thread> pool;
-    for (int t = 0; t < n; ++t)
-        pool.emplace_back([=] {
-            for (int y = t; y < h; y += n)
-                for (int x = 0; x < w; ++x) px[y * w + x] = fn((x + 0.5f) / w, (y + 0.5f) / h);
-        });
-    for (auto& th : pool) th.join();
+    int n = workerCount();
+    runWorkers(n, [&](int t) {
+        for (int y = t; y < h; y += n)
+            for (int x = 0; x < w; ++x) px[y * w + x] = fn((x + 0.5f) / w, (y + 0.5f) / h);
+    });
     return img;
 }
 

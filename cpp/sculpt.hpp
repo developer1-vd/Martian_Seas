@@ -5,11 +5,11 @@
 // normals taken from the field itself, so curved shapes come out truly smooth.
 #include <algorithm>
 #include <cmath>
-#include <thread>
 #include <vector>
 
 #include "raylib.h"
 #include "raymath.h"
+#include "workers.hpp"
 
 namespace sdf {
 
@@ -62,17 +62,12 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
     auto P = [&](int i, int j, int k) { return Vector3{lo.x + i * cell, lo.y + j * cell, lo.z + k * cell}; };
     auto G = [&](int i, int j, int k) { return (size_t(k) * ny + j) * nx + i; };
     std::vector<float> v(size_t(nx) * ny * nz);
-    int threads = int(std::max(1u, std::min(16u, std::thread::hardware_concurrency())));
-    {
-        std::vector<std::thread> pool;
-        for (int t = 0; t < threads; ++t)
-            pool.emplace_back([&, t] {
-                for (int k = t; k < nz; k += threads)
-                    for (int j = 0; j < ny; ++j)
-                        for (int i = 0; i < nx; ++i) v[G(i, j, k)] = d(P(i, j, k));
-            });
-        for (auto& th : pool) th.join();
-    }
+    int threads = workerCount();
+    runWorkers(threads, [&](int t) {
+        for (int k = t; k < nz; k += threads)
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) v[G(i, j, k)] = d(P(i, j, k));
+    });
     auto grad = [&](Vector3 p) {
         float h = cell * 0.3f;
         Vector3 g{d({p.x + h, p.y, p.z}) - d({p.x - h, p.y, p.z}), d({p.x, p.y + h, p.z}) - d({p.x, p.y - h, p.z}),
@@ -97,9 +92,7 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
     std::vector<Vector3> pos(cells.size()), nrm(cells.size());
     std::vector<Color> col(cells.size());
     {
-        std::vector<std::thread> pool;
-        for (int t = 0; t < threads; ++t)
-            pool.emplace_back([&, t] {
+        runWorkers(threads, [&](int t) {
                 static const int E[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
                 for (size_t n = size_t(t); n < cells.size(); n += size_t(threads)) {
                     size_t c = cells[n];
@@ -132,7 +125,6 @@ Mesh mesh(D d, C colour, Vector3 lo, Vector3 hi, float cell) {
                     col[n] = {(unsigned char)(r / 7 + 0.5f), (unsigned char)(g / 7 + 0.5f), (unsigned char)(bl / 7 + 0.5f), (unsigned char)(al / 7 + 0.5f)};
                 }
             });
-        for (auto& th : pool) th.join();
     }
     std::vector<float> V, N;
     std::vector<unsigned char> Cc;

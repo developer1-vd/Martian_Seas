@@ -4,18 +4,23 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "rlgl.h"
 
 // The OpenGL 3.3 renderer (through raylib).
 
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+#else
 #if defined(_WIN32)
 #define MS_GLAPI __stdcall
 #else
 #define MS_GLAPI
 #endif
 extern "C" void MS_GLAPI glClear(unsigned int mask);
+#endif
 
 namespace {
 
@@ -239,7 +244,7 @@ void main() { uv = vertexTexCoord; gl_Position = mvp * vec4(vertexPosition, 1.0)
 const char* kDownFS = R"(#version 330
 in vec2 uv; uniform sampler2D texture0; uniform vec2 texel; uniform float prefilter;
 out vec4 finalColor;
-vec3 s(float x, float y) { return texture(texture0, uv + vec2(x, y) * texel).rgb; }
+vec3 s(int x, int y) { return texture(texture0, uv + vec2(x, y) * texel).rgb; }
 void main() {
     vec3 c = s(0, 0) * 0.125;
     c += (s(-2, 2) + s(2, 2) + s(-2, -2) + s(2, -2)) * 0.03125;
@@ -260,7 +265,7 @@ void main() {
 const char* kUpFS = R"(#version 330
 in vec2 uv; uniform sampler2D texture0; uniform vec2 texel; uniform float strength;
 out vec4 finalColor;
-vec3 s(float x, float y) { return texture(texture0, uv + vec2(x, y) * texel).rgb; }
+vec3 s(int x, int y) { return texture(texture0, uv + vec2(x, y) * texel).rgb; }
 void main() {
     vec3 c = s(0, 0) * 4.0 + (s(-1, 0) + s(1, 0) + s(0, -1) + s(0, 1)) * 2.0 + s(-1, -1) + s(1, -1) + s(-1, 1) + s(1, 1);
     finalColor = vec4(c / 16.0 * strength, 1.0);
@@ -304,7 +309,19 @@ RenderTexture2D loadHdrTarget(int w, int h, bool withDepth) {
     t.id = rlLoadFramebuffer();
     if (!t.id) return LoadRenderTexture(w, h);
     rlEnableFramebuffer(t.id);
+#if defined(__EMSCRIPTEN__)
+    // raylib asks WebGL 2 for half floats the WebGL 1 way, which it refuses: do it here.
+    glGenTextures(1, &t.texture.id);
+    glBindTexture(GL_TEXTURE_2D, t.texture.id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+#else
     t.texture.id = rlLoadTexture(nullptr, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1);
+#endif
     t.texture.width = w; t.texture.height = h; t.texture.mipmaps = 1;
     t.texture.format = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16;
     rlFramebufferAttach(t.id, t.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
@@ -323,17 +340,33 @@ RenderTexture2D loadHdrTarget(int w, int h, bool withDepth) {
     SetTextureWrap(t.texture, TEXTURE_WRAP_CLAMP);
     return t;
 }
+// The shaders are GLSL 3.30; a browser (WebGL 2) wants GLSL ES 3.00 instead.
+Shader loadShader(const char* vs, const char* fs) {
+#if defined(__EMSCRIPTEN__)
+    auto es = [](const char* src) {
+        std::string s(src);
+        const std::string from = "#version 330";
+        if (s.compare(0, from.size(), from) == 0)
+            s.replace(0, from.size(), "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;");
+        return s;
+    };
+    std::string v = es(vs), f = es(fs);
+    return LoadShaderFromMemory(v.c_str(), f.c_str());
+#else
+    return LoadShaderFromMemory(vs, fs);
+#endif
+}
 }  // namespace
 
 bool Gfx::init() {
     if (!findAssets()) return false;
-    lit = LoadShaderFromMemory(kLitVS, kLitFS);
-    sky = LoadShaderFromMemory(kLitVS, kSkyFS);
-    planet = LoadShaderFromMemory(kLitVS, kPlanetFS);
-    depth = LoadShaderFromMemory(kDepthVS, kDepthFS);
-    down = LoadShaderFromMemory(kQuadVS, kDownFS);
-    up = LoadShaderFromMemory(kQuadVS, kUpFS);
-    post = LoadShaderFromMemory(kQuadVS, kPostFS);
+    lit = loadShader(kLitVS, kLitFS);
+    sky = loadShader(kLitVS, kSkyFS);
+    planet = loadShader(kLitVS, kPlanetFS);
+    depth = loadShader(kDepthVS, kDepthFS);
+    down = loadShader(kQuadVS, kDownFS);
+    up = loadShader(kQuadVS, kUpFS);
+    post = loadShader(kQuadVS, kPostFS);
     litLocations(lit); litLocations(sky); litLocations(planet);
     lit.locs[SHADER_LOC_MAP_METALNESS] = GetShaderLocation(lit, "shadowMap");
     lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
@@ -375,7 +408,19 @@ bool Gfx::init() {
     shadowRT.id = rlLoadFramebuffer();
     if (shadowRT.id) {
         shadowRT.texture.width = shadowRT.texture.height = shadowSize;
+#if defined(__EMSCRIPTEN__)
+        // WebGL 2 wants a sized depth format, which raylib does not ask for.
+        glGenTextures(1, &shadowRT.depth.id);
+        glBindTexture(GL_TEXTURE_2D, shadowRT.depth.id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadowSize, shadowSize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+#else
         shadowRT.depth.id = rlLoadTextureDepth(shadowSize, shadowSize, false);
+#endif
         shadowRT.depth.width = shadowRT.depth.height = shadowSize;
         rlEnableFramebuffer(shadowRT.id);
         rlFramebufferAttach(shadowRT.id, shadowRT.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
