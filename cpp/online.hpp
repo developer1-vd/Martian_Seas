@@ -9,6 +9,7 @@
 // Nakama logs in by email or username; the game uses the username, and gives
 // each account a made-up email address that is never used to send mail.
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -55,6 +56,9 @@ public:
     void queueStats(const Stats& delta);
     bool changePassword(const std::string& oldPw, const std::string& newPw, std::string& err);
     bool remove(const std::string& password, std::string& err);
+    // Stores a report on the server (storage collection "reports", readable only
+    // by the server's admins in its console), with the chat lines around it.
+    bool report(const std::string& target, const std::string& reason, const std::deque<std::string>& chat, std::string& err);
 
 private:
     struct Reply;

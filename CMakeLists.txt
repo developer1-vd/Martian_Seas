@@ -20,6 +20,19 @@ if(NOT raylib_FOUND)
   FetchContent_MakeAvailable(raylib)
 endif()
 
+# miniaudio, for voice chat: raylib's copy, or a download when raylib is installed.
+if(DEFINED raylib_SOURCE_DIR AND EXISTS ${raylib_SOURCE_DIR}/src/external/miniaudio.h)
+  set(MINIAUDIO_DIR ${raylib_SOURCE_DIR}/src/external)
+else()
+  include(FetchContent)
+  FetchContent_Declare(miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG 0.11.21
+    GIT_SHALLOW TRUE)
+  FetchContent_Populate(miniaudio)
+  set(MINIAUDIO_DIR ${miniaudio_SOURCE_DIR})
+endif()
+
 # Downloadable builds start the game itself (main.cpp's BLACKHOLE flag stays as
 # it is in the source) and, on Windows, open without a console window.
 option(MARTIAN_SEAS_FORCE_GAME "Always start the game, whatever BLACKHOLE says in main.cpp" OFF)
@@ -33,6 +46,15 @@ if(WIN32)
 endif()
 
 function(martian_seas_platform target display_name)
+  # voice chat
+  target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/cpp/miniaudio_impl.c)
+  set_source_files_properties(${CMAKE_SOURCE_DIR}/cpp/miniaudio_impl.c PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+  target_include_directories(${target} SYSTEM PRIVATE ${MINIAUDIO_DIR})
+  target_compile_definitions(${target} PRIVATE MA_NO_ENCODING MA_NO_DECODING MA_NO_GENERATION MA_NO_RESOURCE_MANAGER
+                             MA_NO_NODE_GRAPH MA_NO_ENGINE)
+  if(APPLE)
+    target_link_libraries(${target} PRIVATE "-framework CoreAudio" "-framework AudioToolbox")
+  endif()
   if(WIN32)
     set(MS_ICON ${MS_ICON_DIR}/martian_seas.ico)
     set(MS_DISPLAY_NAME "${display_name}")

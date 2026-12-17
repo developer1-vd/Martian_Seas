@@ -11,7 +11,7 @@ struct Conn {
 };
 
 int netListen(int port, std::string& err);                     // returns listening fd or -1
-int netAccept(int listenFd);                                    // -1 if nobody is waiting
+int netAccept(int listenFd, std::string* addr = nullptr);      // -1 if nobody is waiting; addr: the caller's IP
 int netConnect(const std::string& host, int port, std::string& err);
 void netPump(Conn& c);                                          // send what we can, read what is there
 bool netLine(Conn& c, std::string& line);                       // pop one complete line

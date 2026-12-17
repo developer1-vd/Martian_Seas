@@ -1,5 +1,9 @@
 // Martian Seas: the window, menus, HUD and the game loop for every mode.
 #include <algorithm>
+#include <ctime>
+#include <deque>
+#include <functional>
+#include <set>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -14,6 +18,8 @@
 #include "models.hpp"
 #include "net.hpp"
 #include "online.hpp"
+#include "censor.hpp"
+#include "voice.hpp"
 #include "scene.hpp"
 #include "space.hpp"
 #include "world.hpp"
@@ -34,6 +40,9 @@ struct Settings {
     bool showFps = false;
     int camMode = CAM_FIRST;
     int spaceCam = SCAM_CHASE;
+    bool chatOn = true;        // multiplayer text chat
+    bool voiceOn = true;       // multiplayer voice chat (hold Q)
+    float voiceVolume = 1.0f;  // others' voices, 0..2
 } settings;
 
 // ---------------------------------------------------------------------------
@@ -68,6 +77,7 @@ std::string sanitizeName(const std::string& in) {
         if (ch == ' ') out += '_';
         else if (ch > 32 && ch < 127) out += ch;
     }
+    if (!out.empty() && !nameAllowed(out)) return "Player";  // the auto-censor keeps names clean too
     return out.empty() ? "Player" : out;
 }
 
@@ -235,10 +245,26 @@ struct Backdrop {
 };
 Backdrop* gBack = nullptr;
 
+// Set while a multiplayer match is open: keeps the match (network and world)
+// running behind menus, called once per menu frame.
+std::function<void(float)> gMenuTick;
+
 bool closing() {
     if (WindowShouldClose()) gQuit = true;
+    static bool inTick = false;
+    if (gMenuTick && !inTick) {
+        inTick = true;
+        gMenuTick(std::min(0.05f, GetFrameTime()));
+        inTick = false;
+    }
     return gQuit;
 }
+
+// Runs a match's menu tick only while commonKeys (and the menus it opens) runs.
+struct MenuTickScope {
+    explicit MenuTickScope(std::function<void(float)> f) { gMenuTick = std::move(f); }
+    ~MenuTickScope() { gMenuTick = nullptr; }
+};
 
 // Show one frame first, so the key that opened a screen does not also act on it.
 void freshFrame() {
@@ -757,10 +783,11 @@ struct Hud {
             if (std::hypot(l.x - me.x, l.y - me.y) < 4.5f) gfx.textCentered(l.name, RW() / 2, 300, 44, kGold, true);
     }
 
-    void help(bool explore) {
+    void help(bool explore, bool multiplayer = false) {
         std::string h = explore ? tr("WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu")
                                 : tr("WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu");
-        gfx.textCentered(h, RW() / 2, 1080 - 34, 20, fade(kDim, 0.9f));
+        if (multiplayer) h += std::string("  ") + tr("T chat  Q talk");
+        gfx.textCentered(h, RW() / 2, 1080 - 34, fitSize(h, 20, RW() - 40), fade(kDim, 0.9f));
     }
 
     void camToastDraw(float dt) {
@@ -796,41 +823,384 @@ void languageMenu() {
     }
 }
 
-// The in-game menu (Esc). Returns true to leave the match.
-bool pauseMenu(bool space) {
+void chatAndVoiceMenu();
+
+// The in-game menu (Esc). Returns true to leave the match. players: the
+// multiplayer players list (chat, voice and moderation), if this is one.
+bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
     EnableCursor();
     int sel = 0;
+    enum { RESUME, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, LANGUAGE, PLAYERS, CHAT, LEAVE };
     for (;;) {
         if (closing()) return true;
-        std::vector<std::string> items = {
-            tr("Resume"),
-            opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)),
-            opt("Graphics", qualityName()),
-            opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))),
-            opt("Invert mouse", onOff(settings.invertY)),
-            opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
-            opt("Show FPS", onOff(settings.showFps)),
-            opt("Language", langName(gLang)),
-            tr("Leave"),
-        };
+        std::vector<std::string> items;
+        std::vector<int> ids;
+        auto add = [&](int id, const std::string& text) { ids.push_back(id); items.push_back(text); };
+        add(RESUME, tr("Resume"));
+        if (players) add(PLAYERS, tr("Players: mute, report, kick"));
+        add(CAMERA, opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)));
+        add(GRAPHICS, opt("Graphics", qualityName()));
+        add(MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))));
+        add(INVERT, opt("Invert mouse", onOff(settings.invertY)));
+        add(FULLSCREEN, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))));
+        add(FPS, opt("Show FPS", onOff(settings.showFps)));
+        add(LANGUAGE, opt("Language", langName(gLang)));
+        if (players) add(CHAT, tr("Chat and voice"));
+        add(LEAVE, tr("Leave"));
         int c = Menu::choose(tr("Paused"), items, sel);
-        if (c < 0 || c == 0) return gQuit;
+        if (c < 0) return gQuit;
         sel = c;
-        switch (c) {
-            case 1:
+        switch (ids[size_t(c)]) {
+            case RESUME: return gQuit;
+            case CAMERA:
                 if (space) settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT;
                 else settings.camMode = (settings.camMode + 1) % CAM_COUNT;
                 break;
-            case 2:
+            case GRAPHICS:
                 gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f;
                 settings.autoQuality = false;
                 break;
-            case 3: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
-            case 4: settings.invertY = !settings.invertY; break;
-            case 5: ToggleBorderlessWindowed(); break;
-            case 6: settings.showFps = !settings.showFps; break;
-            case 7: languageMenu(); break;
-            case 8: return true;
+            case MOUSE: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
+            case INVERT: settings.invertY = !settings.invertY; break;
+            case FULLSCREEN: ToggleBorderlessWindowed(); break;
+            case FPS: settings.showFps = !settings.showFps; break;
+            case LANGUAGE: languageMenu(); break;
+            case PLAYERS: players(); break;
+            case CHAT: chatAndVoiceMenu(); break;
+            case LEAVE: return true;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chat, voice and moderation in multiplayer games
+//
+// Everything goes through the host, which is also the moderator: it runs every
+// message through the auto-censor, limits how fast anyone can post, and can
+// mute, kick or ban players. Each player can also mute anyone (chat and voice)
+// just for themselves, and report them.
+//
+// Lines on the wire (one per line, like the rest of the game's protocol):
+//   client -> host   SAY text | VOX packet | REPORT id reason
+//   host -> clients  CHAT id text | VOX id packet | SYS code [name] | KICK | BANNED
+// ---------------------------------------------------------------------------
+std::string lowerName(std::string s) {
+    for (auto& ch : s) ch = char(std::tolower((unsigned char)ch));
+    return s;
+}
+
+// One line of text a player typed, made safe: printable, no line breaks, at most 100 letters.
+std::string cleanChat(const std::string& in) {
+    std::string out;
+    int letters = 0;
+    for (size_t i = 0; i < in.size() && letters < 100; ++i) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 32 || c == 127) continue;
+        if ((c & 0xC0) != 0x80) ++letters;
+        out += char(c);
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    while (!out.empty() && out[0] == ' ') out.erase(0, 1);
+    return out;
+}
+
+// A list of lower-case names (and, for bans, addresses) kept in a file next to the accounts.
+struct NameList {
+    std::string file;
+    std::set<std::string> items;
+    explicit NameList(const char* name) : file(name) { load(); }
+    std::string path() const { return dataDir() + "/" + file; }
+    void load() {
+        items.clear();
+        std::ifstream in(path());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty() && line[0] != '#') items.insert(line);
+        }
+    }
+    void save() const {
+        makeDirs(dataDir());
+        std::ofstream out(path(), std::ios::trunc);
+        for (auto& i : items) out << i << "\n";
+    }
+    bool has(const std::string& s) const { return items.count(s) > 0; }
+    void set(const std::string& s, bool on) {
+        if (on) items.insert(s);
+        else items.erase(s);
+        save();
+    }
+};
+
+const char* reportReason(int r) {
+    static const char* names[] = {"Cheating", "Abusive chat", "Abusive voice", "Offensive name", "Spam"};
+    return names[std::clamp(r, 0, 4)];
+}
+
+struct Social {
+    bool active = false;   // in a multiplayer game
+    bool hosting = false;
+    bool typing = false;
+    std::string draft;
+    struct Line { std::string text; Color color; double at; };
+    std::vector<Line> lines;
+    std::deque<std::string> history;  // the last lines as plain text, kept with reports
+    NameList mutes{"muted.txt"};      // muted by me, kept between games
+    std::string voiceNote;            // why voice is limited, if it is
+
+    void begin(bool host) {
+        active = true;
+        hosting = host;
+        lines.clear();
+        history.clear();
+        typing = false;
+        voiceNote.clear();
+        if (settings.voiceOn) {
+            std::string err;
+            if (voice::start(err)) voice::setVolume(settings.voiceVolume);
+            voiceNote = err;
+        }
+    }
+    void end() {
+        voice::stop();
+        active = typing = false;
+    }
+
+    void add(const std::string& text, Color color) {
+        lines.push_back({text, color, GetTime()});
+        if (lines.size() > 40) lines.erase(lines.begin());
+        history.push_back(text);
+        if (history.size() > 30) history.pop_front();
+    }
+    void chat(const World& w, int id, const std::string& text) {
+        const Player* p = findPlayer(w, id);
+        std::string name = p ? p->name : "?";
+        if (mutes.has(lowerName(name))) return;
+        if (settings.chatOn) add(name + ": " + text, kText);
+    }
+    // A host's notice, by code, in this player's language.
+    void system(const std::string& code, const std::string& name) {
+        std::string t = code == "muted"     ? trf("{0} was muted by the host.", {name})
+                        : code == "unmuted" ? trf("{0} can talk again.", {name})
+                        : code == "kicked"  ? trf("{0} was removed by the host.", {name})
+                        : code == "banned"  ? trf("{0} was banned by the host.", {name})
+                        : code == "youmuted" ? std::string(tr("The host has muted you."))
+                        : code == "slow"    ? std::string(tr("Slow down: wait a moment before sending more."))
+                                            : std::string();
+        if (!t.empty()) add(t, kDim);
+    }
+
+    // Keys: T or Enter opens the chat box, Enter sends, Esc closes; Q held talks.
+    // Returns true, with the text in `send`, when a message is ready.
+    bool openKeyHeld = false;  // T opened the box and is still down
+    bool update(std::string& send) {
+        if (!active) return false;
+        if (!typing) {
+            voice::setTalking(voice::running() && settings.voiceOn && IsKeyDown(KEY_Q));
+            if (settings.chatOn && (IsKeyPressed(KEY_T) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER))) {
+                typing = true;
+                openKeyHeld = IsKeyDown(KEY_T);
+                draft.clear();
+                while (GetCharPressed() > 0) {}  // not the T that opened it
+            }
+            return false;
+        }
+        voice::setTalking(false);
+        if (openKeyHeld && !IsKeyDown(KEY_T)) openKeyHeld = false;
+        for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed()) {
+            if (ch < 32 || ch == 127 || draft.size() > 300) continue;
+            if (openKeyHeld && (ch == 't' || ch == 'T')) continue;  // key repeat of the T that opened the box
+            unsigned cp = unsigned(ch);
+            if (cp < 0x80) draft += char(cp);
+            else if (cp < 0x800) { draft += char(0xC0 | (cp >> 6)); draft += char(0x80 | (cp & 0x3F)); }
+            else { draft += char(0xE0 | (cp >> 12)); draft += char(0x80 | ((cp >> 6) & 0x3F)); draft += char(0x80 | (cp & 0x3F)); }
+        }
+        if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !draft.empty()) {
+            do draft.pop_back(); while (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0x80);
+            if (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0xC0) draft.pop_back();
+        }
+        if (IsKeyPressed(KEY_ESCAPE)) { typing = false; return false; }
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) {
+            typing = false;
+            send = cleanChat(draft);
+            return !send.empty();
+        }
+        return false;
+    }
+
+    void draw(const World& w) {
+        if (!active) return;
+        float x = 40, y = 1080 - 200;
+        if (typing) {
+            rect(x - 10, y, 760, 46, {0, 0, 0, 170});
+            frame(x - 10, y, 760, 46, kGold);
+            std::string shown = std::string(tr("Say:")) + " " + draft + (std::fmod(GetTime(), 1.0) < 0.5 ? "_" : "");
+            gfx.text(shown, x + 4, y + 9, fitSize(shown, 26, 740), kGold);
+        }
+        // the last few lines, fading after 15 s (all of them while typing)
+        double now = GetTime();
+        int shown = 0;
+        float ly = y - 34;
+        for (auto it = lines.rbegin(); it != lines.rend() && shown < (typing ? 10 : 6); ++it) {
+            float age = float(now - it->at);
+            float a = typing ? 1.0f : std::clamp(15.0f - age, 0.0f, 1.0f);
+            if (a <= 0) break;
+            float tw = std::min(740.0f, gfx.textWidth(it->text, 24));
+            rect(x - 10, ly - 3, tw + 20, 32, fade({0, 0, 0, 120}, a));
+            gfx.text(it->text, x, ly, fitSize(it->text, 24, 740), fade(it->color, a));
+            ly -= 34;
+            ++shown;
+        }
+        // who is talking
+        std::string talk;
+        for (auto& p : w.players)
+            if (p.human && voice::speaking(p.id)) talk += (talk.empty() ? "" : ", ") + p.name;
+        if (voice::talking()) {
+            float lv = std::clamp(voice::micLevel() * 3, 0.0f, 1.0f);
+            rect(x - 10, y + 52, 260, 30, {0, 0, 0, 150});
+            rect(x - 6, y + 56, 252 * lv, 22, {110, 220, 120, 160});
+            gfx.text(tr("Talking..."), x + 4, y + 55, 22, kGood);
+        } else if (!talk.empty()) {
+            std::string t = trf("Talking: {0}", {talk});
+            rect(x - 10, y + 52, gfx.textWidth(t, 22) + 20, 30, {0, 0, 0, 150});
+            gfx.text(t, x, y + 55, 22, kGood);
+        }
+    }
+};
+Social gSocial;
+
+// Reports are kept on the reporter's computer (and the host's, when it comes
+// from another player) in reports.txt, with the last chat lines, and sent to
+// the online server too when the reporter is logged in there.
+void fileReport(Profile* prof, const std::string& reporter, const std::string& target, int reason, const std::deque<std::string>& context) {
+    makeDirs(dataDir());
+    std::ofstream out(dataDir() + "/reports.txt", std::ios::app);
+    char when[40];
+    std::time_t now = std::time(nullptr);
+    std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+    out << "=== " << when << "  " << reporter << " reported " << target << ": " << reportReason(reason) << "\n";
+    for (auto& l : context) out << "    " << l << "\n";
+    if (prof && prof->onlineAcct) {
+        std::string err;
+        prof->online.report(target, reportReason(reason), context, err);
+    }
+}
+
+// The players list in the pause menu: mute and report anyone; the host can also
+// mute for everyone, kick and ban. hostActions(id, action) does the host's part
+// (0 mute for everyone, 1 kick, 2 ban); sendReport(id, reason) tells the host.
+void playersMenu(const World& w, int myId, Profile& prof, const std::function<bool(int)>& serverMuted,
+                 const std::function<void(int, int)>& hostActions, const std::function<void(int, int)>& sendReport) {
+    for (;;) {
+        std::vector<const Player*> people;
+        std::vector<std::string> items;
+        for (auto& p : w.players)
+            if (p.human && p.id != myId) {
+                people.push_back(&p);
+                std::string tags;
+                if (gSocial.mutes.has(lowerName(p.name))) tags += std::string("  (") + tr("muted") + ")";
+                if (serverMuted(p.id)) tags += std::string("  (") + tr("muted by host") + ")";
+                items.push_back(p.name + tags);
+            }
+        if (people.empty()) { Menu::tell(tr("No other players here yet.")); return; }
+        items.push_back(tr("Back"));
+        int c = Menu::choose(tr("Players"), items);
+        if (c < 0 || c >= int(people.size())) return;
+        int id = people[size_t(c)]->id;
+        std::string name = people[size_t(c)]->name;
+        bool muted = gSocial.mutes.has(lowerName(name));
+        std::vector<std::string> acts = {tr(muted ? "Unmute (chat and voice)" : "Mute (chat and voice)"), tr("Report")};
+        if (gSocial.hosting) {
+            acts.push_back(tr(serverMuted(id) ? "Let them talk again (everyone)" : "Mute for everyone"));
+            acts.push_back(tr("Kick"));
+            acts.push_back(tr("Ban"));
+        }
+        acts.push_back(tr("Back"));
+        int a = Menu::choose(name, acts);
+        if (a == 0) {
+            gSocial.mutes.set(lowerName(name), !muted);
+        } else if (a == 1) {
+            std::vector<std::string> reasons;
+            for (int r = 0; r < 5; ++r) reasons.push_back(tr(reportReason(r)));
+            reasons.push_back(tr("Back"));
+            int r = Menu::choose(trf("Report {0} for", {name}), reasons);
+            if (r < 0 || r >= 5) continue;
+            Menu::busy(tr("Saving..."));
+            fileReport(&prof, prof.name, name, r, gSocial.history);
+            if (!gSocial.hosting) sendReport(id, r);
+            Menu::tell(trf(gSocial.hosting ? "Thanks. {0} was reported; the report is saved on this computer." : "Thanks. {0} was reported to the host.", {name}));
+        } else if (gSocial.hosting && a >= 2 && a <= 4) {
+            if (a >= 3 && Menu::choose(trf(a == 3 ? "Remove {0} from this game?" : "Ban {0} from your games?", {name}), {tr("Yes"), tr("No")}) != 0)
+                continue;
+            hostActions(id, a - 2);
+            if (a >= 3) return;
+        }
+    }
+}
+
+// Bans made while hosting: "name:<name>" and "ip:<address> <name>" lines.
+bool isBanned(const NameList& bans, const std::string& name, const std::string& addr) {
+    if (bans.has("name:" + lowerName(name))) return true;
+    if (addr.empty()) return false;
+    std::string ip = "ip:" + addr;
+    for (auto& b : bans.items)
+        if (b == ip || b.rfind(ip + " ", 0) == 0) return true;
+    return false;
+}
+
+void bannedMenu() {
+    for (;;) {
+        NameList bans("bans.txt");
+        std::vector<std::string> names;
+        for (auto& b : bans.items)
+            if (b.rfind("name:", 0) == 0) names.push_back(b.substr(5));
+        if (names.empty()) { Menu::tell(tr("You have not banned anyone.")); return; }
+        names.push_back(tr("Back"));
+        int m = Menu::choose(tr("Banned players (choose to lift the ban)"), names);
+        if (m < 0 || m == int(names.size()) - 1) return;
+        std::string who = names[size_t(m)];
+        std::vector<std::string> drop;
+        for (auto& b : bans.items) {
+            size_t sp = b.rfind(' ');
+            if (b == "name:" + who || (b.rfind("ip:", 0) == 0 && sp != std::string::npos && b.substr(sp + 1) == who)) drop.push_back(b);
+        }
+        for (auto& d : drop) bans.set(d, false);
+    }
+}
+
+void chatAndVoiceMenu() {
+    int sel = 0;
+    for (;;) {
+        std::vector<std::string> items = {
+            opt("Text chat", onOff(settings.chatOn)),
+            opt("Voice chat", onOff(settings.voiceOn)),
+            opt("Voice volume", std::to_string(int(settings.voiceVolume * 100 + 0.5f)) + "%"),
+            tr("Muted players"),
+            tr("Banned players"),
+            tr("Back"),
+        };
+        int c = Menu::choose(tr("Chat and voice"), items, sel,
+                             {tr("T or Enter to type in a multiplayer game"), tr("hold Q to talk in a multiplayer game"), "", tr("unmute people you muted"),
+                              tr("people banned from games you host"), ""});
+        if (c < 0 || c == 5) return;
+        if (c == 4) { sel = c; bannedMenu(); continue; }
+        sel = c;
+        if (c == 0) settings.chatOn = !settings.chatOn;
+        else if (c == 1) {
+            settings.voiceOn = !settings.voiceOn;
+            if (!settings.voiceOn) voice::stop();
+        } else if (c == 2) {
+            settings.voiceVolume = settings.voiceVolume >= 1.99f ? 0.0f : settings.voiceVolume + 0.25f;
+            voice::setVolume(settings.voiceVolume);
+        } else if (c == 3) {
+            for (;;) {
+                std::vector<std::string> names(gSocial.mutes.items.begin(), gSocial.mutes.items.end());
+                if (names.empty()) { Menu::tell(tr("You have not muted anyone.")); break; }
+                names.push_back(tr("Back"));
+                int m = Menu::choose(tr("Muted players (choose to unmute)"), names);
+                if (m < 0 || m == int(names.size()) - 1) break;
+                gSocial.mutes.set(names[size_t(m)], false);
+            }
         }
     }
 }
@@ -864,7 +1234,8 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     }
     if (me.alive) hud.prompts(w, me, nearLander);
     if (w.mode == Mode::Explore) hud.feed(w);
-    hud.help(w.mode == Mode::Explore);
+    gSocial.draw(w);
+    hud.help(w.mode == Mode::Explore, gSocial.active);
     hud.camToastDraw(dt);
     fpsCorner();
     if (me.hurt > 0) rect(0, 0, RW(), 1080, {200, 0, 0, (unsigned char)(me.hurt * 200)});
@@ -872,7 +1243,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
 }
 
 // Keys every surface game shares. Returns false to leave.
-bool commonKeys(Hud& hud, bool& captured, bool space = false) {
+bool commonKeys(Hud& hud, bool& captured, bool space = false, const std::function<void()>& players = nullptr) {
     if (IsKeyPressed(KEY_V)) {
         if (space) { settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; hud.say(opt("Camera", spaceCamName(settings.spaceCam))); }
         else { settings.camMode = (settings.camMode + 1) % CAM_COUNT; hud.say(opt("Camera", camName(settings.camMode))); }
@@ -881,7 +1252,7 @@ bool commonKeys(Hud& hud, bool& captured, bool space = false) {
     if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
     hud.scores = IsKeyDown(KEY_TAB);
     if (IsKeyPressed(KEY_ESCAPE)) {
-        if (pauseMenu(space)) return false;
+        if (pauseMenu(space, players)) return false;
         DisableCursor();
         captured = true;
     }
@@ -892,7 +1263,16 @@ bool commonKeys(Hud& hud, bool& captured, bool space = false) {
 // ---------------------------------------------------------------------------
 // Single player, hosting, and Explore Mars all run the simulation here.
 // ---------------------------------------------------------------------------
-struct Remote { Conn conn; Input input; };
+struct Remote {
+    Conn conn;
+    Input input;
+    std::string addr;           // for bans
+    std::deque<double> said;    // when they last chatted, for the rate limit
+    std::string lastSaid;
+    double lastSaidAt = 0;
+    bool muted = false;         // muted by the host, for everyone
+    double closeAt = 0;         // kicked or banned: close once the message is out
+};
 
 void loadingFrame(const std::string& what) {
     for (int i = 0; i < 2; ++i) {
@@ -956,6 +1336,52 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         w.addFeed(tr("Server up - friends can join now"), 6);
     }
 
+    // --- chat, voice and moderation (when hosting)
+    NameList bans("bans.txt");  // "name:<name>" and "ip:<address> <name>" lines
+    if (lfd >= 0) gSocial.begin(true);
+    auto broadcast = [&](const std::string& line, int except) {
+        for (auto& r : remotes)
+            if (r.conn.playerId >= 0 && r.conn.playerId != except && r.closeAt == 0) r.conn.out += line;
+    };
+    auto hostChat = [&](int id, const std::string& text) {
+        std::string t = censorText(text);
+        gSocial.chat(w, id, t);
+        broadcast("CHAT " + std::to_string(id) + " " + t + "\n", -1);
+    };
+    auto remoteFor = [&](int id) -> Remote* {
+        for (auto& r : remotes) if (r.conn.playerId == id) return &r;
+        return nullptr;
+    };
+    auto notice = [&](const std::string& code, const std::string& name) {
+        gSocial.system(code, name);
+        broadcast("SYS " + code + " " + name + "\n", -1);
+    };
+    auto hostAction = [&](int id, int action) {
+        Remote* r = remoteFor(id);
+        const Player* p = findPlayer(w, id);
+        if (!r || !p) return;
+        std::string name = p->name;
+        if (action == 0) {
+            r->muted = !r->muted;
+            notice(r->muted ? "muted" : "unmuted", name);
+            return;
+        }
+        if (action == 2) {
+            bans.set("name:" + lowerName(name), true);
+            if (!r->addr.empty()) bans.set("ip:" + r->addr + " " + lowerName(name), true);
+        }
+        r->conn.out += action == 2 ? "BANNED\n" : "KICK\n";
+        r->closeAt = GetTime() + 0.5;
+        w.humanLeave(id);
+        r->conn.playerId = -1;
+        notice(action == 2 ? "banned" : "kicked", name);
+    };
+    std::function<void()> players;
+    if (lfd >= 0)
+        players = [&] {
+            playersMenu(w, 0, prof, [&](int id) { Remote* r = remoteFor(id); return r && r->muted; }, hostAction, [](int, int) {});
+        };
+
     SurfaceView sv;
     sv.build(w);
     Hud hud;
@@ -971,6 +1397,140 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     bool wasAlive = true;
     hud.say(opt("Camera", camName(settings.camMode)) + "   " + tr("(V to change)"));
 
+    bool typing = false;
+    // Network and simulation; active is false while the host is in a menu.
+    auto serve = [&](float dt, bool active) {
+            // --- network: accept, read inputs, handle leavers
+            if (lfd >= 0) {
+                std::string addr;
+                for (int fd; (fd = netAccept(lfd, &addr)) >= 0;) {
+                    Remote r;
+                    r.conn.fd = fd;
+                    r.addr = addr;
+                    remotes.push_back(r);
+                }
+                for (auto& r : remotes) {
+                    netPump(r.conn);
+                    if (r.closeAt > 0) {  // kicked: say nothing more, close soon
+                        r.conn.in.clear();
+                        if (GetTime() > r.closeAt) r.conn.closed = true;
+                    }
+                    std::string line;
+                    while (netLine(r.conn, line)) {
+                        if (line.rfind("JOIN ", 0) == 0 && r.conn.playerId < 0) {
+                            std::string name = sanitizeName(line.substr(5));
+                            bans.load();  // may have changed in the menu
+                        if (isBanned(bans, name, r.addr)) {
+                                r.conn.out += "BANNED\n";
+                                r.closeAt = GetTime() + 0.5;
+                                continue;
+                            }
+                            int id = w.humanJoin(name);
+                            if (id < 0) { r.conn.out += "FULL\n"; continue; }
+                            r.conn.playerId = id;
+                            r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + " " +
+                                          std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + "\n";
+                        } else if (line.rfind("IN ", 0) == 0) {
+                            std::istringstream is(line.substr(3));
+                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0;
+                            float pitch = 0;
+                            is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
+                            r.input.fire = f != 0;
+                            r.input.pitch = pitch;
+                            r.input.up = up;
+                            r.input.down = down;
+                            if (glide) r.input.glide = true;  // kept until the next step uses it
+                            if (use) r.input.use = true;
+                            if (helper) r.input.helper = true;
+                            if (g >= 0) r.input.gun = g;
+                            r.input.useAngle = true;
+                        } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
+                            std::string text = cleanChat(line.substr(4));
+                            double now = GetTime();
+                            while (!r.said.empty() && now - r.said.front() > 10) r.said.pop_front();
+                            if (text.empty()) continue;
+                            if (r.muted) { r.conn.out += "SYS youmuted\n"; continue; }
+                            // at most 5 messages in 10 seconds, and not the same one twice in a row quickly
+                            if (r.said.size() >= 5 || (text == r.lastSaid && now - r.lastSaidAt < 4)) { r.conn.out += "SYS slow\n"; continue; }
+                            r.said.push_back(now);
+                            r.lastSaid = text;
+                            r.lastSaidAt = now;
+                            hostChat(r.conn.playerId, text);
+                        } else if (line.rfind("VOX ", 0) == 0 && r.conn.playerId >= 0) {
+                            std::string pk = line.substr(4);
+                            if (r.muted || pk.size() > 1200) continue;
+                            broadcast("VOX " + std::to_string(r.conn.playerId) + " " + pk + "\n", r.conn.playerId);
+                            const Player* p = findPlayer(w, r.conn.playerId);
+                            if (p && settings.voiceOn && !gSocial.mutes.has(lowerName(p->name))) voice::play(r.conn.playerId, pk);
+                        } else if (line.rfind("REPORT ", 0) == 0 && r.conn.playerId >= 0) {
+                            std::istringstream is(line.substr(7));
+                            int target = -1, reason = 0;
+                            is >> target >> reason;
+                            const Player* from = findPlayer(w, r.conn.playerId);
+                            const Player* who = findPlayer(w, target);
+                            if (from && who) fileReport(nullptr, from->name, who->name, reason, gSocial.history);
+                        }
+                    }
+                    if (r.conn.closed) {
+                        if (r.conn.playerId >= 0) w.humanLeave(r.conn.playerId);
+                        netClose(r.conn);
+                    }
+                }
+                remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.fd < 0; }), remotes.end());
+                int humans = 1 + int(std::count_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.playerId >= 0; }));
+                static std::vector<std::string> addrs = localAddresses();
+                netInfo = trf("Hosting on port {0}", {std::to_string(port)}) + (addrs.empty() ? "" : "  " + trf("(others join at {0})", {addrs[0]})) +
+                          "   " + trf("people {0}   bots {1}", {std::to_string(humans), std::to_string(World::kMaxPlayers - humans)});
+            }
+
+            // --- simulate
+            inputs.assign(w.players.size(), Input());
+            const Player& me = w.players[0];
+            if (me.alive && !wasAlive) { look.yaw = me.a; look.pitch = 0; }  // face where you spawned
+            wasAlive = me.alive;
+            inputs[0] = active ? readInput(look, captured) : Input();
+            if (active) inputs[0].gun = gunInput(&me);
+            if (active && typing) {  // keys are for the chat box; keep facing and aim
+                Input keep;
+                keep.angle = inputs[0].angle;
+                keep.useAngle = inputs[0].useAngle;
+                keep.turn = inputs[0].turn;
+                keep.pitch = inputs[0].pitch;
+                inputs[0] = keep;
+            }
+            for (auto& r : remotes)
+                if (r.conn.playerId >= 0) {
+                    inputs[size_t(r.conn.playerId)] = r.input;
+                    r.input.gun = -1;
+                    r.input.glide = r.input.use = r.input.helper = false;
+                }
+            w.step(dt, inputs);
+
+            // --- account stats
+            prof.pending.playSeconds += dt;
+            if (mode == Mode::Explore) {
+                for (auto& l : w.landmarks) if (l.found) prof.pending.landmarks.insert(l.name);
+            } else {
+                tracker.update(w, 0, prof);
+            }
+
+            if (lfd >= 0 && voice::running()) {
+                std::vector<std::string> packets;
+                voice::takePackets(packets);
+                for (auto& pk : packets) broadcast("VOX 0 " + pk + "\n", 0);
+            }
+            if (lfd >= 0 && GetTime() - lastSnap > 1.0 / 30) {
+                lastSnap = GetTime();
+                std::string snap = w.snapshot();
+                for (auto& r : remotes) {
+                    if (r.conn.playerId < 0) continue;
+                    if (r.conn.out.size() > (1u << 20)) { r.conn.closed = true; continue; }  // too far behind
+                    r.conn.out += snap;
+                    netPump(r.conn);
+                }
+            }
+    };
+
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
@@ -978,86 +1538,23 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         bool nearLander = false;
         for (auto& l : w.landmarks)
             if (l.kind == LM_LANDER && std::hypot(l.x - me0.x, l.y - me0.y) < 3) nearLander = true;
-        if (!commonKeys(hud, captured)) break;
-        if (nearLander && IsKeyPressed(KEY_U)) { result = Next::ToSpace; break; }
-
-        // --- network: accept, read inputs, handle leavers
-        if (lfd >= 0) {
-            for (int fd; (fd = netAccept(lfd)) >= 0;) { Remote r; r.conn.fd = fd; remotes.push_back(r); }
-            for (auto& r : remotes) {
-                netPump(r.conn);
-                std::string line;
-                while (netLine(r.conn, line)) {
-                    if (line.rfind("JOIN ", 0) == 0 && r.conn.playerId < 0) {
-                        int id = w.humanJoin(sanitizeName(line.substr(5)));
-                        if (id < 0) { r.conn.out += "FULL\n"; continue; }
-                        r.conn.playerId = id;
-                        r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + " " +
-                                      std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + "\n";
-                    } else if (line.rfind("IN ", 0) == 0) {
-                        std::istringstream is(line.substr(3));
-                        int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0;
-                        float pitch = 0;
-                        is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                        r.input.fire = f != 0;
-                        r.input.pitch = pitch;
-                        r.input.up = up;
-                        r.input.down = down;
-                        if (glide) r.input.glide = true;  // kept until the next step uses it
-                        if (use) r.input.use = true;
-                        if (helper) r.input.helper = true;
-                        if (g >= 0) r.input.gun = g;
-                        r.input.useAngle = true;
-                    }
-                }
-                if (r.conn.closed) {
-                    if (r.conn.playerId >= 0) w.humanLeave(r.conn.playerId);
-                    netClose(r.conn);
-                }
-            }
-            remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.fd < 0; }), remotes.end());
-            int humans = 1 + int(std::count_if(remotes.begin(), remotes.end(), [](const Remote& r) { return r.conn.playerId >= 0; }));
-            static std::vector<std::string> addrs = localAddresses();
-            netInfo = trf("Hosting on port {0}", {std::to_string(port)}) + (addrs.empty() ? "" : "  " + trf("(others join at {0})", {addrs[0]})) +
-                      "   " + trf("people {0}   bots {1}", {std::to_string(humans), std::to_string(World::kMaxPlayers - humans)});
-        }
-
-        // --- simulate
-        inputs.assign(w.players.size(), Input());
-        const Player& me = w.players[0];
-        if (me.alive && !wasAlive) { look.yaw = me.a; look.pitch = 0; }  // face where you spawned
-        wasAlive = me.alive;
-        inputs[0] = readInput(look, captured);
-        inputs[0].gun = gunInput(&me);
-        for (auto& r : remotes)
-            if (r.conn.playerId >= 0) {
-                inputs[size_t(r.conn.playerId)] = r.input;
-                r.input.gun = -1;
-                r.input.glide = r.input.use = r.input.helper = false;
-            }
-        w.step(dt, inputs);
-
-        // --- account stats
-        prof.pending.playSeconds += dt;
-        if (mode == Mode::Explore) {
-            for (auto& l : w.landmarks) if (l.found) prof.pending.landmarks.insert(l.name);
+        bool wasTyping = gSocial.typing;
+        std::string said;
+        if (gSocial.update(said)) hostChat(0, said);
+        typing = wasTyping || gSocial.typing;
+        if (typing) {
+            if (closing()) break;
         } else {
-            tracker.update(w, 0, prof);
+            MenuTickScope scope([&](float mdt) { if (lfd >= 0) serve(mdt, false); });
+            if (!commonKeys(hud, captured, false, players)) break;
         }
+        if (!typing && nearLander && IsKeyPressed(KEY_U)) { result = Next::ToSpace; break; }
 
-        if (lfd >= 0 && GetTime() - lastSnap > 1.0 / 30) {
-            lastSnap = GetTime();
-            std::string snap = w.snapshot();
-            for (auto& r : remotes) {
-                if (r.conn.playerId < 0) continue;
-                if (r.conn.out.size() > (1u << 20)) { r.conn.closed = true; continue; }  // too far behind
-                r.conn.out += snap;
-                netPump(r.conn);
-            }
-        }
+        serve(dt, true);
         drawSurfaceFrame(sv, hud, w, 0, look, time, dt, netInfo, nearLander);
     }
     EnableCursor();
+    if (lfd >= 0) gSocial.end();
     for (auto& r : remotes) netClose(r.conn);
     netCloseFd(lfd);
     prof.save();
@@ -1085,6 +1582,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         std::string line;
         while (netLine(conn, line)) {
             if (line == "FULL") { netClose(conn); Menu::tell(tr("That game is full.")); return Next::Menu; }
+            if (line == "BANNED") { netClose(conn); Menu::tell(tr("You are banned from this game.")); return Next::Menu; }
             if (line.rfind("HELLO ", 0) == 0) {
                 std::istringstream is(line.substr(6));
                 is >> myId >> seed >> mode;
@@ -1113,21 +1611,46 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     MatchTracker tracker;
     float time = 0;
     bool haveSnap = false;
-    while (true) {
-        float dt = std::min(0.05f, GetFrameTime());
-        time += dt;
-        if (!commonKeys(hud, captured)) break;
+    gSocial.begin(false);
+    bool typing = false;
+    // Network: read the host's lines and send ours. active is false while in a
+    // menu (then we stand still). Returns false once the connection is over.
+    auto talk = [&](float dt, bool active) -> bool {
+        if (!lost.empty()) return false;
         netPump(conn);
         std::string line;
         while (netLine(conn, line)) {
             if (line == "E") { w.applySnapshot(pending); pending.clear(); haveSnap = true; }
+            else if (line.rfind("CHAT ", 0) == 0 || line.rfind("VOX ", 0) == 0) {
+                bool isChat = line[0] == 'C';
+                size_t a = isChat ? 5 : 4, b = line.find(' ', a);
+                if (b == std::string::npos) continue;
+                int id = std::atoi(line.c_str() + a);
+                std::string rest = line.substr(b + 1);
+                if (isChat) gSocial.chat(w, id, rest);
+                else if (const Player* p = findPlayer(w, id); p && settings.voiceOn && !gSocial.mutes.has(lowerName(p->name))) voice::play(id, rest);
+            } else if (line.rfind("SYS ", 0) == 0) {
+                std::string rest = line.substr(4);
+                size_t sp = rest.find(' ');
+                gSocial.system(rest.substr(0, sp), sp == std::string::npos ? "" : rest.substr(sp + 1));
+            } else if (line == "KICK") { lost = tr("The host removed you from the game."); return false; }
+            else if (line == "BANNED") { lost = tr("The host banned you from their games."); return false; }
             else pending.push_back(line);
         }
-        if (conn.closed) { lost = tr("Lost connection to the host."); break; }
-
+        if (conn.closed) { lost = tr("Lost connection to the host."); return false; }
+        if (voice::running()) {
+            std::vector<std::string> packets;
+            voice::takePackets(packets);
+            for (auto& pk : packets) conn.out += "VOX " + pk + "\n";
+        }
         const Player* me = findPlayer(w, myId);
-        int wantGun = gunInput(me);
-        Input in = readInput(look, captured);
+        int wantGun = active && !typing ? gunInput(me) : -1;
+        Input in = active ? readInput(look, captured) : Input();
+        if (active && typing) {  // keys are for the chat box
+            Input keep;
+            keep.pitch = in.pitch;
+            in = keep;
+        }
         prof.pending.playSeconds += dt;
         if (haveSnap) tracker.update(w, myId, prof);
         if (me && haveSnap) {
@@ -1139,6 +1662,27 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
                       look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper));
         conn.out += buf;
         netPump(conn);
+        return true;
+    };
+    std::function<void()> players = [&] {
+        playersMenu(w, myId, prof, [](int) { return false; }, [](int, int) {},
+                    [&](int id, int reason) { conn.out += "REPORT " + std::to_string(id) + " " + std::to_string(reason) + "\n"; });
+    };
+    while (true) {
+        float dt = std::min(0.05f, GetFrameTime());
+        time += dt;
+        bool wasTyping = gSocial.typing;
+        std::string said;
+        if (gSocial.update(said)) conn.out += "SAY " + said + "\n";
+        typing = wasTyping || gSocial.typing;
+        if (typing) {
+            if (closing()) break;
+        } else {
+            MenuTickScope scope([&](float mdt) { talk(mdt, false); });
+            if (!commonKeys(hud, captured, false, players)) break;
+        }
+        if (!talk(dt, true)) break;
+        const Player* me = findPlayer(w, myId);
 
         if (me && haveSnap) {
             drawSurfaceFrame(sv, hud, w, myId, look, time, dt, trf("Connected to {0}", {host + ":" + std::to_string(port)}), false);
@@ -1149,6 +1693,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         }
     }
     EnableCursor();
+    gSocial.end();
     netClose(conn);
     prof.save();
     if (!lost.empty()) Menu::tell(lost);
@@ -1283,18 +1828,34 @@ void importLocalStats(Profile& prof, std::string localName) {
 bool welcome(Profile& prof) {
     for (;;) {
         OnlineServer server = loadOnlineServer();
-        std::string title = server.on() ? trf("Log in to keep your stats (online: {0})", {server.label()}) : std::string(tr("Log in to keep your stats"));
-        int c = Menu::choose(title, {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")});
-        if (c < 0 || c == 3) return false;
-        if (c == 2) { prof.becomeGuest(); return true; }
+        int c = 0;
+        bool useOnline = false;
+        if (server.on()) {
+            // Two kinds of account: kept on the online server, or kept on this computer.
+            int k = Menu::choose(tr("Log in to keep your stats"),
+                                 {tr("Log in online"), tr("Create an online account"), tr("Log in on this computer"),
+                                  tr("Create an account on this computer"), tr("Play as guest"), tr("Back")},
+                                 0,
+                                 {trf("stats kept on {0}", {server.label()}), trf("stats kept on {0}", {server.label()}),
+                                  tr("stats kept on this computer only"), tr("stats kept on this computer only"), "", ""});
+            if (k < 0 || k == 5) return false;
+            if (k == 4) { prof.becomeGuest(); return true; }
+            c = k % 2;
+            useOnline = k < 2;
+        } else {
+            c = Menu::choose(tr("Log in to keep your stats"), {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")}, 0,
+                             {tr("accounts are kept on this computer"), tr("accounts are kept on this computer"), "", ""});
+            if (c < 0 || c == 3) return false;
+            if (c == 2) { prof.becomeGuest(); return true; }
+        }
         std::string name, pw, pw2, err;
         if (!Menu::ask(tr(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)"), name)) continue;
-        if (!Menu::ask(tr(server.on() && c == 1 ? "Password (at least 8 characters)" : "Password"), pw, true)) continue;
+        if (!Menu::ask(tr(useOnline && c == 1 ? "Password (at least 8 characters)" : "Password"), pw, true)) continue;
         if (c == 1) {
             if (!Menu::ask(tr("Type the password again"), pw2, true)) continue;
             if (pw != pw2) { Menu::tell(tr("The passwords did not match.")); continue; }
         }
-        if (server.on()) {
+        if (useOnline) {
             Menu::busy(trf("Connecting to {0}...", {server.label()}));
             Online::Result r = c == 0 ? prof.online.login(server, name, pw, err) : prof.online.create(server, name, pw, err);
             if (r == Online::REFUSED) { Menu::tell(err); continue; }
@@ -1436,6 +1997,7 @@ void settingsMenu() {
             opt("Invert mouse", onOff(settings.invertY)),
             opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
             opt("Show FPS", onOff(settings.showFps)),
+            tr("Chat and voice"),
             opt("Online server", [] {
                 OnlineServer o = loadOnlineServer();
                 return o.on() ? o.label() : std::string(tr("off"));
@@ -1443,7 +2005,7 @@ void settingsMenu() {
             tr("Back"),
         };
         int c = Menu::choose(tr("Settings"), items, sel);
-        if (c < 0 || c == 10) return;
+        if (c < 0 || c == 11) return;
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -1455,7 +2017,8 @@ void settingsMenu() {
             case 6: settings.invertY = !settings.invertY; break;
             case 7: ToggleBorderlessWindowed(); break;
             case 8: settings.showFps = !settings.showFps; break;
-            case 9: onlineServerMenu(); break;
+            case 9: chatAndVoiceMenu(); break;
+            case 10: onlineServerMenu(); break;
         }
     }
 }

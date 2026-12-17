@@ -1,5 +1,6 @@
 #include "i18n.hpp"
 #include "accounts.hpp"
+#include "censor.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -278,6 +279,7 @@ bool validAccountName(const std::string& name, std::string& err) {
     for (char c : name)
         if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') { err = tr("Use only letters, numbers, _ and -."); return false; }
     if (lower(name) == "guest" || lower(name) == "player") { err = tr("That name is reserved."); return false; }
+    if (!nameAllowed(name)) { err = tr("That name is not allowed. Pick another."); return false; }
     return true;
 }
 

@@ -84,9 +84,18 @@ int netListen(int port, std::string& err) {
     return fd;
 }
 
-int netAccept(int listenFd) {
-    int fd = int(accept(listenFd, nullptr, nullptr));
-    if (fd >= 0) nonBlocking(fd);
+int netAccept(int listenFd, std::string* addr) {
+    sockaddr_in from{};
+    socklen_t len = sizeof from;
+    int fd = int(accept(listenFd, (sockaddr*)&from, &len));
+    if (fd >= 0) {
+        nonBlocking(fd);
+        if (addr) {
+            char buf[64] = {0};
+            inet_ntop(AF_INET, &from.sin_addr, buf, sizeof buf);
+            *addr = buf;
+        }
+    }
     return fd;
 }
 

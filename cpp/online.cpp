@@ -248,6 +248,7 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
     if (res == REFUSED) {
         if (create && r.status == 409) err = tr("That name is taken.");
         else if (!create && (r.status == 401 || r.status == 404)) err = tr("Wrong name or password.");  // the same either way
+        else if (r.status == 403) err = tr("This account is banned from the online server.");
         return REFUSED;
     }
     if (create && !r.json["created"].b) {  // the made-up email already had an account: treat it as taken
@@ -431,6 +432,23 @@ bool Online::remove(const std::string& password, std::string& err) {
     }
     logout();
     return true;
+}
+
+bool Online::report(const std::string& target, const std::string& reason, const std::deque<std::string>& chat, std::string& err) {
+    if (!loggedIn()) return false;
+    std::string lines = "[";
+    for (auto& l : chat) lines += (lines.size() > 1 ? "," : "") + jsonQuote(l);
+    lines += "]";
+    std::string value = "{\"target\":" + jsonQuote(target) + ",\"reason\":" + jsonQuote(reason) + ",\"chat\":" + lines + "}";
+    static unsigned counter = 0;
+    std::string key = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) +
+                      "-" + std::to_string(++counter);
+    // permission_read 0: only the server (its admins) can read it; 1: the reporter can still change it
+    std::string body = "{\"objects\":[{\"collection\":\"reports\",\"key\":" + jsonQuote(key) + ",\"value\":" + jsonQuote(value) +
+                       ",\"permission_read\":0,\"permission_write\":1}]}";
+    std::lock_guard<std::mutex> calls(callM_);
+    Reply r;
+    return call("PUT", "/v2/storage", body, true, r, err) == OK;
 }
 
 // ---------------------------------------------------------------------------
