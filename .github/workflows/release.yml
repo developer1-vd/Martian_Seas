@@ -50,6 +50,9 @@ jobs:
       - name: Vulkan SDK
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
+          # Pinned: newer SDKs move the macOS loader and MoltenVK that the
+          # Package step copies into the app.
+          vulkan_version: 1.4.363.1
           install_runtime: true
           cache: true
           stripdown: true
@@ -81,7 +84,11 @@ jobs:
             # in the bundle. The program points the loader at Resources/vulkan/icd.d itself.
             loader=$(find "$VULKAN_SDK" -name 'libvulkan.1.dylib' | head -1)
             moltenvk=$(find "$VULKAN_SDK" -name 'libMoltenVK.dylib' | head -1)
-            [ -n "$loader" ] && [ -n "$moltenvk" ] || { echo "Vulkan loader or MoltenVK not found in $VULKAN_SDK"; exit 1; }
+            if [ -z "$loader" ] || [ -z "$moltenvk" ]; then
+              echo "Vulkan loader or MoltenVK not found in $VULKAN_SDK. Libraries there:"
+              find "$VULKAN_SDK" \( -name '*.dylib' -o -name '*.framework' -o -name '*.xcframework' \) | head -40
+              exit 1
+            fi
             mkdir -p "$vk/Contents/Frameworks" "$vk/Contents/Resources/vulkan/icd.d"
             cp -L "$loader" "$vk/Contents/Frameworks/libvulkan.1.dylib"
             cp -L "$moltenvk" "$vk/Contents/Frameworks/libMoltenVK.dylib"
