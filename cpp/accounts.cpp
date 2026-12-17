@@ -273,11 +273,16 @@ bool AccountStore::save(std::string& err) const {
     return true;
 }
 
-bool AccountStore::create(const std::string& name, const std::string& password, std::string& err) {
+bool validAccountName(const std::string& name, std::string& err) {
     if (name.size() < 3 || name.size() > 12) { err = tr("Name must be 3 to 12 characters."); return false; }
     for (char c : name)
         if (!std::isalnum((unsigned char)c) && c != '_' && c != '-') { err = tr("Use only letters, numbers, _ and -."); return false; }
     if (lower(name) == "guest" || lower(name) == "player") { err = tr("That name is reserved."); return false; }
+    return true;
+}
+
+bool AccountStore::create(const std::string& name, const std::string& password, std::string& err) {
+    if (!validAccountName(name, err)) return false;
     if (password.size() < 4) { err = tr("Password must be at least 4 characters."); return false; }
     FileLock lock(dir_);
     if (!load(err)) return false;

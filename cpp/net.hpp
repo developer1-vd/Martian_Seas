@@ -18,3 +18,14 @@ bool netLine(Conn& c, std::string& line);                       // pop one compl
 void netClose(Conn& c);
 void netCloseFd(int fd);
 std::vector<std::string> localAddresses();                      // IPv4 addresses others can join
+
+// One plain HTTP request (HTTP/1.0, so the reply ends when the server closes the
+// connection). Blocks for at most timeoutSec. Returns false only when the server
+// could not be reached or did not answer; any HTTP status counts as an answer.
+struct HttpReply {
+    int status = 0;
+    std::string body;
+};
+bool netHttp(const std::string& host, int port, const std::string& method, const std::string& path,
+             const std::vector<std::string>& headers, const std::string& body, HttpReply& reply, std::string& err,
+             double timeoutSec = 8);

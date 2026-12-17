@@ -1,0 +1,22 @@
+# Nakama settings for Martian Seas. Both run-local.sh and docker-compose.yml use
+# this file. Settings not listed here keep Nakama's defaults.
+name: martian-seas
+logger:
+  level: INFO
+session:
+  # Players stay logged in for 2 hours; the game renews the session itself
+  # within 30 days using the refresh token.
+  token_expiry_sec: 7200
+  refresh_token_expiry_sec: 2592000
+socket:
+  # The game sends this key when logging in (Settings -> Online server).
+  # "defaultkey" is fine for a test server on your own computer; change it
+  # (here and in the game) before running a server others can reach.
+  server_key: defaultkey
+  port: 7350
+console:
+  # Nakama's admin web page: http://127.0.0.1:7351
+  # Change this password before running a server others can reach.
+  port: 7351
+  username: admin
+  password: martianseas

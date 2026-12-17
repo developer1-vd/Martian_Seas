@@ -1,8 +1,10 @@
 // Martian Seas: the window, menus, HUD and the game loop for every mode.
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <sstream>
 
 #include "i18n.hpp"
@@ -11,6 +13,7 @@
 #include "gfx.hpp"
 #include "models.hpp"
 #include "net.hpp"
+#include "online.hpp"
 #include "scene.hpp"
 #include "space.hpp"
 #include "world.hpp"
@@ -262,17 +265,20 @@ struct Menu {
             float x = 90, y = 300;
             gfx.text(title, x, y, 40, kText, true);
             y += 70;
+            // Rows 62 apart, closer when there are many, so the last stays above the footer.
+            float step = std::min(62.0f, (1080 - 110 - y) / float(n));
             for (int i = 0; i < n; ++i) {
-                bool hover = mouseIn(x - 10, y + i * 62 - 6, 620, 56);
+                float ry = y + i * step;
+                bool hover = mouseIn(x - 10, ry - 6, 620, step - 6);
                 if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
                 if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { EndDrawing(); return i; }
                 bool on = i == sel;
                 if (on) {
-                    rect(x - 10, y + i * 62 - 6, 620, 56, {255, 210, 90, 40});
-                    rect(x - 10, y + i * 62 - 6, 6, 56, kGold);
+                    rect(x - 10, ry - 6, 620, step - 6, {255, 210, 90, 40});
+                    rect(x - 10, ry - 6, 6, step - 6, kGold);
                 }
-                gfx.text(items[size_t(i)], x + 16, y + i * 62, fitSize(items[size_t(i)], 34, 590, on), on ? kGold : kText, on);
-                if (on && size_t(i) < notes.size()) gfx.text(notes[size_t(i)], x + 650, y + i * 62 + 8, 26, kDim);
+                gfx.text(items[size_t(i)], x + 16, ry, fitSize(items[size_t(i)], std::min(34.0f, step - 22), 590, on), on ? kGold : kText, on);
+                if (on && size_t(i) < notes.size()) gfx.text(notes[size_t(i)], x + 650, ry + 8, 26, kDim);
             }
             gfx.text(tr("Up/Down or mouse to choose    Enter select    Esc back"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
@@ -304,6 +310,13 @@ struct Menu {
     }
 
     static void tell(const std::string& text) { show({text}); }
+    // One frame saying what the game is waiting for (before a call to the online server).
+    static void busy(const std::string& text) {
+        freshFrame();
+        gBack->draw();
+        gfx.text(text, 90, 330, 36, kText, true);
+        EndDrawing();
+    }
 
     // Several lines; the first is the heading. Waits for a key or click.
     static void show(const std::vector<std::string>& lines) {
@@ -327,15 +340,31 @@ struct Menu {
 // Who is playing. Guests play without saving anything.
 // ---------------------------------------------------------------------------
 struct Profile {
-    explicit Profile(AccountStore& s) : store(s) {}
+    Profile(AccountStore& s, Online& o) : store(s), online(o) {}
     AccountStore& store;
+    Online& online;
     std::string name = "Guest";
     bool guest = true;
+    bool onlineAcct = false;   // logged in to an account on the online server
     std::string ownerAccount;  // from main.cpp; empty = nobody
 
-    // Only the owner's account, logged in on this computer, gets the Owner Gun.
+    void becomeGuest() {
+        if (onlineAcct) online.logout();
+        name = "Guest";
+        guest = true;
+        onlineAcct = false;
+        pending = Stats();
+    }
+
+    // Only the owner's account, logged in on this computer or online, gets the Owner Gun.
     bool isOwner() const {
-        if (guest || ownerAccount.empty() || name.size() != ownerAccount.size()) return false;
+        if (guest || ownerAccount.empty()) return false;
+        if (onlineAcct) {  // the server's username, which is always lower case
+            std::string owner = ownerAccount;
+            for (auto& ch : owner) ch = char(std::tolower((unsigned char)ch));
+            return online.username() == owner;
+        }
+        if (name.size() != ownerAccount.size()) return false;
         for (size_t i = 0; i < name.size(); ++i)
             if (std::tolower((unsigned char)name[i]) != std::tolower((unsigned char)ownerAccount[i])) return false;
         return true;
@@ -344,6 +373,11 @@ struct Profile {
 
     void save() {
         if (guest) { pending = Stats(); return; }
+        if (onlineAcct) {  // sent in the background
+            online.queueStats(pending);
+            pending = Stats();
+            return;
+        }
         bool any = pending.kills || pending.deaths || pending.matches || pending.wins || pending.playSeconds > 0 ||
                    !pending.landmarks.empty() || !pending.planets.empty();
         std::string err;
@@ -1204,27 +1238,135 @@ std::string playTime(double s) {
     return b;
 }
 
+// Online stats already added from an account on this computer, so they are not
+// added twice: one line per "server<TAB>online user<TAB>local account".
+std::string importedPath() { return dataDir() + "/online_imported.txt"; }
+
+void showStats(const std::string& who, const Stats& s) {
+    char kd[32];
+    std::snprintf(kd, sizeof kd, "%.2f", s.deaths ? double(s.kills) / double(s.deaths) : double(s.kills));
+    auto row = [](const char* label, const std::string& v) { return std::string(tr(label)) + "    " + v; };
+    Menu::show({trf("Stats for {0}", {who}), row("Matches played", std::to_string(s.matches)), row("Matches won", std::to_string(s.wins)),
+                row("Kills", std::to_string(s.kills)), row("Deaths", std::to_string(s.deaths)), row("Kill/death ratio", kd),
+                row("Landmarks found", std::to_string(s.landmarks.size()) + " / 8"),
+                row("Worlds visited", std::to_string(s.planets.size())), row("Time played", playTime(s.playSeconds))});
+}
+
+// Adds the stats of an account on this computer to the online account, once.
+void importLocalStats(Profile& prof, std::string localName) {
+    if (localName.empty() && !Menu::ask(tr("Name of the account on this computer"), localName)) return;
+    const Account* a = prof.store.get(localName);
+    if (!a) { Menu::tell(tr("There is no account with that name on this computer.")); return; }
+    std::string lname = a->name;
+    for (auto& ch : lname) ch = char(std::tolower((unsigned char)ch));
+    std::string mark = prof.online.serverLabel() + "\t" + prof.online.username() + "\t" + lname;
+    {
+        std::ifstream in(importedPath());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == mark) { Menu::tell(trf("The stats of {0} were already added.", {a->name})); return; }
+        }
+    }
+    std::string pw, err;
+    if (!Menu::ask(trf("Password of {0} on this computer", {a->name}), pw, true)) return;
+    if (!prof.store.login(a->name, pw, err)) { Menu::tell(err); return; }
+    a = prof.store.get(localName);
+    if (!a) return;
+    prof.online.queueStats(a->stats);
+    makeDirs(dataDir());
+    std::ofstream(importedPath(), std::ios::app) << mark << "\n";
+    Menu::tell(trf("Added the stats of {0} to your online account.", {a->name}));
+}
+
 // Log in, create an account, or play as a guest. Returns false to quit.
 bool welcome(Profile& prof) {
     for (;;) {
-        int c = Menu::choose(tr("Log in to keep your stats"), {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")});
+        OnlineServer server = loadOnlineServer();
+        std::string title = server.on() ? trf("Log in to keep your stats (online: {0})", {server.label()}) : std::string(tr("Log in to keep your stats"));
+        int c = Menu::choose(title, {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")});
         if (c < 0 || c == 3) return false;
-        if (c == 2) { prof.name = "Guest"; prof.guest = true; return true; }
+        if (c == 2) { prof.becomeGuest(); return true; }
         std::string name, pw, pw2, err;
         if (!Menu::ask(tr(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)"), name)) continue;
-        if (!Menu::ask(tr("Password"), pw, true)) continue;
+        if (!Menu::ask(tr(server.on() && c == 1 ? "Password (at least 8 characters)" : "Password"), pw, true)) continue;
+        if (c == 1) {
+            if (!Menu::ask(tr("Type the password again"), pw2, true)) continue;
+            if (pw != pw2) { Menu::tell(tr("The passwords did not match.")); continue; }
+        }
+        if (server.on()) {
+            Menu::busy(trf("Connecting to {0}...", {server.label()}));
+            Online::Result r = c == 0 ? prof.online.login(server, name, pw, err) : prof.online.create(server, name, pw, err);
+            if (r == Online::REFUSED) { Menu::tell(err); continue; }
+            if (r == Online::OK) {
+                prof.name = prof.online.displayName();
+                prof.guest = false;
+                prof.onlineAcct = true;
+                prof.pending = Stats();
+                if (c == 1) {
+                    Menu::tell(trf("Account created. Welcome, {0}!", {prof.name}));
+                    if (prof.store.get(name) &&
+                        Menu::choose(trf("This computer has an account called {0}. Add its stats to your online account?", {prof.store.canonicalName(name)}),
+                                     {tr("Yes"), tr("No")}) == 0)
+                        importLocalStats(prof, name);
+                }
+                return true;
+            }
+            Menu::tell(err);
+            if (Menu::choose(tr("The online server can't be reached. Use an account on this computer instead?"),
+                             {tr("Yes"), tr("No")}) != 0)
+                continue;
+        }
         if (c == 0) {
             if (!prof.store.login(name, pw, err)) { Menu::tell(err); continue; }
         } else {
-            if (!Menu::ask(tr("Type the password again"), pw2, true)) continue;
-            if (pw != pw2) { Menu::tell(tr("The passwords did not match.")); continue; }
             if (!prof.store.create(name, pw, err)) { Menu::tell(err); continue; }
             Menu::tell(trf("Account created. Welcome, {0}!", {name}));
         }
+        if (prof.onlineAcct) prof.online.logout();
         prof.name = prof.store.canonicalName(name);
         prof.guest = false;
+        prof.onlineAcct = false;
         prof.pending = Stats();
         return true;
+    }
+}
+
+bool onlineAccountMenu(Profile& prof) {
+    for (;;) {
+        int c = Menu::choose(trf("Account: {0} (online, {1})", {prof.name, prof.online.serverLabel()}),
+                             {tr("My stats"), tr("Change password"), tr("Add stats from this computer"), tr("Log out"), tr("Delete account"), tr("Back")});
+        if (c < 0 || c == 5) return true;
+        std::string err;
+        if (c == 0) {
+            prof.save();
+            Menu::busy(tr("Loading your stats..."));
+            Stats s;
+            if (!prof.online.fetchStats(s, err)) { Menu::tell(err); continue; }
+            showStats(prof.name, s);
+        } else if (c == 1) {
+            std::string oldPw, newPw, again;
+            if (!Menu::ask(tr("Current password"), oldPw, true) || !Menu::ask(tr("New password"), newPw, true) ||
+                !Menu::ask(tr("New password again"), again, true))
+                continue;
+            if (newPw != again) { Menu::tell(tr("The new passwords did not match.")); continue; }
+            Menu::busy(tr("Saving..."));
+            Menu::tell(prof.online.changePassword(oldPw, newPw, err) ? std::string(tr("Password changed.")) : err);
+        } else if (c == 2) {
+            importLocalStats(prof, "");
+        } else if (c == 3) {
+            prof.save();
+            Menu::busy(tr("Saving..."));
+            return false;
+        } else if (c == 4) {
+            std::string pw;
+            if (!Menu::ask(trf("Type your password to delete {0} for good", {prof.name}), pw, true)) continue;
+            Menu::busy(tr("Deleting..."));
+            if (!prof.online.remove(pw, err)) { Menu::tell(err); continue; }
+            prof.pending = Stats();
+            Menu::tell(tr("Account deleted."));
+            return false;
+        }
     }
 }
 
@@ -1234,6 +1376,7 @@ bool accountMenu(Profile& prof) {
         int c = Menu::choose(tr("Playing as a guest - nothing is saved"), {tr("Log in or create an account"), tr("Back")});
         return c != 0;
     }
+    if (prof.onlineAcct) return onlineAccountMenu(prof);
     for (;;) {
         int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"), tr("Back")});
         if (c < 0 || c == 4) return true;
@@ -1242,14 +1385,7 @@ bool accountMenu(Profile& prof) {
             prof.save();
             const Account* a = prof.store.get(prof.name);
             if (!a) { Menu::tell(tr("Could not read your account.")); continue; }
-            const Stats& s = a->stats;
-            char kd[32];
-            std::snprintf(kd, sizeof kd, "%.2f", s.deaths ? double(s.kills) / double(s.deaths) : double(s.kills));
-            auto row = [](const char* label, const std::string& v) { return std::string(tr(label)) + "    " + v; };
-            Menu::show({trf("Stats for {0}", {a->name}), row("Matches played", std::to_string(s.matches)), row("Matches won", std::to_string(s.wins)),
-                        row("Kills", std::to_string(s.kills)), row("Deaths", std::to_string(s.deaths)), row("Kill/death ratio", kd),
-                        row("Landmarks found", std::to_string(s.landmarks.size()) + " / 8"),
-                        row("Worlds visited", std::to_string(s.planets.size())), row("Time played", playTime(s.playSeconds))});
+            showStats(a->name, a->stats);
         } else if (c == 1) {
             std::string oldPw, newPw, again;
             if (!Menu::ask(tr("Current password"), oldPw, true) || !Menu::ask(tr("New password"), newPw, true) ||
@@ -1271,6 +1407,22 @@ bool accountMenu(Profile& prof) {
     }
 }
 
+void onlineServerMenu() {
+    OnlineServer s = loadOnlineServer();
+    std::string addr = s.on() ? s.label() : "";
+    if (!Menu::ask(tr("Online server address, like 127.0.0.1:7350 (empty: off)"), addr)) return;
+    OnlineServer n = s;
+    std::string err;
+    if (!parseServerAddress(addr, n, err)) { Menu::tell(err); return; }
+    if (n.on()) {
+        std::string key = n.key;
+        if (!Menu::ask(tr("Server key (the server's socket.server_key)"), key)) return;
+        n.key = key.empty() ? "defaultkey" : key;
+    }
+    if (!saveOnlineServer(n, err)) { Menu::tell(err); return; }
+    Menu::tell(n.on() ? trf("Online accounts now use {0}. Log in to use them.", {n.label()}) : std::string(tr("Online accounts are off.")));
+}
+
 void settingsMenu() {
     int sel = 0;
     for (;;) {
@@ -1284,10 +1436,14 @@ void settingsMenu() {
             opt("Invert mouse", onOff(settings.invertY)),
             opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
             opt("Show FPS", onOff(settings.showFps)),
+            opt("Online server", [] {
+                OnlineServer o = loadOnlineServer();
+                return o.on() ? o.label() : std::string(tr("off"));
+            }()),
             tr("Back"),
         };
         int c = Menu::choose(tr("Settings"), items, sel);
-        if (c < 0 || c == 9) return;
+        if (c < 0 || c == 10) return;
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -1299,6 +1455,7 @@ void settingsMenu() {
             case 6: settings.invertY = !settings.invertY; break;
             case 7: ToggleBorderlessWindowed(); break;
             case 8: settings.showFps = !settings.showFps; break;
+            case 9: onlineServerMenu(); break;
         }
     }
 }
@@ -1329,7 +1486,7 @@ Start startScreen(const Profile& prof, int& sel) {
          {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
           {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}}}},
         {"",
-         {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf("signed in as {0}", {prof.name}),
+         {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.name}),
            Start::Account, {100, 225, 120, 255}},
           {tr("Settings"), tr("graphics, cameras, mouse"), Start::Settings, {170, 165, 175, 255}},
           {tr("Language"), langName(gLang), Start::Language, {240, 200, 90, 255}},
@@ -1396,7 +1553,7 @@ Start startScreen(const Profile& prof, int& sel) {
             y += tileH + gap + 6;
         }
         // footer
-        std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf("Signed in as {0}", {prof.name});
+        std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf(prof.onlineAcct ? "Signed in online as {0}" : "Signed in as {0}", {prof.name});
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
         gfx.textCentered(tr("Arrows or mouse to choose    Enter to start"), W / 2, 1080 - 56, 22, kDim);
 #ifdef MARTIAN_SEAS_VULKAN
@@ -1443,7 +1600,8 @@ int runGame(const std::string& ownerAccount) {
         Backdrop back;
         gBack = &back;
         AccountStore store;
-        Profile prof(store);
+        Online online;
+        Profile prof(store, online);
         prof.ownerAccount = ownerAccount;
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
@@ -1486,7 +1644,7 @@ int runGame(const std::string& ownerAccount) {
                     case Start::Space: next = runSpace(prof); break;
                     case Start::Account:
                         if (prof.guest) welcome(prof);
-                        else if (!accountMenu(prof)) { prof.name = "Guest"; prof.guest = true; prof.pending = Stats(); }
+                        else if (!accountMenu(prof)) prof.becomeGuest();
                         break;
                     case Start::Settings: settingsMenu(); break;
                     case Start::Language: languageMenu(); break;

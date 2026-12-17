@@ -1,0 +1,43 @@
+# A Martian Seas online server: Nakama and its database, in Docker.
+#   docker compose up -d      start it (the first time downloads about 200 MB)
+#   docker compose down       stop it (accounts and stats are kept)
+# Then in the game: Settings -> Online server -> 127.0.0.1:7350 on this
+# computer, or this computer's home-network address (like 192.168.1.20:7350)
+# on your other computers.
+name: martian-seas-server
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: nakama
+      POSTGRES_PASSWORD: martianseas
+    volumes:
+      - accounts:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "nakama"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  nakama:
+    image: heroiclabs/nakama:3.43.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/sh -ec
+    command:
+      - >
+        /nakama/nakama migrate up --database.address postgres:martianseas@postgres:5432/nakama &&
+        exec /nakama/nakama --config /nakama/data/martian-seas.yml
+        --database.address postgres:martianseas@postgres:5432/nakama
+    volumes:
+      - ./nakama.yml:/nakama/data/martian-seas.yml:ro
+    ports:
+      - "7350:7350"            # the game: reachable from your home network
+      - "127.0.0.1:7351:7351"  # the admin page: this computer only
+    restart: unless-stopped
+
+volumes:
+  accounts:

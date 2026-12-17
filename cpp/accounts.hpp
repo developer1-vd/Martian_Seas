@@ -46,6 +46,8 @@ private:
 };
 
 std::string sha256Hex(const std::string& data);
+// 3-12 letters, numbers, _ and -, and not a reserved name. Fills err if not.
+bool validAccountName(const std::string& name, std::string& err);
 
 // The folder for this player's saved files: accounts and settings.
 std::string dataDir();

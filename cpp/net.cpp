@@ -1,6 +1,9 @@
 #include "net.hpp"
 
 #include <cerrno>
+#include <cstdlib>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <csignal>
 #include <cstring>
@@ -43,6 +46,7 @@ static void setNonBlocking(int fd) {
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #ifndef MSG_NOSIGNAL
@@ -97,19 +101,44 @@ int netConnect(const std::string& host, int port, std::string& err) {
     for (addrinfo* p = res; p; p = p->ai_next) {
         fd = int(socket(p->ai_family, p->ai_socktype, p->ai_protocol));
         if (fd < 0) continue;
-#if defined(_WIN32)
-        DWORD tv = 5000;
-#else
-        timeval tv{5, 0};
-#endif
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof tv);
+        // Connect without blocking, then wait at most 5 seconds for it to finish
+        // (a blocking connect to a computer that never answers can hang for ~20 s).
+        nonBlocking(fd);
         if (connect(fd, p->ai_addr, int(p->ai_addrlen)) == 0) break;
-        err = lastError();
+#if defined(_WIN32)
+        bool pending = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        bool pending = errno == EINPROGRESS;
+#endif
+        if (pending) {
+#if defined(_WIN32)
+            SOCKET sock = SOCKET(fd);
+#else
+            int sock = fd;
+#endif
+            fd_set wr, ex;
+            FD_ZERO(&wr);
+            FD_ZERO(&ex);
+            FD_SET(sock, &wr);
+            FD_SET(sock, &ex);  // Windows reports a refused connection here
+            timeval tv{5, 0};
+            int ready = select(fd + 1, nullptr, &wr, &ex, &tv);
+            int soErr = 0;
+            socklen_t len = sizeof soErr;
+            if (ready > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, (char*)&soErr, &len) == 0 && soErr == 0 && FD_ISSET(sock, &wr)) break;
+            if (ready == 0) err = "no answer";
+#if defined(_WIN32)
+            else err = "network error " + std::to_string(soErr);
+#else
+            else err = std::strerror(soErr ? soErr : errno);
+#endif
+        } else {
+            err = lastError();
+        }
         closeSocket(fd);
         fd = -1;
     }
     freeaddrinfo(res);
-    if (fd >= 0) nonBlocking(fd);
     return fd;
 }
 
@@ -178,4 +207,38 @@ std::vector<std::string> localAddresses() {
     freeifaddrs(list);
     return out;
 #endif
+}
+
+bool netHttp(const std::string& host, int port, const std::string& method, const std::string& path,
+             const std::vector<std::string>& headers, const std::string& body, HttpReply& reply, std::string& err,
+             double timeoutSec) {
+    reply = HttpReply();
+    Conn c;
+    c.fd = netConnect(host, port, err);
+    if (c.fd < 0) return false;
+    c.out = method + " " + path + " HTTP/1.0\r\nHost: " + host + ":" + std::to_string(port) + "\r\n";
+    for (auto& h : headers) c.out += h + "\r\n";
+    c.out += "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(long(timeoutSec * 1000));
+    while (!c.closed) {
+        netPump(c);
+        if (c.closed) break;
+        if (std::chrono::steady_clock::now() > until) {
+            netClose(c);
+            err = "the server took too long to answer";
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    netClose(c);
+    // "HTTP/1.1 200 OK\r\n" headers "\r\n\r\n" body
+    size_t sp = c.in.find(' ');
+    size_t end = c.in.find("\r\n\r\n");
+    if (c.in.compare(0, 5, "HTTP/") != 0 || sp == std::string::npos || end == std::string::npos) {
+        err = c.in.empty() ? "the server closed the connection" : "the server's answer was not HTTP";
+        return false;
+    }
+    reply.status = std::atoi(c.in.c_str() + sp + 1);
+    reply.body = c.in.substr(end + 4);
+    return true;
 }

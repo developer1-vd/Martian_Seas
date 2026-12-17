@@ -295,7 +295,53 @@ different folder.
 
 In multiplayer, your stats go to the account you're logged into on your own
 computer. Accounts aren't shared between computers, so another player could
-use the same name as you.
+use the same name as you, unless you all use online accounts (below).
+
+### Online accounts
+
+With an online server, one account works on every computer: log in on Windows,
+macOS or Linux and you have the same name and the same stats, and nobody else
+can take your name. The server is [Nakama](https://heroiclabs.com/nakama), an
+open-source game server; `server/` has everything needed to run one.
+
+**Start a server** on one of your computers. It needs
+[Docker](https://docs.docker.com/get-docker/):
+
+```bash
+cd server
+docker compose up -d
+```
+
+That starts Nakama and its database, and they start again with Docker. Your
+accounts are kept when you stop it with `docker compose down`. The admin page
+is at <http://127.0.0.1:7351> (user `admin`, password `martianseas`).
+
+**Point the game at it**: Settings → Online server, then type `127.0.0.1:7350`
+on the computer running the server, or that computer's home-network address
+(like `192.168.1.20:7350`) on the others. Leave the key as `defaultkey`. From
+then on **Log in** and **Create account** use the server. Online passwords
+need at least 8 characters.
+
+- **Your stats from before**: when you create an online account, the game
+  offers to add the stats of a same-named account on this computer.
+  Account → *Add stats from this computer* does the same later, once per
+  computer account.
+- **Account menu**: My stats, Change password, Log out and Delete account all
+  work on the online account. Deleting removes it and its stats from the
+  server for good.
+- **When the server can't be reached**: logging in offers an account on this
+  computer instead. Stats earned while the server is away are kept on this
+  computer and sent the next time you log in.
+- **The owner account**: create `developer1xd` online before anyone else, so
+  nobody else can claim the name on your server. Online names are not case
+  sensitive: `Developer1xd` and `developer1xd` are the same account.
+
+For now the game talks to the server without encryption, so it only accepts a
+server on this computer or your home network (`localhost`, `192.168.x.x`,
+`10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or a `.local`
+name). A server on the internet needs encryption (HTTPS) first.
+Before others can reach your server, change `server_key` and the admin
+password in `server/nakama.yml`, and the key in the game.
 
 ## Languages
 
