@@ -993,11 +993,12 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 int owner = 0;
                 in >> p.gun >> owner;
                 p.owner = owner;
-                for (int g = 0; g < GUN_COUNT; ++g) in >> p.ammo[g];
+                // the same order snapshot() writes them in: flight, then ammo, then the name
                 int gliding = 0, thrust = 0;
                 in >> p.z >> p.pitch >> p.fuel >> gliding >> p.vehicle >> p.seat >> p.walk >> p.glideSpeed >> thrust;
                 p.gliding = gliding;
                 p.thrusting = thrust;
+                for (int g = 0; g < GUN_COUNT; ++g) in >> p.ammo[g];
                 in >> p.name;
                 p.gun = std::clamp(p.gun, 0, GUN_COUNT - 1);
                 p.human = human;

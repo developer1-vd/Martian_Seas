@@ -1024,7 +1024,6 @@ struct Social {
             return false;
         }
         voice::setTalking(false);
-        if (openKeyHeld && !IsKeyDown(KEY_T)) openKeyHeld = false;
         for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed()) {
             if (ch < 32 || ch == 127 || draft.size() > 300) continue;
             if (openKeyHeld && (ch == 't' || ch == 'T')) continue;  // key repeat of the T that opened the box
@@ -1033,6 +1032,7 @@ struct Social {
             else if (cp < 0x800) { draft += char(0xC0 | (cp >> 6)); draft += char(0x80 | (cp & 0x3F)); }
             else { draft += char(0xE0 | (cp >> 12)); draft += char(0x80 | ((cp >> 6) & 0x3F)); draft += char(0x80 | (cp & 0x3F)); }
         }
+        if (openKeyHeld && !IsKeyDown(KEY_T)) openKeyHeld = false;  // after this frame's characters, which may be repeats
         if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !draft.empty()) {
             do draft.pop_back(); while (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0x80);
             if (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0xC0) draft.pop_back();
