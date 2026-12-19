@@ -44,6 +44,20 @@ else()
   set(MINIAUDIO_DIR ${miniaudio_SOURCE_DIR})
 endif()
 
+# mbedTLS, for HTTPS to an online-accounts server outside the home network.
+if(NOT EMSCRIPTEN)
+  include(FetchContent)
+  set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+  set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+  set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+  FetchContent_Declare(mbedtls
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2
+    URL_HASH SHA256=8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca)
+  FetchContent_MakeAvailable(mbedtls)
+endif()
+
 # Downloadable builds start the game itself (main.cpp's BLACKHOLE flag stays as
 # it is in the source) and, on Windows, open without a console window.
 option(MARTIAN_SEAS_FORCE_GAME "Always start the game, whatever BLACKHOLE says in main.cpp" OFF)
@@ -102,8 +116,9 @@ function(martian_seas_platform target display_name)
       endif()
     endif()
   endif()
+  target_link_libraries(${target} PRIVATE mbedtls mbedx509 mbedcrypto)
   if(WIN32)
-    target_link_libraries(${target} PRIVATE ws2_32)
+    target_link_libraries(${target} PRIVATE ws2_32 crypt32 bcrypt)
   endif()
   if(MSVC)
     target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)

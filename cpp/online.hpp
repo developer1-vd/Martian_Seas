@@ -20,16 +20,20 @@ struct OnlineServer {
     std::string host;  // empty: online accounts are off
     int port = 7350;
     std::string key = "defaultkey";  // the server's socket.server_key
+    bool tls = false;                // HTTPS: required for a server outside the home network
     bool on() const { return !host.empty(); }
-    std::string label() const;  // "host:port"
+    std::string label() const;  // "host:port", or "https://host" (":port" when not 443)
 };
 
 OnlineServer loadOnlineServer();
 bool saveOnlineServer(const OnlineServer& s, std::string& err);
-// Reads "host" or "host:port" into out (an empty text turns online accounts off).
-// The game talks to the server without encryption for now, so it only accepts
-// servers on this computer or a home network.
+// Reads "host", "host:port" or "https://host[:port]" into out (an empty text
+// turns online accounts off). A server on this computer or the home network may
+// use plain HTTP (port 7350 unless given); any other server must use HTTPS (port
+// 443 unless given), so passwords never cross the internet unencrypted.
 bool parseServerAddress(const std::string& text, OnlineServer& out, std::string& err);
+// Asks the server whether it is up (and, over HTTPS, that its certificate is good).
+bool checkOnlineServer(const OnlineServer& s, std::string& err);
 
 class Online {
 public:

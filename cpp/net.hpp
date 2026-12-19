@@ -29,3 +29,8 @@ struct HttpReply {
 bool netHttp(const std::string& host, int port, const std::string& method, const std::string& path,
              const std::vector<std::string>& headers, const std::string& body, HttpReply& reply, std::string& err,
              double timeoutSec = 8);
+// The same over HTTPS (tls.cpp), for a server outside the home network. The
+// server's certificate must be trusted by this computer and name the host.
+bool netHttps(const std::string& host, int port, const std::string& method, const std::string& path,
+              const std::vector<std::string>& headers, const std::string& body, HttpReply& reply, std::string& err,
+              double timeoutSec = 10);

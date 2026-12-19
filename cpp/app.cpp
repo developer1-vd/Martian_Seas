@@ -2420,7 +2420,7 @@ bool accountMenu(Profile& prof) {
 void onlineServerMenu() {
     OnlineServer s = loadOnlineServer();
     std::string addr = s.on() ? s.label() : "";
-    if (!Menu::ask(tr("Online server address, like 127.0.0.1:7350 (empty: off)"), addr)) return;
+    if (!Menu::ask(tr("Online server: like https://game.example.com, or 192.168.1.20:7350 at home (empty: off)"), addr, false, 200)) return;
     OnlineServer n = s;
     std::string err;
     if (!parseServerAddress(addr, n, err)) { Menu::tell(err); return; }
@@ -2428,6 +2428,12 @@ void onlineServerMenu() {
         std::string key = n.key;
         if (!Menu::ask(tr("Server key (the server's socket.server_key)"), key)) return;
         n.key = key.empty() ? "defaultkey" : key;
+    }
+    if (n.on()) {
+        Menu::busy(trf("Connecting to {0}...", {n.label()}));
+        if (!checkOnlineServer(n, err) &&
+            Menu::choose(err, {tr("Use it anyway"), tr("Back")}, 1, {tr("for a server that is not running yet"), ""}) != 0)
+            return;
     }
     if (!saveOnlineServer(n, err)) { Menu::tell(err); return; }
     Menu::tell(n.on() ? trf("Online accounts now use {0}. Log in to use them.", {n.label()}) : std::string(tr("Online accounts are off.")));

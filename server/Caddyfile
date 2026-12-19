@@ -1,0 +1,7 @@
+# Caddy: HTTPS in front of Nakama for players outside your home network.
+# It gets and renews a Let's Encrypt certificate for the domain by itself.
+# Used by docker compose --profile public (see docker-compose.yml).
+{$MARTIAN_SEAS_DOMAIN} {
+	encode gzip
+	reverse_proxy nakama:7350
+}

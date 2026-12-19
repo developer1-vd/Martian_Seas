@@ -11,12 +11,14 @@ session:
 socket:
   # The game sends this key when logging in (Settings -> Online server).
   # "defaultkey" is fine for a test server on your own computer; change it
-  # (here and in the game) before running a server others can reach.
+  # (here and in the game) before running a server others can reach. With
+  # docker compose, MARTIAN_SEAS_SERVER_KEY in .env replaces it.
   server_key: defaultkey
   port: 7350
 console:
   # Nakama's admin web page: http://127.0.0.1:7351
-  # Change this password before running a server others can reach.
+  # Change this password before running a server others can reach (with
+  # docker compose: MARTIAN_SEAS_ADMIN_PASSWORD in .env).
   port: 7351
   username: admin
   password: martianseas

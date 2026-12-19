@@ -366,8 +366,8 @@ need at least 8 characters.
   computer account.
 - **Account menu**: My stats, Change password, Log out, Delete account, Stay
   logged in and Export to a file all work on the online account, and *Add
-  stats from a file* adds an exported account's stats to it. Deleting removes it and its stats from the
-  server for good.
+  stats from a file* adds an exported account's stats to it. Deleting removes
+  it and its stats from the server for good.
 - **When the server can't be reached**: logging in offers an account on this
   computer instead. Stats earned while the server is away are kept on this
   computer and sent the next time you log in.
@@ -375,12 +375,55 @@ need at least 8 characters.
   nobody else can claim the name on your server. Online names are not case
   sensitive: `Developer1xd` and `developer1xd` are the same account.
 
-For now the game talks to the server without encryption, so it only accepts a
-server on this computer or your home network (`localhost`, `192.168.x.x`,
-`10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or a `.local`
-name). A server on the internet needs encryption (HTTPS) first.
-Before others can reach your server, change `server_key` and the admin
-password in `server/nakama.yml`, and the key in the game.
+A server on this computer or your home network (`localhost`, `192.168.x.x`,
+`10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or a `.local` name)
+can be reached without encryption, as above. Any other server must use
+**HTTPS**, so passwords never cross the internet in the clear: the game refuses
+`http://` for it.
+
+### Players anywhere: an internet server
+
+`server/` can also run the server for players outside your home network. Caddy
+sits in front of Nakama and gets a free HTTPS certificate for you from
+[Let's Encrypt](https://letsencrypt.org), and renews it by itself.
+
+You need:
+
+- **A computer that stays on**: one at home, or a small cloud server (any
+  Linux VPS with 1 GB of memory and Docker will do).
+- **A domain name pointing at it**, like `martianseas.example.com`. A free one
+  from [DuckDNS](https://www.duckdns.org) works (`yourname.duckdns.org`);
+  at home, run DuckDNS's updater so the name follows your home address.
+- **Ports 80 and 443 open to it.** At home, forward both in your router to the
+  server computer. Don't forward 7350 or 7351.
+
+Then, in `server/`:
+
+```bash
+cp public.env.example .env
+```
+
+Edit `.env`: put your domain in `MARTIAN_SEAS_DOMAIN`, and pick your own
+`MARTIAN_SEAS_SERVER_KEY` and `MARTIAN_SEAS_ADMIN_PASSWORD`. Then start it
+(or restart it, if it was running) with Caddy:
+
+```bash
+docker compose --profile public up -d
+```
+
+The first start takes a minute while Caddy gets the certificate. Check it by
+opening `https://<your domain>/healthcheck` in a browser: it shows `{}`.
+
+**Players** go to Settings → Online server and type `https://<your domain>`
+(the `https://` may be left out), then the server key from `.env`. The game
+checks that it can reach the server and that the certificate is real before
+saving it. On the server computer itself, `127.0.0.1:7350` keeps working.
+
+If the game says the certificate isn't trusted, the domain doesn't point at
+the server yet, or ports 80 and 443 aren't reaching it, so Caddy couldn't get
+a certificate: `docker compose logs caddy` says why. A server with a
+certificate from your own certificate authority works too: start the game with
+`MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
 
 ## Languages
 

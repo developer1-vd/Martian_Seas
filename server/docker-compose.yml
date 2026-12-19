@@ -4,6 +4,13 @@
 # Then in the game: Settings -> Online server -> 127.0.0.1:7350 on this
 # computer, or this computer's home-network address (like 192.168.1.20:7350)
 # on your other computers.
+#
+# For players anywhere (not just your home network), put your settings in a
+# file called .env next to this one (see public.env.example) and start it with
+#   docker compose --profile public up -d
+# That adds Caddy, which gets a free HTTPS certificate for your domain from
+# Let's Encrypt and passes the game's requests on to Nakama. Players then type
+# https://<your domain> in Settings -> Online server. README.md has the steps.
 name: martian-seas-server
 
 services:
@@ -32,6 +39,8 @@ services:
         /nakama/nakama migrate up --database.address postgres:martianseas@postgres:5432/nakama &&
         exec /nakama/nakama --config /nakama/data/martian-seas.yml
         --database.address postgres:martianseas@postgres:5432/nakama
+        --socket.server_key "${MARTIAN_SEAS_SERVER_KEY:-defaultkey}"
+        --console.password "${MARTIAN_SEAS_ADMIN_PASSWORD:-martianseas}"
     volumes:
       - ./nakama.yml:/nakama/data/martian-seas.yml:ro
     ports:
@@ -39,5 +48,22 @@ services:
       - "127.0.0.1:7351:7351"  # the admin page: this computer only
     restart: unless-stopped
 
+  # HTTPS for players outside your home network (only with --profile public).
+  caddy:
+    image: caddy:2.8
+    profiles: ["public"]
+    depends_on:
+      - nakama
+    environment:
+      MARTIAN_SEAS_DOMAIN: ${MARTIAN_SEAS_DOMAIN:?set MARTIAN_SEAS_DOMAIN in .env (see public.env.example)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    ports:
+      - "80:80"    # Let's Encrypt checks the domain here, and visitors are sent on to https
+      - "443:443"  # the game
+    restart: unless-stopped
+
 volumes:
   accounts:
+  certificates:

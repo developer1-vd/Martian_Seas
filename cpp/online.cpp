@@ -105,7 +105,18 @@ bool statsEmpty(const Stats& s) {
 // ---------------------------------------------------------------------------
 // The server setting
 // ---------------------------------------------------------------------------
-std::string OnlineServer::label() const { return host + ":" + std::to_string(port); }
+std::string OnlineServer::label() const {
+    if (tls) return "https://" + host + (port == 443 ? "" : ":" + std::to_string(port));
+    return host + ":" + std::to_string(port);
+}
+
+namespace {
+bool serverHttp(const OnlineServer& s, const std::string& method, const std::string& path, const std::vector<std::string>& headers,
+                const std::string& body, HttpReply& reply, std::string& err) {
+    return s.tls ? netHttps(s.host, s.port, method, path, headers, body, reply, err)
+                 : netHttp(s.host, s.port, method, path, headers, body, reply, err);
+}
+}  // namespace
 
 OnlineServer loadOnlineServer() {
     OnlineServer s;
@@ -119,9 +130,10 @@ OnlineServer loadOnlineServer() {
         if (k == "host") s.host = v;
         else if (k == "port") s.port = std::atoi(v.c_str());
         else if (k == "key") s.key = v;
+        else if (k == "tls") s.tls = v == "1";
     }
     if (s.port <= 0 || s.port > 65535) s.port = 7350;
-    if (s.on() && !privateHost(s.host)) s.host.clear();  // edited by hand to somewhere the game will not go yet
+    if (s.on() && !s.tls && !privateHost(s.host)) s.host.clear();  // never plain HTTP across the internet
     return s;
 }
 
@@ -130,18 +142,33 @@ bool saveOnlineServer(const OnlineServer& s, std::string& err) {
     std::ofstream out(settingsPath(), std::ios::trunc);
     if (!out) { err = trf("could not write {0}", {settingsPath()}); return false; }
     out << "# Martian Seas online server (Settings -> Online server). Empty host: off.\n"
-        << "host=" << s.host << "\nport=" << s.port << "\nkey=" << s.key << "\n";
+        << "host=" << s.host << "\nport=" << s.port << "\nkey=" << s.key << "\ntls=" << (s.tls ? 1 : 0) << "\n";
     return bool(out);
+}
+
+bool checkOnlineServer(const OnlineServer& s, std::string& err) {
+    HttpReply r;
+    std::string netErr;
+    if (!serverHttp(s, "GET", "/healthcheck", {"Accept: application/json"}, "", r, netErr)) {
+        err = trf("Could not reach the online server {0}: {1}", {s.label(), netErr});
+        return false;
+    }
+    if (r.status != 200) {
+        err = trf("{0} answered, but it does not look like a Martian Seas server.", {s.label()});
+        return false;
+    }
+    return true;
 }
 
 bool parseServerAddress(const std::string& text, OnlineServer& out, std::string& err) {
     std::string t;
     for (char c : text) if (c != ' ') t += c;
-    for (const char* scheme : {"http://", "https://"})
-        if (lowerCase(t).compare(0, std::char_traits<char>::length(scheme), scheme) == 0) t.erase(0, std::char_traits<char>::length(scheme));
+    int scheme = 0;  // 1: http://, 2: https://
+    if (lowerCase(t).compare(0, 8, "https://") == 0) { scheme = 2; t.erase(0, 8); }
+    else if (lowerCase(t).compare(0, 7, "http://") == 0) { scheme = 1; t.erase(0, 7); }
     if (!t.empty() && t.back() == '/') t.pop_back();
     if (t.empty()) { out.host.clear(); return true; }
-    int port = 7350;
+    int port = 0;
     size_t colon = t.rfind(':');
     if (colon != std::string::npos) {
         port = std::atoi(t.c_str() + colon + 1);
@@ -150,12 +177,15 @@ bool parseServerAddress(const std::string& text, OnlineServer& out, std::string&
     }
     for (char c : t)
         if (!std::isalnum((unsigned char)c) && c != '.' && c != '-') { err = tr("That server address is not right."); return false; }
-    if (!privateHost(t)) {
-        err = tr("For now online accounts only work with a server on this computer or your home network.");
+    bool home = privateHost(t);
+    bool tls = scheme == 2 || (scheme == 0 && !home);
+    if (!tls && !home) {
+        err = tr("A server outside your home network needs https:// (see the server's README).");
         return false;
     }
     out.host = t;
-    out.port = port;
+    out.tls = tls;
+    out.port = port ? port : tls ? 443 : 7350;
     return true;
 }
 
@@ -184,7 +214,7 @@ Online::Result Online::call(const std::string& method, const std::string& path, 
                                             asUser ? "Authorization: Bearer " + token : "Authorization: Basic " + base64(server.key + ":")};
         HttpReply http;
         std::string netErr;
-        if (!netHttp(server.host, server.port, method, path, headers, body, http, netErr)) {
+        if (!serverHttp(server, method, path, headers, body, http, netErr)) {
             err = trf("Could not reach the online server {0}: {1}", {server.label(), netErr});
             return UNREACHABLE;
         }
@@ -215,7 +245,7 @@ bool Online::refreshSession(bool* reached) {
     if (refresh.empty()) return false;
     HttpReply http;
     std::string err;
-    if (!netHttp(server.host, server.port, "POST", "/v2/account/session/refresh",
+    if (!serverHttp(server, "POST", "/v2/account/session/refresh",
                  {"Content-Type: application/json", "Authorization: Basic " + base64(server.key + ":")},
                  "{\"token\":" + jsonQuote(refresh) + "}", http, err))
         return false;
