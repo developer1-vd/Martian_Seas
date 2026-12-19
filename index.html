@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Martian Seas - a shooter on the red planet</title>
+<meta name="description" content="Martian Seas: a free 3D shooter on Mars. Battle bots, explore Mars and the solar system, play with friends with chat and voice. Play the demo in your browser or download it for Windows, macOS and Linux.">
+<link rel="icon" href="icon.png">
+<style>
+  :root { --gold: #ffcd5a; --sea: #64beff; --rust: #e8783c; --ink: #eceaf2; --dim: #a8a3b8; --card: #15121f; --line: #2a2538; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: #07060c; color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--sea); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  header.hero { position: relative; overflow: hidden; padding: 72px 0 64px; text-align: center;
+    background: radial-gradient(ellipse at 70% 40%, #3a1a10 0%, #07060c 60%), #07060c; }
+  .hero::before { content: ""; position: absolute; inset: 0; opacity: .5;
+    background-image: radial-gradient(1px 1px at 10% 20%, #fff8, transparent), radial-gradient(1px 1px at 30% 70%, #fff6, transparent),
+      radial-gradient(1px 1px at 55% 15%, #fff9, transparent), radial-gradient(1px 1px at 80% 60%, #fff7, transparent),
+      radial-gradient(1px 1px at 90% 25%, #fff5, transparent), radial-gradient(1px 1px at 20% 90%, #fff6, transparent); }
+  .hero > * { position: relative; }
+  .logo { display: inline-flex; align-items: center; gap: 18px; }
+  .logo img { width: 96px; height: 96px; }
+  h1 { margin: 0; font-size: clamp(40px, 7vw, 72px); letter-spacing: 2px; line-height: 1; color: var(--gold); }
+  h1 span { color: var(--sea); }
+  .tag { margin: 14px 0 30px; color: var(--dim); font-size: 20px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn { display: inline-block; padding: 13px 22px; border-radius: 10px; text-decoration: none; font-weight: 600; color: var(--ink);
+    border: 1px solid var(--line); background: #1b1726; transition: border-color .15s, transform .15s; }
+  .btn:hover { border-color: var(--gold); transform: translateY(-1px); }
+  .btn.play { background: linear-gradient(90deg, var(--rust), #f0a040); color: #160b05; border: none; font-size: 19px; padding: 15px 30px; }
+  .small { color: var(--dim); font-size: 14px; margin-top: 14px; }
+
+  section { padding: 56px 0; border-top: 1px solid #151220; }
+  h2 { font-size: 30px; margin: 0 0 24px; }
+  .shot { width: 100%; border-radius: 12px; border: 1px solid var(--line); display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; border-left: 4px solid var(--c, var(--gold)); }
+  .card h3 { margin: 0 0 6px; font-size: 19px; }
+  .card p { margin: 0; color: var(--dim); font-size: 15.5px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .two { grid-template-columns: 1fr; } }
+  table { border-collapse: collapse; width: 100%; font-size: 15.5px; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td:first-child { white-space: nowrap; color: var(--gold); font-weight: 600; width: 1%; }
+  kbd { font: 13px ui-monospace, monospace; background: #221d30; border: 1px solid #3a3350; border-radius: 4px; padding: 1px 6px; }
+  .dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+  .dl a { text-decoration: none; color: inherit; }
+  .dl .card:hover { border-color: var(--gold); }
+  code { font: 14px ui-monospace, monospace; background: #1b1726; padding: 2px 6px; border-radius: 4px; }
+  footer { padding: 32px 0 48px; color: var(--dim); font-size: 14px; border-top: 1px solid #151220; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <div class="logo"><img src="icon.png" alt=""><h1>MARTIAN <span>SEAS</span></h1></div>
+    <p class="tag">a shooter on the red planet</p>
+    <div class="buttons">
+      <a class="btn play" href="play.html">Play the demo in your browser</a>
+      <a class="btn" href="#download">Download the full game</a>
+    </div>
+    <p class="small">The demo needs a browser with WebGL 2 (Chrome, Edge, Firefox or Safari) and a keyboard and mouse.</p>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <img class="shot" src="martian_seas_start.png" alt="The Martian Seas start screen" loading="lazy">
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>What's in it</h2>
+    <div class="grid">
+      <div class="card" style="--c:#f0963c"><h3>Battle the bots</h3><p>Free For All, Team Deathmatch and Last Man Standing against bots, anywhere on the Martian surface.</p></div>
+      <div class="card" style="--c:#e6783c"><h3>Explore Mars</h3><p>Real places - Jezero, Gale, Valles Marineris, Olympus Mons and more - with day and night and landmarks to find.</p></div>
+      <div class="card" style="--c:#9678f0"><h3>Explore space</h3><p>Fly a ship through a solar system of planets and moons, and toward a black hole.</p></div>
+      <div class="card" style="--c:#78bee8"><h3>Play with friends</h3><p>Host a game and friends join over the network; bots fill the empty places.</p></div>
+      <div class="card" style="--c:#64d278"><h3>Chat and voice</h3><p>Text chat (<kbd>T</kbd>) and push-to-talk voice (<kbd>Q</kbd>) in multiplayer games.</p></div>
+      <div class="card" style="--c:#ff5f4b"><h3>Kept friendly</h3><p>An auto-censor for chat and names in many languages, plus mute, report, kick and ban for everyone and everything.</p></div>
+      <div class="card" style="--c:#ffcd5a"><h3>Accounts</h3><p>Keep your stats in an account on your computer, or online on a server you run (Nakama).</p></div>
+      <div class="card" style="--c:#aaa5b4"><h3>Wingsuits, jetpacks, rovers</h3><p>Glide, fly, drive vehicles and send out rover bots to help you. Six languages.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap two">
+    <img class="shot" src="martian_seas_preview.png" alt="Martian Seas on Mars" loading="lazy">
+    <img class="shot" src="guns_preview.png" alt="The guns" loading="lazy">
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <h2>Download</h2>
+    <div class="dl">
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.0.0/MartianSeas-windows-x64.zip"><div class="card" style="--c:#64beff"><h3>Windows</h3><p>64-bit, Windows 10 or later</p></div></a>
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.0.0/MartianSeas-macos-universal.zip"><div class="card" style="--c:#dcdce6"><h3>macOS</h3><p>Apple silicon and Intel, macOS 11 or later</p></div></a>
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.0.0/MartianSeas-linux-x64.zip"><div class="card" style="--c:#ffcd5a"><h3>Linux</h3><p>64-bit, X11 or XWayland</p></div></a>
+    </div>
+    <p class="small">Each download has two versions: <b>martian_seas</b> (OpenGL 3.3, start with this one) and <b>martian_seas_vk</b> (Vulkan). They are not code-signed, so Windows and macOS ask before the first run; <code>HOW-TO-PLAY.txt</code> in the zip says what to click.
+      Older and newer versions: <a href="https://github.com/developer1-vd/Martian_Seas/releases">all releases</a>.</p>
+    <p class="small">The browser demo has the single-player game: battles against bots and exploring Mars and space. Multiplayer, voice chat and online accounts are in the downloads. Accounts made in the demo are kept in this browser.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Controls</h2>
+    <table>
+      <tr><td><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></td><td>move</td></tr>
+      <tr><td>Mouse</td><td>aim; click to fire</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>jump; hold for the jetpack</td></tr>
+      <tr><td><kbd>G</kbd></td><td>wingsuit</td></tr>
+      <tr><td><kbd>F</kbd></td><td>get in or out of vehicles</td></tr>
+      <tr><td><kbd>B</kbd></td><td>send out a rover bot</td></tr>
+      <tr><td><kbd>1</kbd>-<kbd>9</kbd>, wheel</td><td>change gun</td></tr>
+      <tr><td><kbd>V</kbd></td><td>change camera</td></tr>
+      <tr><td><kbd>Tab</kbd></td><td>scores</td></tr>
+      <tr><td><kbd>T</kbd> / <kbd>Q</kbd></td><td>chat / hold to talk (multiplayer)</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>menu: settings, players (mute, report, kick, ban), leave</td></tr>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Source</h2>
+    <p>Martian Seas is written in C++17 with <a href="https://www.raylib.com/">raylib</a>, with an OpenGL and a Vulkan renderer; the demo is the same code compiled to WebAssembly.
+      The code, how to build it and how to run your own online-accounts server are on <a href="https://github.com/developer1-vd/Martian_Seas">GitHub</a>.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">Martian Seas &middot; <a href="https://github.com/developer1-vd/Martian_Seas">GitHub</a> &middot; <a href="https://github.com/developer1-vd/Martian_Seas/releases">Releases</a> &middot; <a href="play.html">Play the demo</a></div>
+</footer>
+</body>
+</html>

@@ -449,9 +449,21 @@ it works wherever multiplayer works, with no extra ports.
 `web/site` is the game's website and `web/shell.html` the page around the demo.
 `.github/workflows/pages.yml` builds the demo with Emscripten and publishes the
 site to the `gh-pages` branch for every `v*` tag and every push to `main`
-(and when run by hand from the Actions tab). Once, turn the site on: **Settings
-→ Pages → Build and deployment → Source: Deploy from a branch**, branch
-`gh-pages`, folder `/ (root)`.
+(and when run by hand from the Actions tab).
+
+The site is served from the root of this branch for now: `index.html`,
+`play.html`, `martian_seas.js/.wasm/.data`, `icon.png` and `.nojekyll` are
+copies of what that workflow put on `gh-pages`. After changing the game, copy
+the new ones over:
+
+```bash
+git fetch origin gh-pages
+for f in .nojekyll index.html play.html martian_seas.js martian_seas.wasm martian_seas.data icon.png; do git show origin/gh-pages:$f > $f; done
+```
+
+Or serve `gh-pages` directly and skip the copies: **Settings → Pages → Build
+and deployment → Source: Deploy from a branch**, branch `gh-pages`, folder
+`/ (root)`.
 
 To build the demo yourself with the [Emscripten SDK](https://emscripten.org):
 
