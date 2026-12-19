@@ -23,6 +23,7 @@
 #include "online.hpp"
 #include "censor.hpp"
 #include "voice.hpp"
+#include "touch.hpp"
 #include "scene.hpp"
 #include "space.hpp"
 #include "world.hpp"
@@ -269,6 +270,7 @@ bool closing() {
 #else
     if (WindowShouldClose()) gQuit = true;
 #endif
+    touch::poll();
     static bool inTick = false;
     if (gMenuTick && !inTick) {
         inTick = true;
@@ -338,8 +340,9 @@ struct Menu {
             for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
                 if (ch >= 32 && ch < 127 && value.size() < 40) value += char(ch);
             if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
-            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) return true;
-            if (IsKeyPressed(KEY_ESCAPE)) return false;
+            int k = touch::keyboard(value, 40, secret);  // touch screens: the on-screen keyboard
+            if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) return true;
+            if (IsKeyPressed(KEY_ESCAPE) || k < 0) return false;
             gBack->draw();
             gfx.text(label, 90, 330, 36, kText, true);
             rect(90, 400, 760, 70, {0, 0, 0, 160});
@@ -347,7 +350,8 @@ struct Menu {
             std::string shown = secret ? std::string(value.size(), '*') : value;
             if (std::fmod(GetTime(), 1.0) < 0.5) shown += "_";
             gfx.text(shown, 110, 414, 38, kGold);
-            gfx.text(tr("Type, then Enter    Esc cancel"), 90, 1080 - 70, 22, kDim);
+            if (touch::active()) touch::drawKeyboard();
+            else gfx.text(tr("Type, then Enter    Esc cancel"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
         }
         return false;
@@ -472,7 +476,7 @@ int gunInput(const Player* me) {
     }
     int step = 0;
     float wheel = GetMouseWheelMove();
-    if (wheel > 0 || IsKeyPressed(KEY_E)) step = 1;
+    if (wheel > 0 || IsKeyPressed(KEY_E) || touch::pressed(touch::GUN)) step = 1;
     if (wheel < 0 || IsKeyPressed(KEY_R)) step = -1;
     if (!step) return -1;
     int at = int(std::find(mine.begin(), mine.end(), me->gun) - mine.begin());
@@ -492,21 +496,27 @@ Input readInput(Look& look, bool captured) {
         look.yaw = wrapAngle(look.yaw + d.x * settings.sensitivity);
         look.pitch = std::clamp(look.pitch - d.y * settings.sensitivity * (settings.invertY ? -1 : 1), -1.45f, 1.45f);
     }
+    // touch screens: drag to look
+    Vector2 td = touch::look();
+    float ts = 0.0055f * settings.sensitivity / 0.0025f;
+    look.yaw = wrapAngle(look.yaw + td.x * ts);
+    look.pitch = std::clamp(look.pitch - td.y * ts * (settings.invertY ? -1 : 1), -1.45f, 1.45f);
     // arrow keys also look around
     float dt = GetFrameTime();
     look.yaw = wrapAngle(look.yaw + float(IsKeyDown(KEY_RIGHT) - IsKeyDown(KEY_LEFT)) * 2.4f * dt);
     look.pitch = std::clamp(look.pitch + float(IsKeyDown(KEY_UP) - IsKeyDown(KEY_DOWN)) * 1.6f * dt, -1.45f, 1.45f);
-    in.move = float(IsKeyDown(KEY_W) - IsKeyDown(KEY_S));
-    in.strafe = float(IsKeyDown(KEY_D) - IsKeyDown(KEY_A));
+    Vector2 st = touch::stick();
+    in.move = std::clamp(float(IsKeyDown(KEY_W) - IsKeyDown(KEY_S)) - st.y, -1.0f, 1.0f);
+    in.strafe = std::clamp(float(IsKeyDown(KEY_D) - IsKeyDown(KEY_A)) + st.x, -1.0f, 1.0f);
     in.useAngle = true;
     in.angle = look.yaw;
     in.pitch = look.pitch;
-    in.fire = captured && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
-    in.up = IsKeyDown(KEY_SPACE);
-    in.down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_C);
-    in.glide = IsKeyPressed(KEY_G);
-    in.use = IsKeyPressed(KEY_F);
-    in.helper = IsKeyPressed(KEY_B);
+    in.fire = (captured && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) || touch::held(touch::FIRE);
+    in.up = IsKeyDown(KEY_SPACE) || touch::held(touch::JUMP);
+    in.down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_C) || touch::held(touch::DOWN);
+    in.glide = IsKeyPressed(KEY_G) || touch::pressed(touch::WING);
+    in.use = IsKeyPressed(KEY_F) || touch::pressed(touch::USE);
+    in.helper = IsKeyPressed(KEY_B) || touch::pressed(touch::ROVER);
     return in;
 }
 
@@ -804,7 +814,8 @@ struct Hud {
     void help(bool explore, bool multiplayer = false) {
         std::string h = explore ? tr("WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu")
                                 : tr("WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu");
-        if (multiplayer) h += std::string("  ") + tr("T chat  Q talk");
+        if (multiplayer) h += std::string("  ") + tr("Ctrl+T chat  Q talk");
+        if (touch::active()) return;  // the buttons say it
         gfx.textCentered(h, RW() / 2, 1080 - 34, fitSize(h, 20, RW() - 40), fade(kDim, 0.9f));
     }
 
@@ -842,19 +853,21 @@ void languageMenu() {
 }
 
 void chatAndVoiceMenu();
+bool gChatAsked = false;  // "Chat" was chosen in the Esc menu: open the chat box
 
 // The in-game menu (Esc). Returns true to leave the match. players: the
 // multiplayer players list (chat, voice and moderation), if this is one.
 bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
     EnableCursor();
     int sel = 0;
-    enum { RESUME, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, LANGUAGE, PLAYERS, CHAT, LEAVE };
+    enum { RESUME, SAY, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, TOUCH, LANGUAGE, PLAYERS, CHAT, LEAVE };
     for (;;) {
         if (closing()) return true;
         std::vector<std::string> items;
         std::vector<int> ids;
         auto add = [&](int id, const std::string& text) { ids.push_back(id); items.push_back(text); };
         add(RESUME, tr("Resume"));
+        if (players && settings.chatOn) add(SAY, tr("Chat (Ctrl+T)"));
         if (players) add(PLAYERS, tr("Players: mute, report, kick"));
         add(CAMERA, opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)));
         add(GRAPHICS, opt("Graphics", qualityName()));
@@ -862,6 +875,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
         add(INVERT, opt("Invert mouse", onOff(settings.invertY)));
         add(FULLSCREEN, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))));
         add(FPS, opt("Show FPS", onOff(settings.showFps)));
+        add(TOUCH, opt("Touch controls", touch::modeName(touch::mode)));
         add(LANGUAGE, opt("Language", langName(gLang)));
         if (players) add(CHAT, tr("Chat and voice"));
         add(LEAVE, tr("Leave"));
@@ -870,6 +884,8 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
         sel = c;
         switch (ids[size_t(c)]) {
             case RESUME: return gQuit;
+            case SAY: gChatAsked = true; return gQuit;
+            case TOUCH: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
             case CAMERA:
                 if (space) settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT;
                 else settings.camMode = (settings.camMode + 1) % CAM_COUNT;
@@ -967,6 +983,7 @@ struct Social {
     std::string voiceNote;            // why voice is limited, if it is
 
     void begin(bool host) {
+        gChatAsked = false;
         active = true;
         hosting = host;
         lines.clear();
@@ -1008,14 +1025,17 @@ struct Social {
         if (!t.empty()) add(t, kDim);
     }
 
-    // Keys: T or Enter opens the chat box, Enter sends, Esc closes; Q held talks.
+    // Keys: Ctrl+T (or the Chat button, or Chat in the Esc menu) opens the chat box,
+    // Enter sends, Esc closes; Q (or the Talk button) held talks.
     // Returns true, with the text in `send`, when a message is ready.
     bool openKeyHeld = false;  // T opened the box and is still down
     bool update(std::string& send) {
         if (!active) return false;
         if (!typing) {
-            voice::setTalking(voice::running() && settings.voiceOn && IsKeyDown(KEY_Q));
-            if (settings.chatOn && (IsKeyPressed(KEY_T) || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER))) {
+            voice::setTalking(voice::running() && settings.voiceOn && (IsKeyDown(KEY_Q) || touch::held(touch::TALK)));
+            bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+            if (settings.chatOn && ((ctrl && IsKeyPressed(KEY_T)) || touch::pressed(touch::CHAT) || gChatAsked)) {
+                gChatAsked = false;
                 typing = true;
                 openKeyHeld = IsKeyDown(KEY_T);
                 draft.clear();
@@ -1037,8 +1057,9 @@ struct Social {
             do draft.pop_back(); while (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0x80);
             if (!draft.empty() && ((unsigned char)draft.back() & 0xC0) == 0xC0) draft.pop_back();
         }
-        if (IsKeyPressed(KEY_ESCAPE)) { typing = false; return false; }
-        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) {
+        int k = touch::keyboard(draft, 300);  // touch screens: the on-screen keyboard
+        if (IsKeyPressed(KEY_ESCAPE) || k < 0) { typing = false; return false; }
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) {
             typing = false;
             send = cleanChat(draft);
             return !send.empty();
@@ -1049,6 +1070,7 @@ struct Social {
     void draw(const World& w) {
         if (!active) return;
         float x = 40, y = 1080 - 200;
+        if (touch::active()) y = typing ? touch::keyboardTop() - 70 : 640;  // clear of the joystick and the keyboard
         if (typing) {
             rect(x - 10, y, 760, 46, {0, 0, 0, 170});
             frame(x - 10, y, 760, 46, kGold);
@@ -1083,6 +1105,7 @@ struct Social {
             rect(x - 10, y + 52, gfx.textWidth(t, 22) + 20, 30, {0, 0, 0, 150});
             gfx.text(t, x, y + 55, 22, kGood);
         }
+        if (typing) touch::drawKeyboard();
     }
 };
 Social gSocial;
@@ -1198,7 +1221,7 @@ void chatAndVoiceMenu() {
             tr("Back"),
         };
         int c = Menu::choose(tr("Chat and voice"), items, sel,
-                             {tr("T or Enter to type in a multiplayer game"), tr("hold Q to talk in a multiplayer game"), "", tr("unmute people you muted"),
+                             {tr("Ctrl+T to type in a multiplayer game"), tr("hold Q to talk in a multiplayer game"), "", tr("unmute people you muted"),
                               tr("people banned from games you host"), ""});
         if (c < 0 || c == 5) return;
         if (c == 4) { sel = c; bannedMenu(); continue; }
@@ -1253,6 +1276,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     if (me.alive) hud.prompts(w, me, nearLander);
     if (w.mode == Mode::Explore) hud.feed(w);
     gSocial.draw(w);
+    if (!gSocial.typing) touch::draw();
     hud.help(w.mode == Mode::Explore, gSocial.active);
     hud.camToastDraw(dt);
     fpsCorner();
@@ -1262,19 +1286,26 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
 
 // Keys every surface game shares. Returns false to leave.
 bool commonKeys(Hud& hud, bool& captured, bool space = false, const std::function<void()>& players = nullptr) {
-    if (IsKeyPressed(KEY_V)) {
+    bool tch = touch::active();
+    if (tch && captured) {  // touch screens: the pointer stays free for the buttons
+        EnableCursor();
+        captured = false;
+    }
+    if (IsKeyPressed(KEY_V) || touch::pressed(touch::CAMERA)) {
         if (space) { settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; hud.say(opt("Camera", spaceCamName(settings.spaceCam))); }
         else { settings.camMode = (settings.camMode + 1) % CAM_COUNT; hud.say(opt("Camera", camName(settings.camMode))); }
     }
     if (IsKeyPressed(KEY_F1)) settings.showFps = !settings.showFps;
     if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
-    hud.scores = IsKeyDown(KEY_TAB);
-    if (IsKeyPressed(KEY_ESCAPE)) {
+    hud.scores = IsKeyDown(KEY_TAB) || touch::held(touch::SCORES);
+    if (IsKeyPressed(KEY_ESCAPE) || touch::pressed(touch::MENU)) {
         if (pauseMenu(space, players)) return false;
-        DisableCursor();
-        captured = true;
+        if (!touch::active()) {
+            DisableCursor();
+            captured = true;
+        }
     }
-    if (!captured && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { DisableCursor(); captured = true; }
+    if (!tch && !captured && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { DisableCursor(); captured = true; }
     return !closing();
 }
 
@@ -1556,6 +1587,15 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         bool nearLander = false;
         for (auto& l : w.landmarks)
             if (l.kind == LM_LANDER && std::hypot(l.x - me0.x, l.y - me0.y) < 3) nearLander = true;
+        {
+            touch::Scene ts;
+            ts.vehicle = me0.vehicle >= 0;
+            ts.chat = gSocial.active && settings.chatOn;
+            ts.talk = gSocial.active && settings.voiceOn && voice::running();
+            ts.lander = nearLander;
+            ts.explore = mode == Mode::Explore;
+            touch::gameFrame(ts);
+        }
         bool wasTyping = gSocial.typing;
         std::string said;
         if (gSocial.update(said)) hostChat(0, said);
@@ -1566,7 +1606,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             MenuTickScope scope([&](float mdt) { if (lfd >= 0) serve(mdt, false); });
             if (!commonKeys(hud, captured, false, players)) break;
         }
-        if (!typing && nearLander && IsKeyPressed(KEY_U)) { result = Next::ToSpace; break; }
+        if (!typing && nearLander && (IsKeyPressed(KEY_U) || touch::pressed(touch::LAUNCH))) { result = Next::ToSpace; break; }
 
         serve(dt, true);
         drawSurfaceFrame(sv, hud, w, 0, look, time, dt, netInfo, nearLander);
@@ -1689,6 +1729,14 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
+        {
+            const Player* mj = findPlayer(w, myId);
+            touch::Scene ts;
+            ts.vehicle = mj && mj->vehicle >= 0;
+            ts.chat = settings.chatOn;
+            ts.talk = settings.voiceOn && voice::running();
+            touch::gameFrame(ts);
+        }
         bool wasTyping = gSocial.typing;
         std::string said;
         if (gSocial.update(said)) conn.out += "SAY " + said + "\n";
@@ -1735,17 +1783,28 @@ Next runSpace(Profile& prof) {
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
+        {
+            touch::Scene ts;
+            ts.space = true;
+            touch::gameFrame(ts);
+        }
         if (!commonKeys(hud, captured, true)) break;
         SpaceInput in;
         if (captured) {
             Vector2 d = GetMouseDelta();
             s.steer(-d.x * settings.sensitivity, -d.y * settings.sensitivity * (settings.invertY ? -1 : 1));
         }
-        float boost = IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f;
-        in.thrust = float(IsKeyDown(KEY_W) - IsKeyDown(KEY_S)) * boost;
-        in.yaw = float(IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) - float(IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT));
+        {  // touch screens: drag to steer, the stick for thrust and turning
+            Vector2 td = touch::look();
+            float ts = 2.2f * settings.sensitivity;
+            s.steer(-td.x * ts, -td.y * ts * (settings.invertY ? -1 : 1));
+        }
+        Vector2 st = touch::stick();
+        float boost = IsKeyDown(KEY_LEFT_SHIFT) || touch::held(touch::BOOST) ? 3.0f : 1.0f;
+        in.thrust = std::clamp(float(IsKeyDown(KEY_W) - IsKeyDown(KEY_S)) - st.y, -1.0f, 1.0f) * boost;
+        in.yaw = std::clamp(float(IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) - float(IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) - st.x, -1.0f, 1.0f);
         in.pitch = float(IsKeyDown(KEY_UP) - IsKeyDown(KEY_DOWN));
-        in.brake = IsKeyDown(KEY_SPACE);
+        in.brake = IsKeyDown(KEY_SPACE) || touch::held(touch::BRAKE);
         in.assist = !IsKeyDown(KEY_LEFT_ALT);
         s.update(dt, in);
         prof.pending.playSeconds += dt;
@@ -1783,8 +1842,10 @@ Next runSpace(Profile& prof) {
             float cx = RW() / 2;
             DrawCircleLinesV({cx * K(), 540 * K()}, 18 * K(), {255, 255, 255, 160});
         }
-        gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land"),
-                         RW() / 2, 1080 - 34, 20, kDim);
+        if (touch::active()) touch::draw();
+        else
+            gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land"),
+                             RW() / 2, 1080 - 34, 20, kDim);
         hud.camToastDraw(dt);
         fpsCorner();
         EndDrawing();
@@ -2015,6 +2076,7 @@ void settingsMenu() {
             opt("Invert mouse", onOff(settings.invertY)),
             opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
             opt("Show FPS", onOff(settings.showFps)),
+            opt("Touch controls", touch::modeName(touch::mode)),
             tr("Chat and voice"),
             opt("Online server", [] {
                 OnlineServer o = loadOnlineServer();
@@ -2022,10 +2084,10 @@ void settingsMenu() {
             }()),
             tr("Back"),
         };
-        if (kWebDemo) items.erase(items.begin() + 9, items.begin() + 11);  // no multiplayer in the browser demo
-        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 9 ? sel - 2 : sel);
-        if (kWebDemo && c >= 9) c += 2;
-        if (c < 0 || c == 11) return;
+        if (kWebDemo) items.erase(items.begin() + 10, items.begin() + 12);  // no multiplayer in the browser demo
+        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 10 ? sel - 2 : sel);
+        if (kWebDemo && c >= 10) c += 2;
+        if (c < 0 || c == 12) return;
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -2037,8 +2099,9 @@ void settingsMenu() {
             case 6: settings.invertY = !settings.invertY; break;
             case 7: ToggleBorderlessWindowed(); break;
             case 8: settings.showFps = !settings.showFps; break;
-            case 9: chatAndVoiceMenu(); break;
-            case 10: onlineServerMenu(); break;
+            case 9: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
+            case 10: chatAndVoiceMenu(); break;
+            case 11: onlineServerMenu(); break;
         }
     }
 }

@@ -726,6 +726,17 @@ void DrawRectangleRounded(Rectangle r, float roundness, int segments, Color c) {
 }
 void DrawTriangle(Vector2 a, Vector2 b, Vector2 c, Color col) { tri(a, b, c, col); }
 void DrawCircleV(Vector2 c, float r, Color col) { fan(c, r, 0, 360, 36, col); }
+void DrawRing(Vector2 c, float inner, float outer, float startAngle, float endAngle, int segments, Color col) {
+    if (segments < 4) segments = 36;
+    float a0 = startAngle * PI / 180, a1 = endAngle * PI / 180;
+    for (int i = 0; i < segments; ++i) {
+        float u = a0 + (a1 - a0) * i / segments, v = a0 + (a1 - a0) * (i + 1) / segments;
+        Vector2 p0{c.x + std::cos(u) * inner, c.y + std::sin(u) * inner}, p1{c.x + std::cos(u) * outer, c.y + std::sin(u) * outer};
+        Vector2 p2{c.x + std::cos(v) * outer, c.y + std::sin(v) * outer}, p3{c.x + std::cos(v) * inner, c.y + std::sin(v) * inner};
+        tri(p0, p1, p2, col);
+        tri(p0, p2, p3, col);
+    }
+}
 void DrawCircleLinesV(Vector2 c, float r, Color col) {
     const int segs = 36;
     for (int i = 0; i < segs; ++i) {

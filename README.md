@@ -15,7 +15,8 @@ The **demo** runs in a web browser with WebGL 2 (Chrome, Edge, Firefox, Safari):
 **https://developer1-vd.github.io/Martian_Seas/play.html**, from the game's site,
 https://developer1-vd.github.io/Martian_Seas/. It has the single-player game:
 battles against bots and exploring Mars and space, with accounts kept in the
-browser. Multiplayer, chat, voice chat and online accounts are in the downloads.
+browser. It works on phones and tablets with touch controls. Multiplayer, chat,
+voice chat and online accounts are in the downloads.
 
 ## Download
 
@@ -396,12 +397,24 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |
 | U | launch at the lander (Explore Mars) | | |
-| T or Enter | chat (multiplayer) | chat | |
+| Ctrl+T | chat (multiplayer) | chat | |
 | Q (hold) | talk (multiplayer voice chat) | talk | |
 | Esc | menu (settings, players, leave) | menu | menu |
 | F11 / F1 | fullscreen / FPS counter | | |
 
 Click the window to grab the mouse again after leaving the menu.
+
+### Touch screens
+
+On a phone, tablet or touch-screen laptop the game shows touch controls: drag
+on the left side of the screen to move (a joystick appears under your thumb),
+drag anywhere else to look around, and tap the buttons for Fire, Jump (hold for
+the jetpack), Glide, Drive, Rover, Gun, Down (in a vehicle) and Launch (at the
+lander). The small buttons on the right open the Menu, change the camera, show
+the scores, open the chat and hold to talk. In space the stick flies the ship and
+the big buttons are Boost and Brake. Typing (account names, chat) uses an
+on-screen keyboard. **Settings → Touch controls** picks Auto (in the browser
+demo: shown once you touch the screen), On (use this on a touch-screen PC) or Off.
 
 ## Multiplayer
 
@@ -412,8 +425,9 @@ Everyone needs the same version of the game.
 
 ## Chat and voice chat
 
-In a multiplayer game press **T** (or Enter) to type a message and Enter to send
-it; Esc cancels. Hold **Q** to talk: voice chat sends your microphone to the
+In a multiplayer game press **Ctrl+T** (or pick **Chat** in the Esc menu, or tap
+the Chat button on a touch screen) to type a message and Enter to send it; Esc
+cancels. Hold **Q** to talk: voice chat sends your microphone to the
 other players while Q is down, and shows who is talking. Turn either off, change
 the voice volume or see who you muted in **Settings → Chat and voice** (also in
 the Esc menu during a game). The first time, macOS asks to let the game use the
