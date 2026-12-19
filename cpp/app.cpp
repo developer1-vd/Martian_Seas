@@ -8,6 +8,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <fstream>
 #include <sstream>
 #if defined(__EMSCRIPTEN__)
@@ -333,14 +338,14 @@ struct Menu {
     }
 
     // Text entry. Returns false if cancelled.
-    static bool ask(const std::string& label, std::string& value, bool secret = false) {
+    static bool ask(const std::string& label, std::string& value, bool secret = false, size_t maxLen = 40) {
         EnableCursor();
         freshFrame();
         while (!closing()) {
             for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
-                if (ch >= 32 && ch < 127 && value.size() < 40) value += char(ch);
+                if (ch >= 32 && ch < 127 && value.size() < maxLen) value += char(ch);
             if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
-            int k = touch::keyboard(value, 40, secret);  // touch screens: the on-screen keyboard
+            int k = touch::keyboard(value, int(maxLen), secret);  // touch screens: the on-screen keyboard
             if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) return true;
             if (IsKeyPressed(KEY_ESCAPE) || k < 0) return false;
             gBack->draw();
@@ -348,6 +353,7 @@ struct Menu {
             rect(90, 400, 760, 70, {0, 0, 0, 160});
             frame(90, 400, 760, 70, kGold);
             std::string shown = secret ? std::string(value.size(), '*') : value;
+            while (shown.size() > 34 && gfx.textWidth(shown, 38) > 720) shown.erase(0, 1);  // long paths: show the end
             if (std::fmod(GetTime(), 1.0) < 0.5) shown += "_";
             gfx.text(shown, 110, 414, 38, kGold);
             if (touch::active()) touch::drawKeyboard();
@@ -375,9 +381,15 @@ struct Menu {
             gBack->draw();
             float y = 320;
             float h = 60 + 46.0f * lines.size();
-            rect(70, y - 30, 900, h, {0, 0, 0, 150});
-            for (size_t i = 0; i < lines.size(); ++i)
-                gfx.text(lines[i], 100, y + i * 46, i == 0 ? 36 : 30, i == 0 ? kGold : kText, i == 0);
+            float w = 900;  // wider for long lines (a file path), up to the screen's edge
+            for (size_t i = 0; i < lines.size(); ++i) w = std::max(w, gfx.textWidth(lines[i], i == 0 ? 36 : 30, i == 0) + 60);
+            w = std::min(w, RW() - 140);
+            rect(70, y - 30, w, h, {0, 0, 0, 150});
+            for (size_t i = 0; i < lines.size(); ++i) {
+                float size = i == 0 ? 36 : 30;
+                while (size > 16 && gfx.textWidth(lines[i], size, i == 0) > w - 60) size -= 1;
+                gfx.text(lines[i], 100, y + i * 46, size, i == 0 ? kGold : kText, i == 0);
+            }
             gfx.text(tr("Press any key"), 90, 1080 - 70, 22, kDim);
             EndDrawing();
         }
@@ -1903,6 +1915,336 @@ void importLocalStats(Profile& prof, std::string localName) {
     Menu::tell(trf("Added the stats of {0} to your online account.", {a->name}));
 }
 
+// ---------------------------------------------------------------------------
+// Stay logged in. autologin.txt holds one line:
+//   local<TAB>name<TAB>proof    proof: a hash of the account's salted password
+//                               hash, so changing the password ends it
+//   online<TAB>host:port<TAB>refresh token   the online server's session token
+// No password is kept. Log out (or Stay logged in: off) deletes the file.
+// ---------------------------------------------------------------------------
+std::string autologinPath() { return dataDir() + "/autologin.txt"; }
+
+std::string localLoginProof(const Account& a) { return sha256Hex(a.salt + "|" + a.hash + "|stay-logged-in"); }
+
+std::vector<std::string> readAutologin() {
+    std::ifstream in(autologinPath());
+    std::string line;
+    std::getline(in, line);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    std::vector<std::string> f;
+    std::stringstream ss(line);
+    std::string field;
+    while (std::getline(ss, field, '\t')) f.push_back(field);
+    f.resize(3);
+    return f;
+}
+
+void forgetLogin() { std::remove(autologinPath().c_str()); }
+
+bool loginRemembered(Profile& prof) {
+    auto f = readAutologin();
+    if (prof.guest) return false;
+    if (prof.onlineAcct) return f[0] == "online" && f[1] == prof.online.serverLabel();
+    std::string a = f[1], b = prof.name;
+    for (auto& ch : a) ch = char(std::tolower((unsigned char)ch));
+    for (auto& ch : b) ch = char(std::tolower((unsigned char)ch));
+    return f[0] == "local" && a == b;
+}
+
+void rememberLogin(Profile& prof) {
+    std::string line;
+    if (prof.onlineAcct) {
+        std::string token = prof.online.refreshToken();
+        if (token.empty()) return;
+        line = "online\t" + prof.online.serverLabel() + "\t" + token;
+    } else if (const Account* a = prof.store.get(prof.name)) {
+        line = "local\t" + a->name + "\t" + localLoginProof(*a);
+    } else {
+        return;
+    }
+    makeDirs(dataDir());
+    std::string path = autologinPath(), tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        out << line << "\n";
+        if (!out) return;
+    }
+#if !defined(_WIN32)
+    chmod(tmp.c_str(), 0600);  // only this user can read the session token
+#endif
+    std::remove(path.c_str());
+    std::rename(tmp.c_str(), path.c_str());
+}
+
+// After a login: offer to stay logged in.
+void offerStayLoggedIn(Profile& prof) {
+    if (Menu::choose(tr("Stay logged in on this computer?"), {tr("Yes"), tr("No")}, 0,
+                     {tr("the game logs you in when it starts"), tr("ask for the password every time")}) == 0)
+        rememberLogin(prof);
+    else
+        forgetLogin();
+}
+
+// When the game starts.
+void autoLogin(Profile& prof) {
+    auto f = readAutologin();
+    if (f[0] == "local") {
+        const Account* a = prof.store.get(f[1]);
+        if (!a || f[2].empty() || f[2] != localLoginProof(*a)) { forgetLogin(); return; }  // password changed or account gone
+        prof.name = a->name;
+        prof.guest = false;
+        prof.onlineAcct = false;
+        prof.pending = Stats();
+    } else if (f[0] == "online") {
+        OnlineServer server = loadOnlineServer();
+        if (!server.on() || server.label() != f[1] || f[2].empty()) return;  // another server now: keep it for later
+        Menu::busy(trf("Logging in to {0}...", {server.label()}));
+        std::string err;
+        Online::Result r = prof.online.resume(server, f[2], err);
+        if (r == Online::REFUSED) { forgetLogin(); Menu::tell(err); return; }
+        if (r != Online::OK) { Menu::tell(trf("Could not log you in: {0}", {err})); return; }  // offline: try again next time
+        prof.name = prof.online.displayName();
+        prof.guest = false;
+        prof.onlineAcct = true;
+        prof.pending = Stats();
+        rememberLogin(prof);  // the server may have given a new token
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Export and import (.msacct files)
+// ---------------------------------------------------------------------------
+#if defined(__EMSCRIPTEN__)
+EM_JS(void, msDownload, (const char* name, const char* text), {
+    var blob = new Blob([UTF8ToString(text)], {type: 'text/plain'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = UTF8ToString(name);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function() { URL.revokeObjectURL(a.href); }, 10000);
+});
+EM_JS_DEPS(msPickFileDeps, "$stringToNewUTF8");
+// A small panel over the game with a file chooser (browsers only open one from a real click).
+EM_ASYNC_JS(char*, msPickFile, (const char* title, const char* cancelLabel), {
+    if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) {} }
+    var text = await new Promise(function(resolve) {
+        var box = document.createElement('div');
+        box.style.cssText = 'position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:#000a;font:16px system-ui,sans-serif;color:#eee';
+        var panel = document.createElement('div');
+        panel.style.cssText = 'background:#14121c;border:1px solid #ffcd5a;border-radius:10px;padding:22px;display:flex;flex-direction:column;gap:14px;max-width:90vw';
+        var h = document.createElement('div');
+        h.textContent = UTF8ToString(title);
+        var input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.msacct,.txt';
+        var cancel = document.createElement('button');
+        cancel.textContent = UTF8ToString(cancelLabel);
+        cancel.style.cssText = 'font:15px system-ui,sans-serif;padding:6px 12px;align-self:flex-end';
+        panel.append(h, input, cancel);
+        box.append(panel);
+        document.body.append(box);
+        function done(t) { box.remove(); resolve(t); }
+        cancel.onclick = function() { done(null); };
+        input.onchange = function() {
+            var file = input.files[0];
+            if (!file || file.size > 1000000) { done(null); return; }
+            file.text().then(done, function() { done(null); });
+        };
+    });
+    return text === null ? 0 : stringToNewUTF8(text);
+});
+#endif
+
+std::string userFolder(const char* sub) {
+#if defined(_WIN32)
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    std::string h = home ? home : ".";
+    return sub ? h + "/" + sub : h;
+}
+
+bool isDir(const std::string& p) {
+    std::error_code ec;
+    return std::filesystem::is_directory(p, ec);
+}
+
+// Saves the file where people look for it: Documents (or the home folder).
+// In the browser it is downloaded. Fills where with what to tell the player.
+bool saveAccountFile(const AccountFile& f, std::string& where) {
+    std::string name = "MartianSeas-" + f.account.name + ".msacct";
+    std::string text = writeAccountFile(f);
+#if defined(__EMSCRIPTEN__)
+    msDownload(name.c_str(), text.c_str());
+    where = trf("your downloads, as {0}", {name});
+    return true;
+#else
+    std::string dir = isDir(userFolder("Documents")) ? userFolder("Documents") : userFolder(nullptr);
+    std::string path = dir + "/" + name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+    if (!out) { where = trf("could not write {0}", {path}); return false; }
+    where = path;
+    return true;
+#endif
+}
+
+// Lets the player pick an export file. Returns false if they went back.
+bool pickAccountFile(AccountFile& f) {
+    std::string text, err;
+#if defined(__EMSCRIPTEN__)
+    char* got = msPickFile(tr("Choose a Martian Seas account file (.msacct)"), tr("Cancel"));
+    if (!got) return false;
+    text = got;
+    free(got);
+#else
+    // Files in the usual places, newest first, then "type a path".
+    std::vector<std::pair<std::filesystem::file_time_type, std::string>> found;
+    std::set<std::string> seen;
+    for (const char* sub : {"Documents", "Downloads", "Desktop", (const char*)nullptr}) {
+        std::error_code ec;
+        std::string dir = userFolder(sub);
+        if (!isDir(dir)) continue;
+        for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            if (it->path().extension() != ".msacct") continue;
+            std::string p = it->path().string();
+            if (!seen.insert(p).second) continue;
+            std::error_code e2;
+            found.push_back({std::filesystem::last_write_time(it->path(), e2), p});
+        }
+    }
+    std::sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    if (found.size() > 8) found.resize(8);
+    std::vector<std::string> items, notes;
+    for (auto& fp : found) {
+        items.push_back(std::filesystem::path(fp.second).filename().string());
+        notes.push_back(std::filesystem::path(fp.second).parent_path().string());
+    }
+    items.push_back(tr("Type the file's path"));
+    items.push_back(tr("Back"));
+    int c = Menu::choose(tr("Choose an account file (.msacct)"), items, 0, notes);
+    if (c < 0 || c == int(items.size()) - 1) return false;
+    std::string path;
+    if (c < int(found.size())) path = found[size_t(c)].second;
+    else if (!Menu::ask(tr("Path of the account file"), path, false, 400) || path.empty()) return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { Menu::tell(trf("could not read {0}", {path})); return false; }
+    std::stringstream ss;
+    ss << in.rdbuf();
+    text = ss.str();
+#endif
+    if (!readAccountFile(text, f, err)) { Menu::tell(err); return false; }
+    return true;
+}
+
+void exportLocalAccount(Profile& prof) {
+    prof.save();
+    const Account* a = prof.store.get(prof.name);
+    if (!a) { Menu::tell(tr("Could not read your account.")); return; }
+    AccountFile f;
+    f.id = randomHex(16);
+    f.source = "local";
+    f.account = *a;
+    std::string where;
+    if (saveAccountFile(f, where))
+        Menu::show({tr("Account exported"), trf("Saved to {0}", {where}),
+                    tr("On the other computer: Log in -> Import an account from a file."),
+                    tr("It opens with the same password. Keep the file private.")});
+    else
+        Menu::tell(where);
+}
+
+void exportOnlineAccount(Profile& prof) {
+    prof.save();
+    Menu::busy(tr("Loading your stats..."));
+    Stats s;
+    std::string err;
+    if (!prof.online.fetchStats(s, err)) { Menu::tell(err); return; }
+    AccountFile f;
+    f.id = randomHex(16);
+    f.source = "online " + prof.online.serverLabel();
+    f.account.name = prof.name;
+    f.account.stats = s;
+    std::string where;
+    if (saveAccountFile(f, where))
+        Menu::show({tr("Stats exported"), trf("Saved to {0}", {where}),
+                    tr("Import it as an account on a computer that can't reach the server,"),
+                    tr("or add it to an account on another online server.")});
+    else
+        Menu::tell(where);
+}
+
+// Logged out: the file becomes (or updates) an account on this computer, and logs in to it.
+bool importAccountToComputer(Profile& prof) {
+    AccountFile f;
+    if (!pickAccountFile(f)) return false;
+    Account in = f.account;
+    const Account* here = prof.store.get(in.name);
+    std::string pw, again, err;
+    if (f.hasPassword()) {
+        if (!Menu::ask(trf("Password of {0}", {in.name}), pw, true)) return false;
+        if (!passwordMatches(in, pw)) { Menu::tell(tr("Wrong password.")); return false; }
+    }
+    if (here) {
+        // Already on this computer: its stats are brought up to date, its password stays.
+        if (!passwordMatches(*here, pw)) {
+            std::string pw2;
+            if (!Menu::ask(trf("Password of {0} on this computer", {here->name}), pw2, true)) return false;
+            if (!passwordMatches(*here, pw2)) { Menu::tell(tr("Wrong password.")); return false; }
+        }
+    } else if (!f.hasPassword()) {
+        // Stats of an online account: it needs a password here.
+        if (!Menu::ask(trf("Pick a password for {0} on this computer", {in.name}), pw, true) ||
+            !Menu::ask(tr("Type the password again"), again, true))
+            return false;
+        if (pw != again) { Menu::tell(tr("The passwords did not match.")); return false; }
+        if (pw.size() < 4) { Menu::tell(tr("Password must be at least 4 characters.")); return false; }
+        setPassword(in, pw);
+    }
+    if (!prof.store.importAccount(in, err)) { Menu::tell(err); return false; }
+    if (prof.onlineAcct) prof.online.logout();
+    prof.name = prof.store.canonicalName(in.name);
+    prof.guest = false;
+    prof.onlineAcct = false;
+    prof.pending = Stats();
+    Menu::tell(here ? trf("Updated {0} with the stats from the file.", {prof.name}) : trf("Imported {0}. Welcome back!", {prof.name}));
+    return true;
+}
+
+// Logged in online: adds a file's stats to the online account, once per file.
+void importFileToOnline(Profile& prof) {
+    AccountFile f;
+    if (!pickAccountFile(f)) return;
+    std::string lname = f.account.name;
+    for (auto& ch : lname) ch = char(std::tolower((unsigned char)ch));
+    if (f.source == "online " + prof.online.serverLabel() && lname == prof.online.username()) {
+        Menu::tell(tr("Those stats came from this account: they are already in it."));
+        return;
+    }
+    std::string mark = prof.online.serverLabel() + "\t" + prof.online.username() + "\tfile:" + f.id;
+    {
+        std::ifstream in(importedPath());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == mark) { Menu::tell(trf("The stats of {0} were already added.", {f.account.name})); return; }
+        }
+    }
+    if (f.hasPassword()) {
+        std::string pw;
+        if (!Menu::ask(trf("Password of {0}", {f.account.name}), pw, true)) return;
+        if (!passwordMatches(f.account, pw)) { Menu::tell(tr("Wrong password.")); return; }
+    }
+    if (Menu::choose(trf("Add the stats of {0} to your online account?", {f.account.name}), {tr("Yes"), tr("No")}) != 0) return;
+    prof.online.queueStats(f.account.stats);
+    makeDirs(dataDir());
+    std::ofstream(importedPath(), std::ios::app) << mark << "\n";
+    Menu::tell(trf("Added the stats of {0} to your online account.", {f.account.name}));
+}
+
 // Log in, create an account, or play as a guest. Returns false to quit.
 bool welcome(Profile& prof) {
     for (;;) {
@@ -1913,19 +2255,30 @@ bool welcome(Profile& prof) {
             // Two kinds of account: kept on the online server, or kept on this computer.
             int k = Menu::choose(tr("Log in to keep your stats"),
                                  {tr("Log in online"), tr("Create an online account"), tr("Log in on this computer"),
-                                  tr("Create an account on this computer"), tr("Play as guest"), tr("Back")},
+                                  tr("Create an account on this computer"), tr("Import an account from a file"), tr("Play as guest"), tr("Back")},
                                  0,
                                  {trf("stats kept on {0}", {server.label()}), trf("stats kept on {0}", {server.label()}),
-                                  tr("stats kept on this computer only"), tr("stats kept on this computer only"), "", ""});
-            if (k < 0 || k == 5) return false;
-            if (k == 4) { prof.becomeGuest(); return true; }
+                                  tr("stats kept on this computer only"), tr("stats kept on this computer only"),
+                                  tr("exported from another computer"), "", ""});
+            if (k < 0 || k == 6) return false;
+            if (k == 5) { forgetLogin(); prof.becomeGuest(); return true; }
+            if (k == 4) {
+                if (importAccountToComputer(prof)) { offerStayLoggedIn(prof); return true; }
+                continue;
+            }
             c = k % 2;
             useOnline = k < 2;
         } else {
-            c = Menu::choose(tr("Log in to keep your stats"), {tr("Log in"), tr("Create account"), tr("Play as guest"), tr("Back")}, 0,
-                             {tr("accounts are kept on this computer"), tr("accounts are kept on this computer"), "", ""});
-            if (c < 0 || c == 3) return false;
-            if (c == 2) { prof.becomeGuest(); return true; }
+            c = Menu::choose(tr("Log in to keep your stats"),
+                             {tr("Log in"), tr("Create account"), tr("Import an account from a file"), tr("Play as guest"), tr("Back")}, 0,
+                             {tr("accounts are kept on this computer"), tr("accounts are kept on this computer"),
+                              tr("exported from another computer"), "", ""});
+            if (c < 0 || c == 4) return false;
+            if (c == 3) { forgetLogin(); prof.becomeGuest(); return true; }
+            if (c == 2) {
+                if (importAccountToComputer(prof)) { offerStayLoggedIn(prof); return true; }
+                continue;
+            }
         }
         std::string name, pw, pw2, err;
         if (!Menu::ask(tr(c == 0 ? "Account name" : "Pick an account name (3-12 letters, numbers, _ -)"), name)) continue;
@@ -1950,6 +2303,7 @@ bool welcome(Profile& prof) {
                                      {tr("Yes"), tr("No")}) == 0)
                         importLocalStats(prof, name);
                 }
+                offerStayLoggedIn(prof);
                 return true;
             }
             Menu::tell(err);
@@ -1968,15 +2322,21 @@ bool welcome(Profile& prof) {
         prof.guest = false;
         prof.onlineAcct = false;
         prof.pending = Stats();
+        offerStayLoggedIn(prof);
         return true;
     }
 }
 
 bool onlineAccountMenu(Profile& prof) {
     for (;;) {
+        bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0} (online, {1})", {prof.name, prof.online.serverLabel()}),
-                             {tr("My stats"), tr("Change password"), tr("Add stats from this computer"), tr("Log out"), tr("Delete account"), tr("Back")});
-        if (c < 0 || c == 5) return true;
+                             {tr("My stats"), tr("Change password"), tr("Add stats from this computer"), tr("Log out"), tr("Delete account"),
+                              opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Add stats from a file"), tr("Back")});
+        if (c < 0 || c == 8) return true;
+        if (c == 5) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
+        if (c == 6) { exportOnlineAccount(prof); continue; }
+        if (c == 7) { importFileToOnline(prof); continue; }
         std::string err;
         if (c == 0) {
             prof.save();
@@ -1996,6 +2356,7 @@ bool onlineAccountMenu(Profile& prof) {
             importLocalStats(prof, "");
         } else if (c == 3) {
             prof.save();
+            forgetLogin();
             Menu::busy(tr("Saving..."));
             return false;
         } else if (c == 4) {
@@ -2003,6 +2364,7 @@ bool onlineAccountMenu(Profile& prof) {
             if (!Menu::ask(trf("Type your password to delete {0} for good", {prof.name}), pw, true)) continue;
             Menu::busy(tr("Deleting..."));
             if (!prof.online.remove(pw, err)) { Menu::tell(err); continue; }
+            forgetLogin();
             prof.pending = Stats();
             Menu::tell(tr("Account deleted."));
             return false;
@@ -2018,8 +2380,12 @@ bool accountMenu(Profile& prof) {
     }
     if (prof.onlineAcct) return onlineAccountMenu(prof);
     for (;;) {
-        int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"), tr("Back")});
-        if (c < 0 || c == 4) return true;
+        bool stay = loginRemembered(prof);
+        int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"),
+                                                               opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Back")});
+        if (c < 0 || c == 6) return true;
+        if (c == 4) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
+        if (c == 5) { exportLocalAccount(prof); continue; }
         std::string err;
         if (c == 0) {
             prof.save();
@@ -2032,14 +2398,18 @@ bool accountMenu(Profile& prof) {
                 !Menu::ask(tr("New password again"), again, true))
                 continue;
             if (newPw != again) { Menu::tell(tr("The new passwords did not match.")); continue; }
-            Menu::tell(prof.store.changePassword(prof.name, oldPw, newPw, err) ? std::string(tr("Password changed.")) : err);
+            bool ok = prof.store.changePassword(prof.name, oldPw, newPw, err);
+            if (ok && stay) rememberLogin(prof);  // the old proof ends with the old password
+            Menu::tell(ok ? std::string(tr("Password changed.")) : err);
         } else if (c == 2) {
             prof.save();
+            forgetLogin();
             return false;
         } else if (c == 3) {
             std::string pw;
             if (!Menu::ask(trf("Type your password to delete {0} for good", {prof.name}), pw, true)) continue;
             if (!prof.store.remove(prof.name, pw, err)) { Menu::tell(err); continue; }
+            forgetLogin();
             prof.pending = Stats();
             Menu::tell(tr("Account deleted."));
             return false;
@@ -2255,6 +2625,7 @@ int runGame(const std::string& ownerAccount) {
         Online online;
         Profile prof(store, online);
         prof.ownerAccount = ownerAccount;
+        autoLogin(prof);  // "Stay logged in"
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
         const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS)};
@@ -2305,6 +2676,7 @@ int runGame(const std::string& ownerAccount) {
             }
         }
         prof.save();
+        if (prof.onlineAcct && loginRemembered(prof)) rememberLogin(prof);  // keep the newest session token
         gBack = nullptr;
     }
     gfx.unload();

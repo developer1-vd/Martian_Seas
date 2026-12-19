@@ -195,6 +195,99 @@ std::string sha256Hex(const std::string& data) {
     return hex(out, 32);
 }
 
+bool passwordMatches(const Account& a, const std::string& password) {
+    return !a.hash.empty() && sameHash(a.hash, hashPassword(a.salt, password));
+}
+
+void setPassword(Account& a, const std::string& password) {
+    a.salt = newSalt();
+    a.hash = hashPassword(a.salt, password);
+}
+
+std::string randomHex(int bytes) {
+    std::string s;
+    while (int(s.size()) < bytes * 2) s += newSalt();
+    return s.substr(0, size_t(bytes) * 2);
+}
+
+void mergeStatsMax(Stats& into, const Stats& from) {
+    into.kills = std::max(into.kills, from.kills);
+    into.deaths = std::max(into.deaths, from.deaths);
+    into.matches = std::max(into.matches, from.matches);
+    into.wins = std::max(into.wins, from.wins);
+    into.playSeconds = std::max(into.playSeconds, from.playSeconds);
+    into.landmarks.insert(from.landmarks.begin(), from.landmarks.end());
+    into.planets.insert(from.planets.begin(), from.planets.end());
+}
+
+// ---------------------------------------------------------------------------
+// Export files
+// ---------------------------------------------------------------------------
+namespace {
+const char* kFileMagic = "martian-seas-account\t1";
+bool plainField(const std::string& s) { return s.find_first_of("\t\r\n") == std::string::npos; }
+}  // namespace
+
+std::string writeAccountFile(const AccountFile& f) {
+    const Account& a = f.account;
+    char nums[160];
+    std::snprintf(nums, sizeof nums, "%ld\t%ld\t%ld\t%ld\t%.0f", a.stats.kills, a.stats.deaths, a.stats.matches, a.stats.wins,
+                  a.stats.playSeconds);
+    std::string out = std::string(kFileMagic) + "\n";
+    out += "# A Martian Seas account. Import it from the game's account menu on another computer.\n";
+    out += "id\t" + f.id + "\n";
+    out += "source\t" + f.source + "\n";
+    out += "name\t" + a.name + "\n";
+    if (!a.hash.empty()) out += "password\t" + a.salt + "\t" + a.hash + "\n";
+    out += std::string("stats\t") + nums + "\n";
+    out += "landmarks\t" + joinSet(a.stats.landmarks) + "\n";
+    out += "planets\t" + joinSet(a.stats.planets) + "\n";
+    return out;
+}
+
+bool readAccountFile(const std::string& text, AccountFile& out, std::string& err) {
+    out = AccountFile();
+    std::stringstream in(text);
+    std::string line;
+    bool magic = false, haveStats = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        if (!magic) {
+            if (line != kFileMagic) break;
+            magic = true;
+            continue;
+        }
+        std::vector<std::string> f;
+        std::stringstream ss(line);
+        std::string field;
+        while (std::getline(ss, field, '\t')) f.push_back(field);
+        if (f.empty()) continue;
+        f.resize(8);
+        Account& a = out.account;
+        if (f[0] == "id") out.id = f[1];
+        else if (f[0] == "source") out.source = f[1];
+        else if (f[0] == "name") a.name = f[1];
+        else if (f[0] == "password") { a.salt = f[1]; a.hash = f[2]; }
+        else if (f[0] == "stats") {
+            a.stats.kills = std::max(0L, std::atol(f[1].c_str()));
+            a.stats.deaths = std::max(0L, std::atol(f[2].c_str()));
+            a.stats.matches = std::max(0L, std::atol(f[3].c_str()));
+            a.stats.wins = std::max(0L, std::atol(f[4].c_str()));
+            a.stats.playSeconds = std::max(0.0, std::atof(f[5].c_str()));
+            haveStats = true;
+        } else if (f[0] == "landmarks") a.stats.landmarks = splitSet(f[1]);
+        else if (f[0] == "planets") a.stats.planets = splitSet(f[1]);
+    }
+    std::string nameErr;
+    if (!magic || !haveStats || out.id.empty() || !validAccountName(out.account.name, nameErr) ||
+        (out.account.hash.empty() != out.account.salt.empty()) || !plainField(out.id)) {
+        err = tr("That file is not a Martian Seas account file.");
+        return false;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
@@ -340,6 +433,19 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     a->stats.playSeconds += d.playSeconds;
     a->stats.landmarks.insert(d.landmarks.begin(), d.landmarks.end());
     a->stats.planets.insert(d.planets.begin(), d.planets.end());
+    return save(err);
+}
+
+bool AccountStore::importAccount(const Account& in, std::string& err) {
+    if (!validAccountName(in.name, err)) return false;
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    if (Account* a = find(in.name)) {
+        mergeStatsMax(a->stats, in.stats);
+    } else {
+        if (in.hash.empty()) { err = tr("Account not found."); return false; }
+        accounts_.push_back(in);
+    }
     return save(err);
 }
 

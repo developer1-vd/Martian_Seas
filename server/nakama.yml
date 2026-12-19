@@ -5,7 +5,7 @@ logger:
   level: INFO
 session:
   # Players stay logged in for 2 hours; the game renews the session itself
-  # within 30 days using the refresh token.
+  # within 30 days using the refresh token, which "Stay logged in" also keeps.
   token_expiry_sec: 7200
   refresh_token_expiry_sec: 2592000
 socket:

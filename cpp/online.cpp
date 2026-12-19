@@ -204,7 +204,7 @@ Online::Result Online::call(const std::string& method, const std::string& path, 
     return REFUSED;
 }
 
-bool Online::refreshSession() {
+bool Online::refreshSession(bool* reached) {
     OnlineServer server;
     std::string refresh;
     {
@@ -217,9 +217,10 @@ bool Online::refreshSession() {
     std::string err;
     if (!netHttp(server.host, server.port, "POST", "/v2/account/session/refresh",
                  {"Content-Type: application/json", "Authorization: Basic " + base64(server.key + ":")},
-                 "{\"token\":" + jsonQuote(refresh) + "}", http, err) ||
-        http.status != 200)
+                 "{\"token\":" + jsonQuote(refresh) + "}", http, err))
         return false;
+    if (reached) *reached = true;
+    if (http.status != 200) return false;
     Json j;
     if (!Json::parse(http.body, j) || j["token"].text().empty()) return false;
     std::lock_guard<std::mutex> g(m_);
@@ -265,17 +266,62 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
         std::string e;
         call("PUT", "/v2/account", "{\"display_name\":" + jsonQuote(name) + "}", true, ignore, e);
     }
+    return loadAccount(err);
+}
+
+Online::Result Online::loadAccount(std::string& err) {
     Reply acct;
-    res = call("GET", "/v2/account", "", true, acct, err);
+    Result res = call("GET", "/v2/account", "", true, acct, err);
     if (res != OK) return res;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        userId_ = acct.json["user"]["id"].text();
-        username_ = acct.json["user"]["username"].text(user);
-        display_ = acct.json["user"]["display_name"].text(username_);
-        if (display_.empty()) display_ = username_;
+    std::lock_guard<std::mutex> g(m_);
+    userId_ = acct.json["user"]["id"].text();
+    username_ = acct.json["user"]["username"].text();
+    display_ = acct.json["user"]["display_name"].text(username_);
+    if (display_.empty()) display_ = username_;
+    if (userId_.empty() || username_.empty()) {
+        token_.clear();
+        err = tr("Your online session has ended. Log in again.");
+        return REFUSED;
     }
     return OK;
+}
+
+Online::Result Online::resume(const OnlineServer& server, const std::string& refreshToken, std::string& err) {
+    stopWorker();
+    Result res;
+    {
+        std::lock_guard<std::mutex> calls(callM_);
+        {
+            std::lock_guard<std::mutex> g(m_);
+            server_ = server;
+            token_.clear();
+            refresh_ = refreshToken;
+        }
+        bool reached = false;
+        if (!refreshSession(&reached)) {
+            std::lock_guard<std::mutex> g(m_);
+            refresh_.clear();
+            if (!reached) {
+                err = trf("Could not reach the online server {0}", {server.label()});
+                return UNREACHABLE;
+            }
+            err = tr("Your online session has ended. Log in again.");
+            return REFUSED;
+        }
+        res = loadAccount(err);
+    }
+    if (res == OK) startWorker();
+    else {
+        std::lock_guard<std::mutex> g(m_);
+        token_.clear();
+        refresh_.clear();
+    }
+    return res;
+}
+
+std::string Online::refreshToken() const {
+    std::lock_guard<std::mutex> g(m_);
+    return refresh_;
 }
 
 Online::Result Online::create(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err) {

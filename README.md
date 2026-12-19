@@ -307,6 +307,34 @@ In multiplayer, your stats go to the account you're logged into on your own
 computer. Accounts aren't shared between computers, so another player could
 use the same name as you, unless you all use online accounts (below).
 
+### Stay logged in
+
+After you log in, the game asks **Stay logged in on this computer?** Say yes and
+it logs you in by itself the next time it starts. It keeps no password: for an
+account on this computer it keeps a code made from the password's hash (so
+changing the password ends it), and for an online account the server's
+session token (with the server in `server/` it lasts 30 days; after that
+you type the password once more). Turn it off with Account → *Stay logged in*, or log
+out. The saved login is `autologin.txt` in the accounts folder.
+
+### Moving an account to another computer
+
+Account → **Export to a file** saves `MartianSeas-<name>.msacct` in your
+Documents folder (the browser demo downloads it). On the other computer pick
+**Log in → Import an account from a file**: the game lists `.msacct` files in
+Documents, Downloads, Desktop and your home folder, or you can type a path.
+
+- An account from this computer's file opens with **the same password**. Keep
+  the file to yourself: it holds the password's salted hash.
+- If the other computer already has an account with that name, you type its
+  password too, and it keeps the larger of each stat and every discovery from
+  both, so importing the same file twice changes nothing.
+- An **online** account's file has only its stats (the account stays on the
+  server). Import it as an account on a computer that can't reach the server
+  (you pick a password for it there), or add it to an account on another
+  server with Account → **Add stats from a file**. Each file is added to an
+  online account only once.
+
 ### Online accounts
 
 With an online server, one account works on every computer: log in on Windows,
@@ -336,8 +364,9 @@ need at least 8 characters.
   offers to add the stats of a same-named account on this computer.
   Account → *Add stats from this computer* does the same later, once per
   computer account.
-- **Account menu**: My stats, Change password, Log out and Delete account all
-  work on the online account. Deleting removes it and its stats from the
+- **Account menu**: My stats, Change password, Log out, Delete account, Stay
+  logged in and Export to a file all work on the online account, and *Add
+  stats from a file* adds an exported account's stats to it. Deleting removes it and its stats from the
   server for good.
 - **When the server can't be reached**: logging in offers an account on this
   computer instead. Stats earned while the server is away are kept on this

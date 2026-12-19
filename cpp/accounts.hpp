@@ -30,6 +30,11 @@ public:
     bool changePassword(const std::string& name, const std::string& oldPw, const std::string& newPw, std::string& err);
     bool remove(const std::string& name, const std::string& password, std::string& err);
     bool addStats(const std::string& name, const Stats& delta, std::string& err);
+    // Adds an account read from an export file, keeping its password. If one with
+    // that name is already here, its stats become the larger of the two (so
+    // importing the same file twice changes nothing) and its password stays.
+    // The caller checks the passwords first.
+    bool importAccount(const Account& a, std::string& err);
 
     // Latest saved copy (nullptr if there is none). Valid until the next call.
     const Account* get(const std::string& name);
@@ -46,6 +51,23 @@ private:
 };
 
 std::string sha256Hex(const std::string& data);
+bool passwordMatches(const Account& a, const std::string& password);
+void setPassword(Account& a, const std::string& password);  // new salt and hash
+std::string randomHex(int bytes);
+// Keeps the larger count of each and both sets of discoveries.
+void mergeStatsMax(Stats& into, const Stats& from);
+
+// Export files (.msacct): an account to carry to another computer. A local
+// account keeps its salted password hash, so it opens with the same password;
+// an online account's file has only its stats.
+struct AccountFile {
+    std::string id;      // random, so a file is only added once to an online account
+    std::string source;  // "local", or "online <server>"
+    Account account;     // salt and hash empty for an online account
+    bool hasPassword() const { return !account.hash.empty(); }
+};
+std::string writeAccountFile(const AccountFile& f);
+bool readAccountFile(const std::string& text, AccountFile& out, std::string& err);
 // 3-12 letters, numbers, _ and -, and not a reserved name. Fills err if not.
 bool validAccountName(const std::string& name, std::string& err);
 

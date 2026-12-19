@@ -42,6 +42,11 @@ public:
 
     Result create(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err);
     Result login(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err);
+    // Logs back in with a refresh token saved by "Stay logged in", without the
+    // password. REFUSED means the token is no good any more (ran out, password
+    // changed, account deleted); UNREACHABLE that the server did not answer.
+    Result resume(const OnlineServer& server, const std::string& refreshToken, std::string& err);
+    std::string refreshToken() const;  // the session's current one, for "Stay logged in"
     void logout();  // sends any stats still waiting first (for a few seconds at most)
 
     bool loggedIn() const;
@@ -75,7 +80,8 @@ private:
                         std::string& err);
     Result call(const std::string& method, const std::string& path, const std::string& body, bool asUser, Reply& r,
                 std::string& err);
-    bool refreshSession();
+    bool refreshSession(bool* reached = nullptr);
+    Result loadAccount(std::string& err);
     bool readStats(Stats& out, std::string& version, std::string& err);
     bool sendStats(const Stats& delta, std::string& err);
     void startWorker();
