@@ -239,10 +239,10 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
         return;
     }
     // bump height in world units, by material
-    float b = tex.id == sand.id ? 0.025f : tex.id == ice.id ? 0.02f : tex.id == cliff.id ? 0.09f : tex.id == rock.id ? 0.07f : tex.id == metal.id ? 0.01f
+    float b = (tex.id == sand.id || (alien.id && tex.id == alien.id)) ? 0.025f : tex.id == ice.id ? 0.02f : tex.id == cliff.id ? 0.09f : tex.id == rock.id ? 0.07f : tex.id == metal.id ? 0.01f
               : tex.id == glass.id ? 0.0f : 0.04f;
     float spec = tex.id == metal.id ? 0.4f : tex.id == ice.id ? 0.45f : tex.id == glass.id ? 0.85f : 0.08f;
-    float ao = (contactOK_ && tex.id != sand.id && tex.id != ice.id) ? 1.0f : 0.0f;
+    float ao = (contactOK_ && tex.id != sand.id && tex.id != ice.id && !(alien.id && tex.id == alien.id)) ? 1.0f : 0.0f;
     vkr::Push p = push(t, c);
     p.p0[0] = emissive;
     p.p0[1] = spec;

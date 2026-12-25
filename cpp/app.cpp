@@ -52,6 +52,7 @@ struct Settings {
     bool chatOn = true;        // multiplayer text chat
     bool voiceOn = true;       // multiplayer voice chat (hold Q)
     float voiceVolume = 1.0f;  // others' voices, 0..2
+    int doom = 1;              // doomsday rocket: 0 never, 1 sometimes, 2 often
 } settings;
 
 // ---------------------------------------------------------------------------
@@ -698,7 +699,7 @@ struct Hud {
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
             s = trf("Standing {0}", {std::to_string(standing)});
         }
-        std::string head = std::string(modeName(w.mode)) + "    " + s + "    " + mmss(w.timeLeft) + "    K " +
+        std::string head = std::string(modeName(w.mode)) + (w.globe.mars() ? "" : " - " + w.globe.name) + "    " + s + "    " + mmss(w.timeLeft) + "    K " +
                            std::to_string(me.kills) + "  D " + std::to_string(me.deaths);
         float tw = gfx.textWidth(head, 28, true);
         rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
@@ -797,9 +798,10 @@ struct Hud {
         float tod = std::fmod(w.clock / 240.0f + 0.25f, 1.0f) * 24;
         char clock[16];
         std::snprintf(clock, sizeof clock, "%02d:%02d", int(tod), int(std::fmod(tod, 1.0f) * 60));
-        std::string buf = std::string(tr("Explore Mars")) + "    " +
+        std::string day = std::to_string(int(w.clock / 240) + 1);
+        std::string buf = (w.globe.mars() ? std::string(tr("Explore Mars")) : trf("Explore {0}", {w.globe.name})) + "    " +
                           trf("Discovered {0}/{1}", {std::to_string(w.foundCount()), std::to_string(w.landmarks.size())}) + "    " +
-                          trf("Sol {0}", {std::to_string(int(w.clock / 240) + 1)}) + "  " + clock;
+                          (w.globe.mars() ? trf("Sol {0}", {day}) : trf("Day {0}", {day})) + "  " + clock;
         float tw = gfx.textWidth(buf, 28, true);
         rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
         gfx.textCentered(buf, RW() / 2, 28, 28, kText, true);
@@ -1271,6 +1273,13 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     BeginDrawing();
     ClearBackground(BLACK);
     gfx.present();
+    if (w.doomT > World::kDoomBlow - 0.1f) {  // the blast's flash, and the white-out as Mars goes
+        float f = std::max(0.0f, 1 - (w.doomT - World::kDoomBlow) / 1.2f);
+        float end = std::clamp((w.doomT - (World::kDoomEnd - 2.5f)) / 2.5f, 0.0f, 1.0f);
+        if (w.doomDone) end = std::max(0.0f, 1 - (w.doomT - World::kDoomEnd) / 3);
+        float a = std::max(f, end);
+        if (a > 0) DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), fade({255, 236, 205, 255}, a));
+    }
     const Player& me = w.players[size_t(myId)];
     hud.nameTags(w, sv.camera, viewId);
     hud.minimap(w, sv, viewId, yaw);
@@ -1347,7 +1356,20 @@ void loadingFrame(const std::string& what) {
 struct Where {
     int site = -1;
     float lat = 0, lon = 0;
+    Globe globe;  // Mars unless you pick (or land on) another world
 };
+
+// One trip through a solar system: you keep the same system while you hop
+// between Explore Space and the worlds you land on.
+struct Trip {
+    uint32_t seed = 0;        // the solar system (0: make a new one)
+    Globe from;               // the world you last took off from
+    Where landing;            // where the ship came down
+    std::vector<std::string> found;
+    bool marsGone = false;    // the doomsday rocket got it
+    bool escaped = false;     // ... and you just got away from it
+};
+Trip gTrip;
 
 Where randomWhere() {
     // even over the globe: latitude from the arcsine of a uniform number
@@ -1356,6 +1378,34 @@ Where randomWhere() {
     wh.lat = std::round(std::asin(u) * 180 / PI * 10) / 10;
     wh.lon = GetRandomValue(-1800, 1799) / 10.0f;
     return wh;
+}
+
+// Another world: a moon of Mars or a planet nobody has named yet.
+bool pickOtherWorld(Where& out) {
+    struct W { int style; const char* label; } worlds[] = {
+        {GLOBE_MOON, "Phobos - the moon of Mars"},
+        {STYLE_ROCKY, "A rocky world"},
+        {STYLE_ICE, "A frozen world"},
+        {STYLE_LAVA, "A volcanic world"},
+        {STYLE_OCEAN, "A world of shallow seas"},
+    };
+    std::vector<std::string> items, notes;
+    std::vector<Globe> globes;
+    for (auto& w : worlds) {
+        Globe g = w.style == GLOBE_MOON ? Globe{GLOBE_MOON, 11, "Phobos"} : randomGlobe(w.style);
+        globes.push_back(g);
+        items.push_back(tr(w.label));
+        float gr = g.gravity() / kGravity;
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.1f", gr);
+        notes.push_back(w.style == GLOBE_MOON ? std::string(tr("tiny gravity, Mars hangs in the sky"))
+                                              : trf("{0} - gravity {1}x Mars", {g.name, buf}));
+    }
+    int c = Menu::choose(tr("Which world?"), items, 0, notes);
+    if (c < 0) return false;
+    out = randomWhere();
+    out.globe = globes[size_t(c)];
+    return true;
 }
 
 // Returns false if cancelled.
@@ -1367,23 +1417,30 @@ bool pickWhere(Where& out) {
     }
     items.push_back(tr("Anywhere - a random spot"));
     notes.push_back(tr("any latitude and longitude on the planet"));
-    int c = Menu::choose(tr("Where on Mars?"), items, 0, notes);
-    if (c < 0) return false;
-    if (c < kSiteCount) { out = Where{}; out.site = c; }
-    else out = randomWhere();
-    return true;
+    items.push_back(tr("Another world..."));
+    notes.push_back(tr("Phobos, or a planet from beyond Mars"));
+    while (true) {
+        int c = Menu::choose(tr("Where on Mars?"), items, 0, notes);
+        if (c < 0) return false;
+        if (c < kSiteCount) { out = Where{}; out.site = c; }
+        else if (c == kSiteCount) out = randomWhere();
+        else if (!pickOtherWorld(out)) continue;
+        return true;
+    }
 }
 
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
-    loadingFrame(tr(mode == Mode::Explore ? "Landing on Mars..." : "Building the arena..."));
+    loadingFrame(mode != Mode::Explore ? tr("Building the arena...") : where.globe.mars() ? tr("Landing on Mars...")
+                                                                                  : trf("Landing on {0}...", {where.globe.name}));
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
-    w.generate(seed, mode, where.site, where.lat, where.lon);
+    w.generate(seed, mode, where.site, where.lat, where.lon, where.globe);
     {
         std::string at = w.siteName;
         if (where.site >= 0) at += " (" + siteLabel(w.lat, w.lon) + ")";
         w.addFeed(trf(mode == Mode::Explore ? "Landed at {0} - {1}" : "Battle at {0} - {1}", {at, tr(w.style.blurb)}), 8);
     }
+    w.doomRate = settings.doom;
     w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
@@ -1490,7 +1547,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             if (id < 0) { r.conn.out += "FULL\n"; continue; }
                             r.conn.playerId = id;
                             r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + " " +
-                                          std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + "\n";
+                                          std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + " " +
+                                          std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
                             int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0;
@@ -1618,7 +1676,19 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             MenuTickScope scope([&](float mdt) { if (lfd >= 0) serve(mdt, false); });
             if (!commonKeys(hud, captured, false, players)) break;
         }
-        if (!typing && nearLander && (IsKeyPressed(KEY_U) || touch::pressed(touch::LAUNCH))) { result = Next::ToSpace; break; }
+        if (!typing && nearLander && (IsKeyPressed(KEY_U) || touch::pressed(touch::LAUNCH))) {
+            gTrip.from = w.globe;
+            result = Next::ToSpace;
+            break;
+        }
+        if (w.mode == Mode::Explore && w.doomDone && w.doomT > World::kDoomEnd + 1.5f) {
+            // Mars is gone: the lander's autopilot gets you off just in time
+            gTrip.from = Globe{};
+            gTrip.marsGone = true;
+            gTrip.escaped = true;
+            result = Next::ToSpace;
+            break;
+        }
 
         serve(dt, true);
         drawSurfaceFrame(sv, hud, w, 0, look, time, dt, netInfo, nearLander);
@@ -1646,6 +1716,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     uint32_t seed = 0;
     int mode = 0, site = 0;
     float lat = 0, lon = 0;
+    Globe globe;
     double deadline = GetTime() + 6;
     while (myId < 0) {
         netPump(conn);
@@ -1657,6 +1728,13 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
                 std::istringstream is(line.substr(6));
                 is >> myId >> seed >> mode;
                 if (!(is >> site >> lat >> lon)) { site = 0; lat = lon = 0; }  // an older host
+                int gs = GLOBE_MARS;
+                uint32_t gseed = 0;
+                if (is >> gs >> gseed) {  // another world (hosts from before 1.0.1 only know Mars)
+                    globe.style = std::clamp(gs, -1, int(GLOBE_MOON));
+                    globe.seed = gseed;
+                    globe.name = globeNameFor(globe.style, gseed);  // the name follows from the seed
+                }
                 break;
             }
         }
@@ -1668,7 +1746,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     }
 
     World w;
-    w.generate(seed, Mode(std::clamp(mode, 0, 2)), std::clamp(site, -1, kSiteCount - 1), lat, lon);
+    w.generate(seed, Mode(std::clamp(mode, 0, 2)), std::clamp(site, -1, kSiteCount - 1), lat, lon, globe);
     w.setupPlayers("x");
     SurfaceView sv;
     sv.build(w);
@@ -1781,9 +1859,23 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
 // ---------------------------------------------------------------------------
 // Explore Space
 // ---------------------------------------------------------------------------
-Next runSpace(Profile& prof) {
+Next runSpace(Profile& prof, bool fresh = false) {
     loadingFrame(tr("Generating the solar system..."));
-    Space s(uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff));
+    if (fresh || gTrip.seed == 0) {
+        gTrip = Trip{};
+        gTrip.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff) | 1;
+    }
+    Space s(gTrip.seed);
+    s.marsGone = gTrip.marsGone;
+    s.doomRate = settings.doom;
+    s.markFound(gTrip.found);
+    s.launchFrom(gTrip.from.mars() ? 0 : s.find(gTrip.from.style == GLOBE_MOON ? BODY_MOON : BODY_PLANET, gTrip.from.seed));
+    if (gTrip.escaped) {  // you watch it fall apart from the ship
+        gTrip.escaped = false;
+        s.shatterMars(4);
+        s.message = tr("Your lander blasted off just in time. Mars is gone...");
+        s.messageT = 7;
+    }
     SpaceView view;
     view.build(s);
     Hud hud;
@@ -1819,9 +1911,21 @@ Next runSpace(Profile& prof) {
         in.brake = IsKeyDown(KEY_SPACE) || touch::held(touch::BRAKE);
         in.assist = !IsKeyDown(KEY_LEFT_ALT);
         s.update(dt, in);
+        if (s.marsGone) gTrip.marsGone = true;
         prof.pending.playSeconds += dt;
         for (auto& n : s.foundNames()) prof.pending.planets.insert(n);
-        if (s.landed) { result = Next::ToMars; break; }
+        if (s.landed) {
+            const Body& b = s.bodies()[size_t(std::max(0, s.landedOn))];
+            Where wh;
+            wh.lat = std::round(s.landLat * 10) / 10;
+            wh.lon = std::round(s.landLon * 10) / 10;
+            if (b.kind == BODY_MOON) wh.globe = Globe{GLOBE_MOON, b.seed, b.name};
+            else if (b.kind == BODY_PLANET) wh.globe = Globe{b.style, b.seed, b.name};
+            gTrip.landing = wh;
+            gTrip.found = s.foundNames();
+            result = Next::ToMars;
+            break;
+        }
 
         view.render(s, settings.spaceCam, time, true, std::max(0.0f, in.thrust), dt);
         if (settings.autoQuality) gfx.adaptQuality(dt);
@@ -1856,7 +1960,7 @@ Next runSpace(Profile& prof) {
         }
         if (touch::active()) touch::draw();
         else
-            gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into Mars to land"),
+            gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into a planet or moon to land"),
                              RW() / 2, 1080 - 34, 20, kDim);
         hud.camToastDraw(dt);
         fpsCorner();
@@ -2453,6 +2557,7 @@ void settingsMenu() {
             opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
             opt("Show FPS", onOff(settings.showFps)),
             opt("Touch controls", touch::modeName(touch::mode)),
+            opt("Doomsday rocket", tr(settings.doom == 0 ? "never" : settings.doom == 1 ? "sometimes" : "often")),
             tr("Chat and voice"),
             opt("Online server", [] {
                 OnlineServer o = loadOnlineServer();
@@ -2460,10 +2565,10 @@ void settingsMenu() {
             }()),
             tr("Back"),
         };
-        if (kWebDemo) items.erase(items.begin() + 10, items.begin() + 12);  // no multiplayer in the browser demo
-        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 10 ? sel - 2 : sel);
-        if (kWebDemo && c >= 10) c += 2;
-        if (c < 0 || c == 12) return;
+        if (kWebDemo) items.erase(items.begin() + 11, items.begin() + 13);  // no multiplayer in the browser demo
+        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 11 ? sel - 2 : sel);
+        if (kWebDemo && c >= 11) c += 2;
+        if (c < 0 || c == 13) return;
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -2476,8 +2581,9 @@ void settingsMenu() {
             case 7: ToggleBorderlessWindowed(); break;
             case 8: settings.showFps = !settings.showFps; break;
             case 9: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
-            case 10: chatAndVoiceMenu(); break;
-            case 11: onlineServerMenu(); break;
+            case 10: settings.doom = (settings.doom + 1) % 3; break;
+            case 11: chatAndVoiceMenu(); break;
+            case 12: onlineServerMenu(); break;
         }
     }
 }
@@ -2639,15 +2745,33 @@ int runGame(const std::string& ownerAccount) {
         {
             Next next = Next::Menu;
             int sel = 0;
+            // For testing: MARTIAN_SEAS_START=mars|space|ffa|moon|rocky|ice|lava|ocean jumps straight in.
+            if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
+                std::string a = st;
+                Where wh = randomWhere();
+                int style = a == "moon" ? GLOBE_MOON : a == "rocky" ? STYLE_ROCKY : a == "ice" ? STYLE_ICE : a == "lava" ? STYLE_LAVA
+                          : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
+                if (a == "space") next = runSpace(prof, true);
+                else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
+                else if (a == "mars") next = runLocal(Mode::Explore, prof, -1, "", wh);
+                else if (style >= GLOBE_MARS) {
+                    wh.globe = style == GLOBE_MOON ? Globe{GLOBE_MOON, 11, "Phobos"} : randomGlobe(style);
+                    next = runLocal(Mode::Explore, prof, -1, "", wh);
+                }
+            }
             while (!gQuit) {
                 if (next == Next::ToSpace) { next = runSpace(prof); continue; }
-                if (next == Next::ToMars) { next = runLocal(Mode::Explore, prof, -1, tr("Touchdown on Mars!")); continue; }
+                if (next == Next::ToMars) {
+                    next = runLocal(Mode::Explore, prof, -1, trf("Touchdown on {0}!", {gTrip.landing.globe.name}), gTrip.landing);
+                    continue;
+                }
                 Start act = startScreen(prof, sel);
                 if (gQuit) break;
                 Where wh;
                 switch (act) {
                     case Start::FFA: case Start::TDM: case Start::LMS: {
                         Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : Mode::LMS;
+                        gTrip = Trip{};
                         if (pickWhere(wh)) next = runLocal(m, prof, -1, "", wh);
                         break;
                     }
@@ -2668,9 +2792,10 @@ int runGame(const std::string& ownerAccount) {
                         break;
                     }
                     case Start::Mars:
+                        gTrip = Trip{};
                         if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
                         break;
-                    case Start::Space: next = runSpace(prof); break;
+                    case Start::Space: next = runSpace(prof, true); break;
                     case Start::Account:
                         if (prof.guest) welcome(prof);
                         else if (!accountMenu(prof)) prof.becomeGuest();

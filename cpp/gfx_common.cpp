@@ -65,6 +65,14 @@ Color iceFn(float u, float v) {
     r += (196 * k - r) * dust; g += (140 * k - g) * dust; b += (112 * k - b) * dust;
     return rgba(int(std::min(255.f, r)), int(std::min(255.f, g)), int(std::min(255.f, b)));
 }
+// The sand pattern recoloured for another world.
+Color gAlienDark{60, 60, 60, 255}, gAlienLight{200, 200, 200, 255};
+Color alienFn(float u, float v) {
+    Color c = sandFn(u, v);
+    float k = std::clamp((c.r - 95) / 110.0f, 0.0f, 1.25f);
+    auto mix = [&](unsigned char a, unsigned char b) { return int(std::clamp(a + (b - a) * k, 0.0f, 255.0f)); };
+    return rgba(mix(gAlienDark.r, gAlienLight.r), mix(gAlienDark.g, gAlienLight.g), mix(gAlienDark.b, gAlienLight.b));
+}
 Color rockFn(float u, float v) {
     float n = tileNoise(u * 6, v * 6, 6, 6), c = tileNoise(u * 20, v * 20, 20, 2);
     float k = 0.55f + n * 0.6f;
@@ -306,6 +314,13 @@ Mesh buildBell() {
 
 }  // namespace
 
+void Gfx::makeAlienGround(Color dark, Color light) {
+    if (alien.id) UnloadTexture(alien);
+    gAlienDark = dark;
+    gAlienLight = light;
+    alien = finishTexture(makeImage(1024, 1024, alienFn), true);
+}
+
 Texture2D finishTexture(Image img, bool repeat) {
     Texture2D t = LoadTextureFromImage(img);
     UnloadImage(img);
@@ -379,6 +394,7 @@ void Gfx::loadCommon() {
 }
 
 void Gfx::unloadCommon() {
+    if (alien.id) UnloadTexture(alien);
     for (Texture2D* t : {&mars, &nebula, &sand, &ice, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
     for (Mesh* m : {&cube, &cubeSoft, &limb, &sharpCube, &cylinder, &sphere, &sphereLow, &capsule, &torus, &bell}) UnloadMesh(*m);
     UnloadFont(font); UnloadFont(bold);

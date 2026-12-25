@@ -40,7 +40,21 @@ public:
     void autopilot(float dt);  // slow orbit for the menu background
     void steer(float dyaw, float dpitch);  // mouse look
 
-    bool landed = false;  // flew into Mars
+    bool landed = false;  // flew into a world you can stand on
+    int landedOn = -1;    // which body
+    float landLat = 0, landLon = 0;  // where on it (degrees)
+    bool marsGone = false;           // blown apart by the doomsday rocket
+    // The doomsday rocket, seen from space: it climbs out of Mars and blows up.
+    static constexpr float kDoomBlow = 12;
+    int doomRate = 1;                // 0 never, 1 sometimes, 2 often
+    float doomT = -1;                // seconds since lift-off (-1: none)
+    float breakT = -1;               // seconds since Mars broke apart (-1: still whole)
+    V3 doomDir{0, 1, 0};             // where on Mars it lifted off
+    V3 doomPos() const;              // where the rocket is
+    void shatterMars(float since);   // Mars is rubble, and has been for `since` seconds
+    void launchFrom(int body);       // start next to this body (one you took off from)
+    int find(int kind, uint32_t seed) const;  // a body by kind and seed (-1: none)
+    void markFound(const std::vector<std::string>& names);
     std::string message;
     float messageT = 0;
 
@@ -60,6 +74,10 @@ public:
 
 private:
     std::vector<Body> bodies_;
+    uint32_t seed_ = 0;
+    bool doomRolled_ = false;
+    float doomIn_ = -1;
+    void stepDoom(float dt);
     V3 pos_, vel_;
     float yaw_ = 0, pitch_ = 0, clock_ = 0;
     void say(const std::string& s) { message = s; messageT = 4; }

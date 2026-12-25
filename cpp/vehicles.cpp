@@ -123,7 +123,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
         //  - diving turns falling speed into forward speed;
         //  - pulling up turns forward speed back into height (until you run out of it);
         //  - the flight path bends toward where you look.
-        const float G = kGravity * 2.0f;
+        const float G = gravity * 2.0f;
         float pt = std::clamp(p.pitch, -1.45f, 1.2f);
         float cp = std::cos(pt), sp = std::sin(pt);
         float lx = c * cp, ly = s * cp, lz = sp;  // where you look
@@ -168,7 +168,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
         float k = std::min(1.0f, (std::hypot(p.vx, p.vy) > speed * 1.3f ? 4.0f : 14.0f) * dt);
         p.vx += (wx - p.vx) * k;
         p.vy += (wy - p.vy) * k;
-        if (in.up) p.vz = kJump;
+        if (in.up) p.vz = jump;
         p.fuel = std::min(1.0f, p.fuel + 0.3f * dt);
     } else {
         // in the air: a little steering by body; much more with the jetpack lit
@@ -185,7 +185,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
             p.thrusting = true;
         }
     }
-    if (!p.gliding) p.vz -= kGravity * dt;
+    if (!p.gliding) p.vz -= gravity * dt;
 
     float glideBefore = p.gliding ? std::hypot(p.vx, p.vy) : 0;
     float vx0 = p.vx, vy0 = p.vy;

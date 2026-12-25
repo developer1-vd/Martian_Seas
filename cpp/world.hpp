@@ -8,6 +8,9 @@
 
 #include "guns.hpp"
 #include "rng.hpp"
+#include "space.hpp"
+
+struct Vector3f { float x = 0, y = 0, z = 0; };
 
 enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3 };
 
@@ -24,6 +27,20 @@ extern const SiteStyle kSites[kSiteCount];
 // A spot anywhere on the planet: its look is worked out from the coordinates.
 SiteStyle randomSite(float lat, float lon);
 std::string siteLabel(float lat, float lon);
+
+// Which world a game is on: Mars, one of its moons, or a planet made up by
+// Explore Space. `style` is a PlanetStyle (space.hpp) or one of these.
+enum : int { GLOBE_MARS = -1, GLOBE_MOON = 10 };
+struct Globe {
+    int style = GLOBE_MARS;
+    uint32_t seed = 0;
+    std::string name = "Mars";
+    bool mars() const { return style == GLOBE_MARS; }
+    float gravity() const;   // pull at the surface, in the game's units (Mars: kGravity)
+};
+Globe randomGlobe(int style);  // a made-up world of this style, with a new name
+std::string globeName(uint32_t seed);
+std::string globeNameFor(int style, uint32_t seed);  // also knows Mars, Phobos and Deimos
 const char* modeName(Mode m);
 
 // Wall types
@@ -107,7 +124,7 @@ struct Pickup {
 };
 
 // Short-lived things to draw: black hole implosions, blasts, railgun beams.
-enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM };
+enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM, FX_METEOR };  // meteor: falls from (x0,y0,z0) to (x,y,z)
 struct Effect { int kind; float x, y, x0, y0, ttl; int gun; float z = 0.5f, z0 = 0.5f; };
 struct Landmark { float x, y; int kind; std::string name; bool found = false; };
 struct Vehicle {
@@ -159,7 +176,22 @@ public:
     float startX = 0, startY = 0;
 
     // site: index into kSites, or -1 for a spot anywhere (lat/lon then say where)
-    void generate(uint32_t seed, Mode m, int site = -1, float lat = 0, float lon = 0);
+    void generate(uint32_t seed, Mode m, int site = -1, float lat = 0, float lon = 0, const Globe& globe = Globe{});
+    Globe globe;
+    float gravity = kGravity, jump = kJump;
+
+    // The doomsday rocket (on Mars): now and then a giant rocket lifts off on
+    // the horizon, blows up, and takes the planet with it.
+    static constexpr float kDoomBlow = 22;  // seconds after lift-off it explodes
+    static constexpr float kDoomEnd = 36;   // ... and Mars is gone
+    int doomRate = 1;        // 0 never, 1 sometimes, 2 often (set before setupPlayers)
+    float doomT = -1;        // seconds since lift-off (-1: no rocket)
+    float doomX = 0, doomY = 0;  // the launch pad, far beyond the map edge
+    float doomIn = -1;       // seconds until lift-off (-1: not this time)
+    bool doomDone = false;   // Mars is gone
+    void startDoom();
+    Vector3f doomRocket() const { return doomRocketAt(doomT); }  // x, y on the map; z up
+    Vector3f doomRocketAt(float t) const;
     int site = -1;
     float lat = 0, lon = 0;
     SiteStyle style{};
@@ -232,6 +264,10 @@ private:
     void armPlayer(Player& p);
     int rollCrate();
     void checkWin();
+    void stepDoom(float dt);
+    void crush(Player& v, int amount);  // hurt by the world itself (no attacker)
+    struct Meteor { float x, y, t; };
+    std::vector<Meteor> meteors_;
     bool findPath(int from, int to, std::vector<int>& out) const;
 };
 

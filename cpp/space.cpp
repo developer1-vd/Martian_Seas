@@ -1,7 +1,10 @@
 #include "i18n.hpp"
 #include "space.hpp"
+#include "world.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 
@@ -16,13 +19,6 @@ V3 norm(V3 a) { float l = len(a); return l > 0 ? a * (1 / l) : a; }
 
 const V3 kSunPos{-30000, 3000, 25000};
 
-// "Zorvax Prime", "Kelu-7", ...
-std::string planetName(Rng& r) {
-    static const char* a[] = {"Ka", "Zor", "Vel", "Ny", "Thr", "Ix", "Ol", "Qua", "Sel", "Dra", "Mo", "Ery", "Pha", "Tu"};
-    static const char* b[] = {"vax", "lun", "ria", "ton", "mis", "dor", "eth", "anu", "ox", "ira", "ul", "ek"};
-    static const char* c[] = {"", "", " Prime", " Major", " Minor", "-7", "-9", " II", " IV"};
-    return std::string(a[r.range(0, 13)]) + b[r.range(0, 11)] + c[r.range(0, 8)];
-}
 }  // namespace
 
 std::string distStr(float d) {
@@ -34,7 +30,7 @@ std::string distStr(float d) {
 
 V3 Space::sunPos() { return kSunPos; }
 
-Space::Space(uint32_t planetSeed) {
+Space::Space(uint32_t planetSeed) : seed_(planetSeed) {
     bodies_ = {
         {"Mars", BODY_MARS, {0, 0, 0}, 100},
         {"Phobos", BODY_MOON, {}, 7, 260, 0.05f, 0.3f, 0.05f},
@@ -51,10 +47,10 @@ Space::Space(uint32_t planetSeed) {
     int count = r.range(5, 7);
     for (int i = 0; i < count; ++i) {
         Body p;
-        p.name = planetName(r);
         p.kind = BODY_PLANET;
         p.style = r.range(0, STYLE_COUNT - 1);
         p.seed = uint32_t(r.next());
+        p.name = globeName(p.seed);  // the same name a surface game works out from the seed
         p.r = p.style == STYLE_GAS ? r.uni(700, 1500) : r.uni(120, 450);
         p.ring = p.style == STYLE_GAS ? r.range(0, 1) == 1 : r.range(0, 4) == 0;
         p.spin = r.uni(0.01f, 0.05f);
@@ -82,7 +78,31 @@ void Space::reset() {
     yaw_ = a + PI;  // face Mars
     pitch_ = -0.08f;
     landed = false;
+    landedOn = -1;
     moveBodies();
+}
+
+int Space::find(int kind, uint32_t seed) const {
+    for (size_t i = 0; i < bodies_.size(); ++i)
+        if (bodies_[i].kind == kind && (kind == BODY_MARS || bodies_[i].seed == seed)) return int(i);
+    return -1;
+}
+
+void Space::launchFrom(int i) {
+    reset();
+    if (i <= 0 || size_t(i) >= bodies_.size()) return;  // Mars: the usual start
+    const Body& b = bodies_[size_t(i)];
+    V3 out = norm(sunPos() - b.c);  // start on the sunny side, looking back at the world you left
+    pos_ = b.c + out * (b.r * 2.2f + 25);
+    V3 to = norm(b.c - pos_);
+    yaw_ = std::atan2(to.x, to.z) + 0.35f;
+    pitch_ = std::asin(std::clamp(to.y, -1.0f, 1.0f));
+    bodies_[size_t(i)].found = true;
+}
+
+void Space::markFound(const std::vector<std::string>& names) {
+    for (auto& b : bodies_)
+        if (std::find(names.begin(), names.end(), b.name) != names.end()) b.found = true;
 }
 
 void Space::moveBodies() {
@@ -138,6 +158,43 @@ void Space::autopilot(float dt) {
     pitch_ = std::asin(to.y);
 }
 
+V3 Space::doomPos() const {
+    float t = std::clamp(doomT, 0.0f, kDoomBlow);
+    return bodies_[0].c + doomDir * (bodies_[0].r + 1 + 1.2f * t * t + 2 * t);
+}
+
+void Space::shatterMars(float since) {
+    marsGone = true;
+    breakT = since;
+    doomT = -1;
+    doomIn_ = -1;
+}
+
+void Space::stepDoom(float dt) {
+    if (!doomRolled_) {  // will it happen this time?
+        doomRolled_ = true;
+        Rng r(seed_ ^ uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));
+        if (!marsGone && doomRate > 0 && r.uni() < (doomRate == 2 ? 0.7f : 0.2f)) doomIn_ = r.uni(40, 120);
+        if (const char* e = std::getenv("MARTIAN_SEAS_DOOM")) if (!marsGone) doomIn_ = std::max(0.1f, float(std::atof(e)));
+    }
+    if (breakT >= 0) breakT += dt;
+    if (doomIn_ > 0 && (doomIn_ -= dt) <= 0) {
+        // lift off from the side of Mars you can see, a little off to one side
+        V3 to = norm(pos_ - bodies_[0].c);
+        V3 side = norm(V3{-to.z, 0, to.x});
+        doomDir = norm(to + side * 0.5f + V3{0, 0.3f, 0});
+        doomT = 0;
+        say(tr("A giant rocket is lifting off from Mars!"));
+    }
+    if (doomT >= 0) {
+        doomT += dt;
+        if (doomT >= kDoomBlow) {
+            shatterMars(0);
+            say(tr("The rocket exploded - Mars is breaking apart!"));
+        }
+    }
+}
+
 void Space::steer(float dyaw, float dpitch) {
     yaw_ = std::fmod(yaw_ + dyaw, 2 * PI);
     pitch_ = std::clamp(pitch_ + dpitch, -1.5f, 1.5f);
@@ -147,6 +204,7 @@ void Space::update(float dt, const SpaceInput& in) {
     clock_ += dt;
     messageT -= dt;
     moveBodies();
+    stepDoom(dt);
     yaw_ = std::fmod(yaw_ + in.yaw * dt * 1.4f, 2 * PI);
     pitch_ = std::clamp(pitch_ + in.pitch * dt * 1.1f, -1.5f, 1.5f);
     V3 f = forward();
@@ -180,10 +238,27 @@ void Space::update(float dt, const SpaceInput& in) {
             b.found = true;
             say(trf("Discovered: {0}", {b.name}));
         }
-        if (b.kind == BODY_MARS && d < b.r + 1) {
+        bool landable = b.kind == BODY_MARS || b.kind == BODY_MOON || (b.kind == BODY_PLANET && b.style != STYLE_GAS);
+        if (landable && d < b.r + 1) {
+            if (b.kind == BODY_MARS && marsGone) {
+                pos_ = b.c + norm(to) * (b.r + 3);
+                vel_ = norm(to) * 40;
+                say(tr("Mars is rubble - there is nowhere to land."));
+                continue;
+            }
             landed = true;
-            say(tr(len(vel_) > 300 ? "Hard landing on Mars!" : "Touchdown on Mars."));
+            landedOn = int(&b - &bodies_[0]);
+            V3 n = norm(to);
+            landLat = std::asin(std::clamp(n.y, -1.0f, 1.0f)) * 180 / PI;
+            landLon = std::atan2(n.z, n.x) * 180 / PI;
+            say(trf(len(vel_) > 300 ? "Hard landing on {0}!" : "Touchdown on {0}.", {b.name}));
             return;
+        }
+        if (b.kind == BODY_PLANET && b.style == STYLE_GAS && d < b.r + 1) {
+            pos_ = b.c + norm(to) * (b.r + 4);
+            vel_ = norm(to) * 120;
+            say(trf("{0} is a gas giant - there's no ground to land on!", {b.name}));
+            continue;
         }
         if (b.kind == BODY_SUN && d < b.r * 1.6f) {
             pos_ = b.c + norm(to) * (b.r * 1.6f);

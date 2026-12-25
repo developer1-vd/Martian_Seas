@@ -178,7 +178,7 @@ keys. You play as a guest until you log in from the **Log in** tile.
 | Singleplayer | You against 7 bots: Free For All, Team Deathmatch or Last Man Standing |
 | Multiplayer | Host or join a game over the network. Bots fill every empty slot and step aside when people join |
 | Explore Mars | Find 8 landmarks on a big map while the sun rises and sets. At the lander, press U to launch into space |
-| Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars to land |
+| Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars, a moon or a planet to land on it |
 
 **Free For All:** first to 15 kills wins. **Team Deathmatch:** team Ares vs.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
@@ -200,12 +200,60 @@ the game asks **Where on Mars?**:
 | Noctis Labyrinthus | a maze of collapsed valleys |
 | North Polar Cap | layered ice and frozen dust, with mesas |
 | Anywhere | a random latitude and longitude; the same spot always gives the same kind of ground, and spots past 75° are icy |
+| Another world... | Phobos, or a planet from beyond Mars (see below) |
 
 The ground is real terrain, not just a picture. You walk up gentle slopes but not
 cliffs (use the jetpack), hills and crater rims block shots and line of sight,
 buildings are levelled into the slope, and the minimap shades the hills. When you
 host a game, everyone who joins lands at the same place. Landing from space puts
-you at a random spot.
+you down where your ship touched the planet.
+
+## Other worlds
+
+Battles and exploring also work away from Mars. Pick **Another world...** at the
+bottom of the **Where on Mars?** list, or fly into one in Explore Space.
+
+| World | What it is like |
+| --- | --- |
+| Phobos | grey dust and craters under a black, starry sky, with Mars filling the sky. Gravity is a third of Mars's: you jump much higher |
+| A rocky world | bare rock under a strange sky, in one of several colour schemes |
+| A frozen world | ice plains and frozen ridges under a pale blue sky |
+| A volcanic world | black basalt cut by glowing lava cracks, under an orange sky |
+| A world of shallow seas | sandy shores, with water filling the low ground |
+
+Every world other than Phobos is made up on the spot and gets a name such as
+"Zorvax Prime". Each one has its own gravity, which the menu shows next to the
+name: heavier worlds keep you closer to the ground. Gas giants have nothing to
+stand on, so your ship bounces off them.
+
+**Landing on planets in Explore Space.** The planets the game generates in each
+solar system are real places. Fly into any rocky, frozen, volcanic or ocean
+planet (or Phobos or Deimos) and you land where you touched it. Its name, look and
+gravity match what you saw from orbit. Walk to the lander and press **U** to take
+off again: you are back in the same solar system, next to the world you left,
+and the places you already discovered stay discovered.
+
+## The doomsday rocket
+
+Now and then, a giant rocket lifts off on the horizon of Mars. Watch it climb,
+start to wobble and tumble, then explode. The sky turns red, the ground shakes,
+burning wreckage rains down and glowing cracks split the ground. Then Mars is
+destroyed:
+
+- **In a battle,** the match ends with nobody winning, and the next match starts
+  on a new Mars.
+- **In Explore Mars,** your lander's autopilot gets you off just in time. You
+  watch from space as Mars breaks into slabs drifting apart round a fading
+  molten glow. Mars stays destroyed for the rest of that trip. Choose
+  **Explore Mars** or **Explore Space** on the start screen for a whole new one.
+- **In Explore Space,** you may see the rocket climb out of Mars and blow it apart
+  right in front of you.
+
+Falling wreckage can knock you out in a battle (it counts for nobody). While
+exploring, it only knocks you about. **Settings > Doomsday rocket** sets how
+often it comes: **sometimes** (the default; about one battle in three), **often**,
+or **never**. In multiplayer, the host's setting decides, and everyone sees the
+same rocket.
 
 ## Flying and vehicles
 

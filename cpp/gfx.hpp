@@ -31,6 +31,9 @@ struct Gfx {
 
     // textures
     Texture2D mars{}, nebula{}, sand{}, ice{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
+    // ground of another world: the sand pattern painted from `dark` to `light`
+    Texture2D alien{};
+    void makeAlienGround(Color dark, Color light);
     // meshes (unit sized; scale with matrices)
     // cube: bevelled edges; cubeSoft: well rounded (suits, tyres); limb: almost a capsule
     // capsule: tapered capsule (wider at the top); torus: thin ring (outer diameter 1);

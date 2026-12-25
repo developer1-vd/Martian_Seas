@@ -20,6 +20,21 @@ struct Particle {
     bool additive;
 };
 
+// How a world looks from its surface.
+struct WorldLook {
+    bool alienGround = false;  // paint the ground with gfx.alien (else Mars sand or ice)
+    bool iceGround = false;
+    Color groundDark{}, groundLight{};
+    Color rockTint{255, 255, 255, 255};
+    Vector3 dayTop{0.52f, 0.38f, 0.29f}, dayHorizon{0.86f, 0.67f, 0.5f};
+    Vector3 lowTop{0.3f, 0.22f, 0.26f}, lowHorizon{0.85f, 0.5f, 0.32f};  // sunrise and sunset
+    Vector3 dayAmbient{0.42f, 0.31f, 0.26f};
+    float fog = 0.011f;
+    bool water = false;  // shallow seas fill the low ground
+    Color mapGround{120, 62, 38, 200};
+};
+WorldLook worldLook(const Globe& g, bool ice);
+
 class SurfaceView {
 public:
     ~SurfaceView();
@@ -32,9 +47,11 @@ public:
     Texture2D minimap{};
     int mapW = 0, mapH = 0;
     SceneLight light;
+    WorldLook look;
 
 private:
     std::vector<Mesh> ground_;
+    float waterLevel_ = -1e9f;
     Mesh walls_[6]{};
     bool hasWalls_[6]{};
     std::vector<Mesh> boulderMeshes_;
@@ -56,7 +73,9 @@ private:
     void updateParticles(const World& w, float dt);
     void drawParticles();
     void drawViewModel(const World& w, int viewId, float time);
-    void drawSkyBodies(float time);
+    void drawSkyBodies(const World& w, float time);
+    void drawDoom(const World& w, float time);
+    void drawCracks(const World& w, float open, int count, uint32_t seed);
 };
 
 class SpaceView {
@@ -72,6 +91,8 @@ private:
     std::vector<Texture2D> tex_;     // per body (0 = none)
     std::vector<Mesh> lumpy_;        // per body: moons and asteroids get their own shape
     std::vector<int> lumpyIndex_;
+    struct Chunk { Vector3 dir; float speed, size, spin; int mesh; };
+    std::vector<Chunk> chunks_;  // Mars, once the doomsday rocket has blown it apart
     Mesh ring_{};
     Texture2D ringTex_{}, diskTex_{}, moonTex_{};
     void clear();

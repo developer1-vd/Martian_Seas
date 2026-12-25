@@ -243,9 +243,86 @@ void SurfaceView::clear() {
     built = false;
 }
 
+WorldLook worldLook(const Globe& g, bool ice) {
+    WorldLook L;
+    L.iceGround = ice;
+    if (g.mars()) return L;
+    auto c = [](int r, int gg, int b, int a = 255) { return Color{(unsigned char)r, (unsigned char)gg, (unsigned char)b, (unsigned char)a}; };
+    L.alienGround = !ice;
+    switch (g.style) {
+        case GLOBE_MOON:
+            L.groundDark = c(42, 42, 46); L.groundLight = c(178, 175, 170); L.rockTint = c(150, 170, 185);
+            L.dayTop = L.lowTop = {0.008f, 0.01f, 0.02f}; L.dayHorizon = L.lowHorizon = {0.05f, 0.05f, 0.06f};
+            L.dayAmbient = {0.2f, 0.2f, 0.23f}; L.fog = 0.0015f; L.mapGround = c(110, 110, 112, 200);
+            break;
+        case STYLE_ICE:
+            L.alienGround = false; L.iceGround = true; L.rockTint = c(185, 205, 240);
+            L.dayTop = {0.32f, 0.48f, 0.72f}; L.dayHorizon = {0.78f, 0.86f, 0.95f};
+            L.lowTop = {0.3f, 0.3f, 0.5f}; L.lowHorizon = {0.92f, 0.62f, 0.52f};
+            L.dayAmbient = {0.32f, 0.36f, 0.45f}; L.fog = 0.012f; L.mapGround = c(170, 190, 210, 200);
+            break;
+        case STYLE_LAVA:
+            L.groundDark = c(12, 10, 10); L.groundLight = c(70, 60, 56); L.rockTint = c(85, 72, 72);
+            L.dayTop = {0.32f, 0.1f, 0.05f}; L.dayHorizon = {0.86f, 0.36f, 0.13f};
+            L.lowTop = {0.25f, 0.06f, 0.05f}; L.lowHorizon = {0.9f, 0.25f, 0.08f};
+            L.dayAmbient = {0.44f, 0.22f, 0.15f}; L.fog = 0.017f; L.mapGround = c(60, 40, 36, 200);
+            break;
+        case STYLE_OCEAN:
+            L.groundDark = c(70, 76, 58); L.groundLight = c(206, 194, 150); L.rockTint = c(150, 165, 150);
+            L.dayTop = {0.2f, 0.46f, 0.6f}; L.dayHorizon = {0.64f, 0.85f, 0.86f};
+            L.lowTop = {0.3f, 0.25f, 0.42f}; L.lowHorizon = {0.95f, 0.6f, 0.45f};
+            L.dayAmbient = {0.3f, 0.37f, 0.39f}; L.fog = 0.01f; L.water = true; L.mapGround = c(150, 150, 110, 200);
+            break;
+        default: {  // rocky: one of a few colour schemes, picked by the seed
+            switch (g.seed % 4) {
+                case 0:  // grey-brown, hazy yellow sky
+                    L.groundDark = c(50, 44, 38); L.groundLight = c(170, 156, 136); L.rockTint = c(170, 160, 150);
+                    L.dayTop = {0.45f, 0.42f, 0.3f}; L.dayHorizon = {0.85f, 0.8f, 0.6f}; L.mapGround = c(120, 110, 96, 200);
+                    break;
+                case 1:  // violet dust, pink sky
+                    L.groundDark = c(48, 30, 52); L.groundLight = c(170, 120, 175); L.rockTint = c(160, 130, 180);
+                    L.dayTop = {0.42f, 0.3f, 0.5f}; L.dayHorizon = {0.88f, 0.7f, 0.84f}; L.mapGround = c(120, 84, 124, 200);
+                    break;
+                case 2:  // olive rock, teal sky
+                    L.groundDark = c(40, 46, 28); L.groundLight = c(150, 160, 104); L.rockTint = c(150, 165, 130);
+                    L.dayTop = {0.22f, 0.42f, 0.42f}; L.dayHorizon = {0.66f, 0.82f, 0.74f}; L.mapGround = c(104, 112, 74, 200);
+                    break;
+                default:  // pale chalk, deep blue sky
+                    L.groundDark = c(80, 80, 86); L.groundLight = c(222, 218, 210); L.rockTint = c(190, 190, 200);
+                    L.dayTop = {0.12f, 0.24f, 0.55f}; L.dayHorizon = {0.6f, 0.7f, 0.9f}; L.mapGround = c(160, 158, 156, 200);
+                    break;
+            }
+            L.lowTop = Vector3Scale(L.dayTop, 0.6f);
+            L.lowHorizon = {0.9f, 0.55f, 0.4f};
+            L.dayAmbient = Vector3Scale(L.dayHorizon, 0.45f);
+            L.fog = 0.009f;
+            break;
+        }
+    }
+    return L;
+}
+
+// Rock on the minimap: Mars's dark red, or this world's rock colour.
+static Color mapDark(const WorldLook& L, int r, int g, int b, int a) {
+    Color t = L.rockTint;
+    if (t.r == 255 && t.g == 255 && t.b == 255) return Color{(unsigned char)r, (unsigned char)g, (unsigned char)b, (unsigned char)a};
+    float k = r / 150.0f;
+    return Color{(unsigned char)(t.r * k * 0.6f), (unsigned char)(t.g * k * 0.6f), (unsigned char)(t.b * k * 0.6f), (unsigned char)a};
+}
+
 void SurfaceView::build(const World& w) {
     clear();
     const int W = w.W, H = w.H;
+    look = worldLook(w.globe, w.style.ice);
+    if (look.alienGround) gfx.makeAlienGround(look.groundDark, look.groundLight);
+    waterLevel_ = -1e9f;
+    if (look.water) {  // the lowest fifth of the land is under water
+        std::vector<float> hs;
+        for (int y = 0; y <= H; y += 2)
+            for (int x = 0; x <= W; x += 2) hs.push_back(w.terrain(float(x), float(y)));
+        std::nth_element(hs.begin(), hs.begin() + long(hs.size() / 5), hs.end());
+        waterLevel_ = hs[hs.size() / 5] + 0.15f;
+    }
     // Walls: one mesh per kind; only faces you can see are made. Metal and glass
     // stay crisp; cliffs and the border are finely divided and pushed around by a
     // 3D noise field that depends only on position, so neighbouring faces still meet.
@@ -415,8 +492,8 @@ void SurfaceView::build(const World& w) {
         for (int y = 0; y < H * S; ++y)
             for (int x = 0; x < W * S; ++x) {
                 int c = w.cell(x / S, y / S);
-                Color col = c == EMPTY ? Color{120, 62, 38, 200} : c == ROCK ? Color{80, 40, 26, 230} : c == METAL ? Color{170, 172, 180, 240}
-                            : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? Color{60, 28, 18, 240} : Color{30, 14, 10, 240};
+                Color col = c == EMPTY ? look.mapGround : c == ROCK ? mapDark(look, 80, 40, 26, 230) : c == METAL ? Color{170, 172, 180, 240}
+                            : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? mapDark(look, 60, 28, 18, 240) : mapDark(look, 30, 14, 10, 240);
                 if (c == EMPTY) {  // shade the ground by height and slope, with faint contour lines
                     float fx = (x + 0.5f) / S, fy = (y + 0.5f) / S, h = w.terrain(fx, fy);
                     float lit = std::clamp(1 + (w.terrain(fx - 0.5f, fy - 0.5f) - h) * 0.9f + h * 0.03f, 0.55f, 1.45f);
@@ -424,7 +501,8 @@ void SurfaceView::build(const World& w) {
                     col.r = (unsigned char)std::clamp(col.r * lit, 0.0f, 255.0f);
                     col.g = (unsigned char)std::clamp(col.g * lit, 0.0f, 255.0f);
                     col.b = (unsigned char)std::clamp(col.b * lit, 0.0f, 255.0f);
-                    if (w.style.ice) col = Color{(unsigned char)(col.r / 2 + 110), (unsigned char)(col.g / 2 + 100), (unsigned char)(col.b / 2 + 105), col.a};
+                    if (w.style.ice && w.globe.mars()) col = Color{(unsigned char)(col.r / 2 + 110), (unsigned char)(col.g / 2 + 100), (unsigned char)(col.b / 2 + 105), col.a};
+                    if (h < waterLevel_) col = Color{(unsigned char)(col.r / 3 + 30), (unsigned char)(col.g / 3 + 90), (unsigned char)(col.b / 3 + 120), col.a};
                 }
                 px[y * W * S + x] = col;
             }
@@ -470,11 +548,22 @@ void SurfaceView::setLight(const World& w) {
     light.sunDir = Vector3Normalize(lerp3(moonDir, Vector3Negate(toSun), day));
     Vector3 dayCol = lerp3({1.0f, 0.92f, 0.8f}, {1.0f, 0.62f, 0.38f}, low);
     light.sunColor = lerp3({0.27f, 0.3f, 0.44f}, dayCol, day);
-    light.ambient = lerp3({0.2f, 0.22f, 0.34f}, {0.42f, 0.31f, 0.26f}, day);
-    light.skyTop = lerp3({0.01f, 0.012f, 0.03f}, lerp3({0.52f, 0.38f, 0.29f}, {0.3f, 0.22f, 0.26f}, low), day);
-    light.skyHorizon = lerp3({0.04f, 0.035f, 0.06f}, lerp3({0.86f, 0.67f, 0.5f}, {0.85f, 0.5f, 0.32f}, low), day);
+    light.ambient = lerp3({0.2f, 0.22f, 0.34f}, look.dayAmbient, day);
+    light.skyTop = lerp3({0.01f, 0.012f, 0.03f}, lerp3(look.dayTop, look.lowTop, low), day);
+    light.skyHorizon = lerp3({0.04f, 0.035f, 0.06f}, lerp3(look.dayHorizon, look.lowHorizon, low), day);
     light.fogColor = Vector3Scale(light.skyHorizon, 0.92f);
-    light.fogDensity = 0.011f;
+    light.fogDensity = look.fog;
+    if (w.globe.style == GLOBE_MOON) light.night = std::max(light.night, 0.85f);  // no air: stars by day
+    if (w.doomT > World::kDoomBlow - 0.2f) {  // the sky burns after the blast
+        float k = smooth(World::kDoomBlow, World::kDoomBlow + 4, w.doomT);
+        float flash = std::max(0.0f, 1 - std::fabs(w.doomT - World::kDoomBlow - 0.3f) / 1.5f);
+        light.skyTop = lerp3(light.skyTop, {0.32f, 0.04f, 0.02f}, k);
+        light.skyHorizon = lerp3(light.skyHorizon, {0.98f, 0.3f, 0.07f}, k);
+        light.ambient = Vector3Add(lerp3(light.ambient, {0.5f, 0.2f, 0.1f}, k), Vector3Scale({1.0f, 0.8f, 0.6f}, flash * 1.5f));
+        light.sunColor = lerp3(light.sunColor, {1.2f, 0.45f, 0.2f}, k);
+        light.fogColor = Vector3Scale(light.skyHorizon, 0.85f);
+        light.night *= 1 - k;
+    }
 }
 
 void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw, float pitch, float time) {
@@ -545,7 +634,21 @@ void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw,
     camera.projection = CAMERA_PERSPECTIVE;
 }
 
-void SurfaceView::drawSkyBodies(float time) {
+void SurfaceView::drawSkyBodies(const World& w, float time) {
+    if (w.globe.style == GLOBE_MOON) {  // from a moon of Mars, Mars fills the sky
+        SceneLight ml = light;
+        ml.fogDensity = 0;
+        ml.sunDir = Vector3Normalize(light.skySun);
+        ml.sunColor = {1.1f, 1.0f, 0.95f};
+        ml.ambient = {0.02f, 0.02f, 0.03f};
+        gfx.applyLight(ml, camera.position);
+        Vector3 dir = Vector3Normalize({0.5f, 0.55f, -0.65f});
+        Vector3 p = Vector3Add(camera.position, Vector3Scale(dir, 900));
+        gfx.drawTextured(gfx.sphere, TRS(p, {0.44f, time * 0.004f, 0}, {160, 160, 160}), gfx.mars, WHITE, 0.03f);
+        gfx.applyLight(light, camera.position);
+        return;
+    }
+    if (!w.globe.mars()) return;  // other worlds have their own moons, too far to see
     // Phobos races across the sky; Deimos drifts slowly.
     struct M { int i; float az, el, dist, r; Color c; } moons[2] = {
         {0, time * 0.02f + 1.0f, 0.45f + 0.25f * std::sin(time * 0.013f), 330, 3.4f, {200, 185, 170, 255}},
@@ -561,6 +664,98 @@ void SurfaceView::drawSkyBodies(float time) {
         Vector3 dir{std::cos(m.az) * std::cos(m.el), std::sin(m.el), std::sin(m.az) * std::cos(m.el)};
         Vector3 p = Vector3Add(camera.position, Vector3Scale(dir, m.dist));
         gfx.drawTextured(moonMesh_[m.i], TRS(p, {0.3f, time * 0.01f, 0.2f}, {m.r * 1.3f, m.r, m.r}), moonTex_, m.c, 0.1f);
+    }
+    gfx.applyLight(light, camera.position);
+}
+
+// Glowing cracks across the ground (lava worlds, and Mars as it breaks up). Call inside additive blending.
+void SurfaceView::drawCracks(const World& w, float open, int count, uint32_t seed) {
+    Rng cr(seed);
+    for (int i = 0; i < count; ++i) {
+        float x = cr.uni(4, w.W - 4.0f), y = cr.uni(4, w.H - 4.0f), a = cr.uni(0, 2 * PI), len = cr.uni(10, 34) * open;
+        float px = x, py = y;
+        for (float d = 1.5f; d <= len; d += 1.5f) {
+            a += cr.uni(-0.35f, 0.35f);
+            float nx = px + std::cos(a) * 1.5f, ny = py + std::sin(a) * 1.5f;
+            if (w.solid(nx, ny)) break;
+            Vector3 p0 = to3(px, py, w.terrain(px, py) + 0.04f), p1 = to3(nx, ny, w.terrain(nx, ny) + 0.04f);
+            gfx.draw(gfx.cylinder, stretch(p0, p1, 0.09f + 0.12f * open), {255, 110, 30, 230}, 1);
+            px = nx; py = ny;
+        }
+    }
+}
+
+void SurfaceView::drawDoom(const World& w, float time) {
+    const float B = World::kDoomBlow, t = w.doomT;
+    // It is far away: draw it without the haze that would hide it.
+    SceneLight dl = light;
+    dl.fogDensity = light.fogDensity * 0.15f;
+    gfx.applyLight(dl, camera.position);
+    Vector3f r = w.doomRocket();
+    Vector3 base = to3(r.x, r.y, r.z);
+    if (t < B) {
+        // the rocket: a tall white stack with black bands, fins and a pointed nose
+        Vector3f r2 = w.doomRocketAt(t + 0.2f);
+        Vector3 ahead = Vector3Subtract(to3(r2.x, r2.y, r2.z), base);
+        Vector3 up = Vector3Length(ahead) > 1e-3f ? Vector3Normalize(ahead) : Vector3{0, 1, 0};
+        if (t < 0.5f) up = {0, 1, 0};
+        Vector3 top = Vector3Add(base, Vector3Scale(up, 86));
+        gfx.draw(gfx.cylinder, stretch(base, top, 7.5f), {236, 234, 228, 255}, 0.05f, 0.5f);
+        for (float b : {0.18f, 0.55f, 0.82f})
+            gfx.draw(gfx.cylinder, stretch(Vector3Add(base, Vector3Scale(up, 86 * b)), Vector3Add(base, Vector3Scale(up, 86 * b + 5)), 7.7f), {30, 30, 34, 255});
+        gfx.draw(gfx.cylinder, stretch(top, Vector3Add(top, Vector3Scale(up, 18)), 4.6f), {236, 234, 228, 255});
+        gfx.draw(gfx.sphereLow, TRS(Vector3Add(top, Vector3Scale(up, 18)), {0, 0, 0}, {9.2f, 12, 9.2f}), {200, 40, 30, 255});
+        for (int f = 0; f < 4; ++f) {
+            float a = f * PI / 2;
+            Vector3 side{std::cos(a) * 9.5f, 7, std::sin(a) * 9.5f};
+            gfx.draw(gfx.cube, TRS(Vector3Add(base, side), {0, -a, 0}, {5.6f, 16, 1.0f}), {200, 40, 30, 255});
+        }
+        // the flame and the column of smoke it leaves behind
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        float flick = 0.85f + 0.15f * std::sin(time * 40);
+        Vector3 nozzle = Vector3Subtract(base, Vector3Scale(up, 3));
+        gfx.draw(gfx.cylinder, stretch(Vector3Subtract(nozzle, Vector3Scale(up, 55 * flick)), nozzle, 5.8f), {255, 150, 50, 180}, 1);
+        DrawBillboard(camera, gfx.glow, nozzle, 70 * flick, {255, 190, 110, 255});
+        DrawBillboard(camera, gfx.glow, nozzle, 190, {255, 120, 40, 90});
+        rlDrawRenderBatchActive();  // draw the billboards before depth writes come back on
+        rlEnableDepthMask();
+        EndBlendMode();
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        for (float back = 0.25f; back < t; back += 0.25f) {  // sunlit smoke left hanging in the air
+            Vector3f s0 = w.doomRocketAt(t - back);
+            float grow = 10 + back * 3;
+            DrawBillboard(camera, gfx.glow, to3(s0.x, s0.y, s0.z - 6), grow * 2.2f, {120, 112, 104, (unsigned char)std::max(0.0f, 90 - back * 3)});
+        }
+        rlDrawRenderBatchActive();  // draw the billboards before depth writes come back on
+        rlEnableDepthMask();
+        EndBlendMode();
+    } else {
+        // the blast: a white flash, a fireball that swells and darkens, a ring of fire racing out
+        float since = t - B;
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        float flash = std::max(0.0f, 1 - since / 2.5f);
+        DrawBillboard(camera, gfx.glow, base, 900 * flash + 50, {255, 245, 220, (unsigned char)(255 * flash)});
+        float fr = 30 + 140 * (1 - std::exp(-since / 3));
+        unsigned char fa = (unsigned char)(220 * std::exp(-since / 9));
+        gfx.draw(gfx.sphere, TRS(base, {0, time * 0.1f, 0}, {fr, fr * 0.8f, fr}), {255, 110, 30, fa}, 1);
+        gfx.draw(gfx.sphere, TRS(base, {0, 0, 0}, {fr * 0.6f, fr * 0.5f, fr * 0.6f}), {255, 220, 150, fa}, 1);
+        DrawBillboard(camera, gfx.glow, base, fr * 4, {255, 120, 40, fa});
+        // shock wave over the ground, from under the blast out across the map
+        float ring = since * 45;
+        if (ring < 700) {
+            Vector3 c = to3(r.x, r.y, 0);
+            unsigned char ra = (unsigned char)(200 * std::max(0.0f, 1 - ring / 700));
+            gfx.draw(gfx.torus, TRS(c, {0, 0, 0}, {ring * 2, 0.04f * 60, ring * 2}), {255, 170, 90, ra}, 1);
+        }
+        // glowing cracks open across the ground as Mars comes apart
+        float open = smooth(8, World::kDoomEnd - B, since);
+        if (open > 0) drawCracks(w, open, 14, w.seed * 7 + 3);
+        rlDrawRenderBatchActive();  // draw the billboards before depth writes come back on
+        rlEnableDepthMask();
+        EndBlendMode();
     }
     gfx.applyLight(light, camera.position);
 }
@@ -628,6 +823,17 @@ void SurfaceView::drawEffects(const World& w) {
     for (const auto& e : w.effects) {
         const GunInfo& g = kGuns[std::clamp(e.gun, 0, GUN_COUNT - 1)];
         Color c{g.r, g.g, g.b, 255};
+        if (e.kind == FX_METEOR) {  // a burning piece of rocket falling out of the sky
+            float u = std::clamp(1 - e.ttl / 1.1f, 0.0f, 1.0f);
+            Vector3 a = to3(e.x0, e.y0, e.z0), b = to3(e.x, e.y, e.z);
+            Vector3 head = Vector3Lerp(a, b, u), dir = Vector3Normalize(Vector3Subtract(b, a));
+            Vector3 tail = Vector3Subtract(head, Vector3Scale(dir, 7));
+            gfx.draw(gfx.cylinder, stretch(tail, head, 0.25f), {255, 120, 40, 150}, 1);
+            gfx.draw(gfx.cylinder, stretch(Vector3Subtract(head, Vector3Scale(dir, 2.5f)), head, 0.12f), {255, 230, 160, 255}, 1);
+            DrawBillboard(camera, gfx.glow, head, 3.2f, {255, 170, 70, 255});
+            rlDrawRenderBatchActive();
+            continue;
+        }
         if (e.kind == FX_BEAM) {
             float k = std::clamp(e.ttl / 0.25f, 0.0f, 1.0f);
             Vector3 a = to3(e.x0, e.y0, e.z0 - 0.08f), b = to3(e.x, e.y, e.z);
@@ -739,11 +945,13 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
 
 void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time, bool shadow) {
     if (!shadow)
-        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), w.style.ice ? gfx.ice : gfx.sand);
+        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), look.alienGround ? gfx.alien : look.iceGround ? gfx.ice : gfx.sand);
+    Color rt = look.rockTint;
+    Color border{(unsigned char)(rt.r * 220 / 255), (unsigned char)(rt.g * 205 / 255), (unsigned char)(rt.b * 200 / 255), 255};
     for (int c : {METAL, CLIFF, BORDER})
-        if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? Color{220, 205, 200, 255} : WHITE);
+        if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? border : c == CLIFF ? rt : WHITE);
     for (auto& b : boulders_)
-        gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.ground + b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock);
+        gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.ground + b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock, rt);
 
     for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, w.terrain(l.x, l.y), hash2(int(l.x), int(l.y)) * 6.28f), time);
     for (const auto& pk : w.pickups)
@@ -773,6 +981,14 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     orbitYaw += dt * 0.35f;
     setLight(w);
     computeCamera(w, viewId, camMode, yaw, pitch, time);
+    if (w.doomT >= 0) {  // the ground shakes: a rumble at lift-off, a quake once Mars breaks up
+        float d = w.doomT, B = World::kDoomBlow;
+        float amp = d < B ? 0.015f * std::min(1.0f, d / 3) : 0.05f + 0.16f * std::min(1.0f, (d - B) / (World::kDoomEnd - B));
+        if (d > B && d < B + 1.5f) amp += 0.25f * (1 - (d - B) / 1.5f);  // the shock wave
+        Vector3 off{amp * std::sin(time * 37.0f), amp * 0.7f * std::sin(time * 43.0f + 1.3f), amp * std::sin(time * 31.0f + 2.1f)};
+        camera.position = Vector3Add(camera.position, off);
+        camera.target = Vector3Add(camera.target, Vector3Scale(off, 0.5f));
+    }
     updateParticles(w, dt);
     for (const auto& p : w.players)
         anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)].update(p, w.groundAt(p.x, p.y), dt);
@@ -796,10 +1012,19 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     gfx.setGround(groundTex_, groundSize_);
     gfx.drawSky(camera.position, light);
     Vector3 sunDir = light.sunDir;
-    drawSkyBodies(time);
+    drawSkyBodies(w, time);
     (void)sunDir;
 
     drawSolids(w, viewId, camMode, time, false);
+    if (waterLevel_ > -1e8f) {  // shallow seas
+        rlDisableBackfaceCulling();
+        BeginBlendMode(BLEND_ALPHA);
+        float ripple = 0.03f * std::sin(time * 0.8f);
+        gfx.draw(gfx.sharpCube, TRS({w.W * 0.5f, waterLevel_ + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
+                 {46, 118, 136, 165}, 0.02f, 0.9f);
+        EndBlendMode();
+        rlEnableBackfaceCulling();
+    }
 
     // glass last, see-through from both sides
     if (hasWalls_[GLASS]) {
@@ -811,6 +1036,14 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     }
     drawEffects(w);
     drawParticles();
+    if (w.doomT >= 0) drawDoom(w, time);
+    if (w.globe.style == STYLE_LAVA) {  // lava shows through cracks in the basalt
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        drawCracks(w, 0.75f + 0.05f * std::sin(time * 1.3f), 22, w.globe.seed ^ w.seed);
+        rlEnableDepthMask();
+        EndBlendMode();
+    }
     if (camMode == CAM_FIRST) drawViewModel(w, viewId, time);
     EndMode3D();
     gfx.endScene();
@@ -919,6 +1152,15 @@ void SpaceView::build(const Space& s) {
     for (unsigned i = 0; i < 6; ++i) lumpy_.push_back(buildSphere(40, 64, moonBump, 300 + i));  // asteroid shapes
     lumpy_.push_back(buildSphere(32, 48, moonBump, 11));  // Phobos
     lumpy_.push_back(buildSphere(32, 48, moonBump, 22));  // Deimos
+    {  // pieces of a shattered Mars: big slabs and a cloud of smaller rocks
+        Rng cr(77);
+        for (int i = 0; i < 70; ++i) {
+            float z = cr.uni(-1, 1), a = cr.uni(0, 2 * PI), q = std::sqrt(1 - z * z);
+            bool big = i < 16;
+            chunks_.push_back({{q * std::cos(a), z, q * std::sin(a)}, cr.uni(0.6f, 1.4f) * (big ? 1.0f : 1.6f),
+                               big ? cr.uni(0.2f, 0.38f) : cr.uni(0.02f, 0.08f), cr.uni(-0.05f, 0.05f), cr.range(0, 5)});
+        }
+    }
     for (const auto& b : s.bodies()) {
         Texture2D t{};
         int li = -1;
@@ -1054,6 +1296,31 @@ void SpaceView::render(const Space& s, int camMode, float time, bool showShip, f
                 break;
             }
             case BODY_MARS:
+                if (s.breakT >= 0) {
+                    // Mars in pieces: slabs drifting apart round a fading molten glow
+                    float bt = s.breakT;
+                    float spread = 1.7f * (1 - std::exp(-bt / 10)) + 0.003f * bt;
+                    float zero = 0, hot = std::max(0.0f, 0.6f * std::exp(-bt / 25));
+                    SetShaderValue(gfx.planet, gfx.plAtmo, &zero, SHADER_UNIFORM_FLOAT);
+                    SetShaderValue(gfx.planet, gfx.plEmissive, &hot, SHADER_UNIFORM_FLOAT);
+                    gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].texture = gfx.mars;
+                    for (const auto& ch : chunks_) {
+                        Vector3 p = Vector3Add(c, Vector3Scale(ch.dir, r * (0.25f + spread * ch.speed)));
+                        float cr = r * ch.size;
+                        gfx.planetMat.maps[MATERIAL_MAP_DIFFUSE].color = ch.size > 0.15f ? WHITE : Color{200, 150, 120, 255};
+                        DrawMesh(lumpy_[size_t(ch.mesh)], gfx.planetMat, TRS(p, {ch.dir.x * 3 + bt * ch.spin, ch.dir.y * 3 + bt * ch.spin * 1.3f, ch.dir.z}, {cr * 1.2f, cr, cr * 0.9f}));
+                    }
+                    BeginBlendMode(BLEND_ADDITIVE);
+                    rlDisableDepthMask();
+                    float glowA = std::exp(-bt / 30);
+                    DrawBillboard(camera, gfx.glow, c, r * (2.5f + spread), {255, 110, 40, (unsigned char)(200 * glowA)});
+                    if (bt < 4) DrawBillboard(camera, gfx.glow, c, r * 12 * (1 - bt / 4) + r, {255, 240, 210, (unsigned char)(255 * (1 - bt / 4))});
+                    rlDrawRenderBatchActive();
+                    rlEnableDepthMask();
+                    EndBlendMode();
+                    break;
+                }
+                [[fallthrough]];
             case BODY_PLANET: {
                 Vector3 ac = b.kind == BODY_MARS ? Vector3{0.95f, 0.6f, 0.4f} : atmoColor(b);
                 float atmo = b.kind == BODY_MARS ? 0.5f : (b.style == STYLE_ROCKY ? 0.25f : 0.8f);
@@ -1086,6 +1353,25 @@ void SpaceView::render(const Space& s, int camMode, float time, bool showShip, f
                 break;
             }
         }
+    }
+    if (s.doomT >= 0) {  // the doomsday rocket climbing out of Mars
+        Vector3 p = v3(s.doomPos()), up = v3(s.doomDir);
+        SceneLight rl = L;
+        rl.sunDir = Vector3Normalize(Vector3Subtract(p, sun));
+        gfx.applyLight(rl, cam);
+        gfx.draw(gfx.cylinder, stretch(p, Vector3Add(p, Vector3Scale(up, 9)), 0.8f), {236, 234, 228, 255});
+        gfx.draw(gfx.sphereLow, TRS(Vector3Add(p, Vector3Scale(up, 9)), {0, 0, 0}, {1.0f, 1.0f, 1.0f}), {200, 40, 30, 255});
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        DrawBillboard(camera, gfx.glow, p, 10 + 2 * std::sin(time * 30), {255, 170, 80, 255});
+        for (float b = 0.4f; b < s.doomT; b += 0.4f) {  // its trail back down to the ground
+            float t = s.doomT - b;
+            Vector3 q = Vector3Add(v3(bodies[0].c), Vector3Scale(up, bodies[0].r + 1 + 1.2f * t * t + 2 * t));
+            DrawBillboard(camera, gfx.glow, q, 4 + b * 0.8f, {200, 170, 150, (unsigned char)std::max(0.0f, 140 - b * 10)});
+        }
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        EndBlendMode();
     }
     if (showShip && camMode != SCAM_COCKPIT) {
         SceneLight sl = L;

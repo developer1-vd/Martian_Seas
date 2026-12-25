@@ -91,6 +91,78 @@ SiteStyle randomSite(float lat, float lon) {
     return st;
 }
 
+// ---------------------------------------------------------------------------
+// Other worlds
+// ---------------------------------------------------------------------------
+std::string globeName(uint32_t seed) {  // "Zorvax Prime", "Kelu-7", ...
+    static const char* a[] = {"Ka", "Zor", "Vel", "Ny", "Thr", "Ix", "Ol", "Qua", "Sel", "Dra", "Mo", "Ery", "Pha", "Tu"};
+    static const char* b[] = {"vax", "lun", "ria", "ton", "mis", "dor", "eth", "anu", "ox", "ira", "ul", "ek"};
+    static const char* c[] = {"", "", " Prime", " Major", " Minor", "-7", "-9", " II", " IV"};
+    Rng r(seed);
+    return std::string(a[r.range(0, 13)]) + b[r.range(0, 11)] + c[r.range(0, 8)];
+}
+
+std::string globeNameFor(int style, uint32_t seed) {
+    if (style == GLOBE_MARS) return "Mars";
+    if (style == GLOBE_MOON) return seed == 22 ? "Deimos" : "Phobos";
+    return globeName(seed);
+}
+
+Globe randomGlobe(int style) {
+    Globe g;
+    g.style = style;
+    g.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) * 2654435761u ^ uint32_t(style * 7919);
+    g.name = globeName(g.seed);
+    return g;
+}
+
+float Globe::gravity() const {
+    Rng r(seed);
+    switch (style) {
+        case GLOBE_MARS: return kGravity;
+        case GLOBE_MOON: return kGravity * 0.3f;
+        case STYLE_ICE: return kGravity * r.uni(0.85f, 1.2f);
+        case STYLE_LAVA: return kGravity * r.uni(1.1f, 1.4f);
+        case STYLE_OCEAN: return kGravity * r.uni(1.0f, 1.3f);
+        default: return kGravity * r.uni(0.6f, 1.3f);
+    }
+}
+
+// The kind of ground at one spot on another world.
+static SiteStyle globeSite(const Globe& g, float lat, float lon) {
+    SiteStyle st = randomSite(lat, lon);
+    Rng r(g.seed ^ uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)));
+    st.ice = false;
+    switch (g.style) {
+        case GLOBE_MOON:
+            st.hills = r.uni(0.1f, 0.25f); st.craters = r.uni(1.2f, 1.8f); st.dunes = 0;
+            st.canyon = st.maze = st.mesas = 0; st.mound = 0;
+            st.blurb = tr("grey dust and craters - and you weigh almost nothing");
+            break;
+        case STYLE_ICE:
+            st.ice = true; st.dunes = r.uni(0.2f, 0.7f); st.craters *= 0.4f;
+            st.mesas = r.uni() < 0.6f ? r.uni(0.5f, 1.0f) : 0;
+            st.blurb = tr("ice plains and frozen ridges");
+            break;
+        case STYLE_LAVA:
+            st.mesas = r.uni(0.4f, 1.0f); st.craters *= 0.3f; st.dunes *= 0.2f;
+            st.slope = r.uni(0.0f, 0.6f);
+            if (r.uni() < 0.5f) st.mound = r.uni(0.6f, 1.0f);
+            st.blurb = tr("black basalt over glowing cracks");
+            break;
+        case STYLE_OCEAN:
+            st.hills = r.uni(0.25f, 0.45f); st.dunes = r.uni(0.3f, 0.8f); st.craters *= 0.15f;
+            st.canyon = 0; st.maze = 0;
+            st.blurb = tr("a shoreline under a blue-green sky");
+            break;
+        default:
+            st.hills *= r.uni(0.8f, 1.6f);
+            st.blurb = tr("bare rock under a strange sky");
+            break;
+    }
+    return st;
+}
+
 namespace {
 float fbmW(float x, float y, int oct) {  // 0..1
     float v = 0, a = 0.5f, norm = 0;
@@ -151,9 +223,14 @@ float World::topAt(int x, int y) const {
     return base_[size_t(y) * W + x] + wallTop(c);
 }
 
-void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo) {
+void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo, const Globe& gl) {
     seed = s;
     mode = m;
+    globe = gl;
+    if (globe.style == STYLE_GAS) globe.style = STYLE_ROCKY;  // nowhere to stand
+    gravity = globe.gravity();
+    jump = kJump * std::pow(gravity / kGravity, 0.35f);
+    if (!globe.mars()) siteIdx = -1;  // the named sites are all on Mars
     Rng r(s);
     bool explore = m == Mode::Explore;
     W = H = explore ? 96 : 48;
@@ -162,9 +239,10 @@ void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo) {
     // Where on Mars: shape the ground for this place.
     site = siteIdx;
     if (siteIdx >= 0 && siteIdx < kSiteCount) { style = kSites[siteIdx]; lat = style.lat; lon = style.lon; siteName = style.name; }
+    else if (!globe.mars()) { lat = la; lon = lo; style = globeSite(globe, la, lo); siteName = globe.name + " " + siteLabel(la, lo); }
     else { lat = la; lon = lo; style = randomSite(la, lo); siteName = siteLabel(la, lo); }
     {
-        Rng g(uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)) ^ (s * 2654435761u));
+        Rng g(uint32_t(int(lat * 10 + 900) * 7919 + int(lon * 10 + 1800)) ^ (s * 2654435761u) ^ globe.seed);
         ox_ = g.uni(0, 500); oy_ = g.uni(0, 500);
         craters_.clear();
         int n = int(std::round(style.craters * 10));
@@ -377,6 +455,16 @@ void World::newMatch() {
         p.x = startX; p.y = startY; p.a = -PI / 2; p.z = groundAt(p.x, p.y);
         clock = 40;  // start mid-morning
     }
+    // Will the doomsday rocket fly this time?
+    doomT = -1;
+    doomDone = false;
+    meteors_.clear();
+    doomIn = -1;
+    if (globe.mars() && doomRate > 0) {
+        if (mode == Mode::Explore) doomIn = doomRate == 2 ? rng_.uni(60, 150) : rng_.uni(300, 600);
+        else if (rng_.uni() < (doomRate == 2 ? 0.8f : 0.3f)) doomIn = rng_.uni(60, 220);
+    }
+    if (const char* e = std::getenv("MARTIAN_SEAS_DOOM")) doomIn = std::max(0.1f, float(std::atof(e)));  // for testing
 }
 
 bool World::enemies(const Player& a, const Player& b) const {
@@ -654,8 +742,89 @@ void World::checkWin() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The doomsday rocket
+// ---------------------------------------------------------------------------
+void World::startDoom() {
+    if (!globe.mars() || doomT >= 0 || doomDone) return;
+    float a = players.empty() ? rng_.uni(0, 2 * PI) : players[0].a + rng_.uni(-0.5f, 0.5f);  // where the host can see it
+    doomX = W * 0.5f + std::cos(a) * 260;
+    doomY = H * 0.5f + std::sin(a) * 260;
+    doomT = 0;
+    doomIn = -1;
+    addFeed(tr("A giant rocket is lifting off on the horizon!"), 7);
+}
+
+Vector3f World::doomRocketAt(float tt) const {
+    float t = std::max(0.0f, std::min(tt, kDoomBlow));
+    float wob = std::max(0.0f, t - 9) / (kDoomBlow - 9);  // it starts to wobble, then tumble
+    float side = 26 * wob * wob * std::sin(t * 1.7f);
+    float cx = doomX - W * 0.5f, cy = doomY - H * 0.5f, l = std::max(1.0f, std::hypot(cx, cy));
+    return {doomX - cy / l * side, doomY + cx / l * side, 0.55f * t * t + 2 * t};
+}
+
+void World::crush(Player& v, int amount) {
+    if (!v.alive || v.shield > 0) return;
+    v.hp -= amount;
+    v.hurt = 0.35f;
+    if (mode == Mode::Explore) v.hp = std::max(v.hp, 10);  // exploring is never deadly: it only knocks you about
+    if (v.hp <= 0) {
+        kill(v, nullptr, GUN_BOB);
+        addFeed(trf("{0} was flattened by a falling piece of rocket", {v.name}));
+    }
+}
+
+void World::stepDoom(float dt) {
+    if (!globe.mars()) return;
+    for (auto& m : meteors_) {  // debris already falling
+        m.t -= dt;
+        if (m.t > 0) continue;
+        float z = terrain(m.x, m.y);
+        effects.push_back({FX_BLAST, m.x, m.y, m.x, m.y, 0.6f, GUN_PLASMA, z + 0.3f, z + 0.3f});
+        for (auto& p : players)
+            if (p.alive && std::hypot(p.x - m.x, p.y - m.y) < 2.2f && p.z - z < 2.5f) crush(p, 45);
+    }
+    meteors_.erase(std::remove_if(meteors_.begin(), meteors_.end(), [](const Meteor& m) { return m.t <= 0; }), meteors_.end());
+    if (doomT < 0) {
+        if (doomIn > 0 && !over() && (doomIn -= dt) <= 0) startDoom();
+        return;
+    }
+    float before = doomT;
+    doomT += dt;
+    auto crossed = [&](float t) { return before < t && doomT >= t; };
+    if (crossed(9)) addFeed(tr("The rocket is wobbling... that doesn't look right."), 6);
+    if (crossed(kDoomBlow)) addFeed(tr("The rocket exploded! Mars is breaking apart!"), 8);
+    if (crossed(kDoomBlow + 8)) addFeed(tr("The ground is splitting open - hold on!"), 6);
+    if (doomT > kDoomBlow + 3 && doomT < kDoomEnd) {
+        // burning pieces of rocket rain down, more and more of them
+        float rate = 1.5f + 5 * (doomT - kDoomBlow) / (kDoomEnd - kDoomBlow);
+        if (rng_.uni() < rate * dt) {
+            float x, y;
+            const Player& near = players[size_t(rng_.range(0, int(players.size()) - 1))];
+            if (near.alive && rng_.uni() < 0.6f) { x = near.x + rng_.uni(-6, 6); y = near.y + rng_.uni(-6, 6); }
+            else { x = rng_.uni(1, W - 1.0f); y = rng_.uni(1, H - 1.0f); }
+            x = std::clamp(x, 1.0f, W - 1.0f); y = std::clamp(y, 1.0f, H - 1.0f);
+            float fall = 1.1f, z = terrain(x, y);
+            float sx = x + (doomX - x) * 0.08f, sy = y + (doomY - y) * 0.08f;  // they come from the blast's side
+            effects.push_back({FX_METEOR, x, y, sx, sy, fall, GUN_PLASMA, z, z + 40});
+            meteors_.push_back({x, y, fall});
+        }
+    }
+    if (crossed(kDoomEnd)) {
+        doomDone = true;
+        addFeed(tr("Mars has been destroyed!"), 8);
+        if (mode != Mode::Explore && !over()) {
+            winner = tr("Mars was destroyed - nobody wins! A new Mars forms...");
+            winnerId = winnerTeam = -1;
+            overTimer = 8;
+            addFeed(winner, 8);
+        }
+    }
+}
+
 void World::step(float dt, std::vector<Input>& inputs) {
     clock += dt;
+    stepDoom(dt);
     for (auto& f : feed) f.ttl -= dt;
     while (!feed.empty() && feed.front().ttl <= 0) feed.pop_front();
     if (over()) {
@@ -923,6 +1092,10 @@ std::string World::snapshot() const {
                   teamScore[1], clock, winnerId, winnerTeam);
     s += buf;
     s += "W " + winner + "\n";
+    if (doomT >= 0) {
+        std::snprintf(buf, sizeof buf, "D %.2f %.1f %.1f %d\n", doomT, doomX, doomY, int(doomDone));
+        s += buf;
+    }
     for (auto& p : players) {
         std::snprintf(buf, sizeof buf, "P %d %d %d %d %.3f %.3f %.3f %d %d %d %d %.2f %.2f %.2f %.2f %.2f %d %d %d", p.id,
                       int(p.human), p.hp, int(p.alive), p.x, p.y, p.a, p.team, p.kills, p.deaths, p.lives, p.flash,
@@ -971,6 +1144,8 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     feed.clear();
     effects.clear();
     helpers.clear();
+    doomT = -1;
+    doomDone = false;
     for (const auto& line : lines) {
         if (line.size() < 1) continue;
         std::istringstream in(line.substr(1));
@@ -981,6 +1156,12 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 break;
             }
             case 'W': winner = line.size() > 2 ? line.substr(2) : ""; break;
+            case 'D': {
+                int done = 0;
+                in >> doomT >> doomX >> doomY >> done;
+                doomDone = done;
+                break;
+            }
             case 'P': {
                 int id, human, alive;
                 in >> id;
