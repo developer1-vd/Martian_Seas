@@ -404,8 +404,9 @@ void Gfx::adaptQuality(float dt) {
     // If frames take too long for a few seconds, draw fewer pixels.
     if (dt > 1.0f / 40) slowTime += dt;
     else slowTime = std::max(0.0f, slowTime - dt * 0.5f);
-    if (slowTime > 3 && ssaa > 1.0f) {
-        ssaa = std::max(1.0f, ssaa - 0.5f);
+    if (slowTime > 3 && (ssaa > 1.0f || fancy)) {
+        if (ssaa > 1.0f) ssaa = std::max(1.0f, ssaa - 0.5f);
+        else fancy = false;  // last: the reflections, light shafts and ambient occlusion
         slowTime = 0;
         fastTime = 0;
     }
@@ -413,8 +414,9 @@ void Gfx::adaptQuality(float dt) {
     // should not leave the picture soft for the rest of the game).
     if (dt < 1.0f / 70) fastTime += dt;
     else fastTime = 0;
-    if (fastTime > 8 && ssaa < 2.0f) {
-        ssaa = std::min(2.0f, ssaa + 0.5f);
+    if (fastTime > 8 && (ssaa < 2.0f || !fancy)) {
+        if (!fancy) fancy = true;
+        else ssaa = std::min(2.0f, ssaa + 0.5f);
         fastTime = 0;
     }
 }

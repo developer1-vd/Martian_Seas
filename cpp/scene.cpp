@@ -1015,13 +1015,29 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     drawSkyBodies(w, time);
     (void)sunDir;
 
+    {  // light shafts through the dust and ambient occlusion, worked out in present()
+        Vector3 toSun = Vector3Normalize(Vector3Negate(Vector3Length(light.skySun) > 0 ? light.skySun : light.sunDir));
+        float dust = std::clamp(light.fogDensity * 40, 0.25f, 1.0f) * (1 - light.night) * std::clamp(toSun.y * 4 + 0.6f, 0.0f, 1.0f);
+        Vector3 rays = Vector3Scale(light.sunColor, 0.55f * dust);
+        if (w.doomT >= 0) rays = Vector3Scale(rays, 1.6f);
+        gfx.setPostView(camera, toSun, rays, 0.04f, 1500, true);
+    }
     drawSolids(w, viewId, camMode, time, false);
-    if (waterLevel_ > -1e8f) {  // shallow seas
+    bool reflective = waterLevel_ > -1e8f || look.iceGround;
+    if (reflective) gfx.copyScene();  // reflections pick their colours from this frame
+    if (look.iceGround) {  // polished ice gives back the rocks, the bases and the sky
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        for (auto& g : ground_) gfx.drawReflective(g, MatrixIdentity(), WHITE, 1, 0.8f, time);
+        rlEnableDepthMask();
+        EndBlendMode();
+    }
+    if (waterLevel_ > -1e8f) {  // shallow seas, rippled and mirroring the shore
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ALPHA);
         float ripple = 0.03f * std::sin(time * 0.8f);
-        gfx.draw(gfx.sharpCube, TRS({w.W * 0.5f, waterLevel_ + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
-                 {46, 118, 136, 165}, 0.02f, 0.9f);
+        gfx.drawReflective(gfx.sharpCube, TRS({w.W * 0.5f, waterLevel_ + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
+                           {46, 118, 136, 175}, 0, 1.0f, time);
         EndBlendMode();
         rlEnableBackfaceCulling();
     }

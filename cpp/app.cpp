@@ -1030,6 +1030,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
                 break;
             case GRAPHICS:
                 gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f;
+                gfx.fancy = true;
                 settings.autoQuality = false;
                 break;
             case MOUSE: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
@@ -2699,7 +2700,7 @@ void settingsMenu() {
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
-            case 1: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; settings.autoQuality = false; break;
+            case 1: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; gfx.fancy = true; settings.autoQuality = false; break;
             case 2: settings.autoQuality = !settings.autoQuality; break;
             case 3: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
             case 4: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
@@ -2872,6 +2873,7 @@ int runGame(const std::string& ownerAccount) {
         {
             Next next = Next::Menu;
             int sel = 0;
+            if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             // For testing: MARTIAN_SEAS_START=mars|space|ffa|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
                 std::string a = st;

@@ -166,6 +166,14 @@ void Gfx::endScene() {
 
 void Gfx::clearDepth() { vkr::clearDepth(); }
 
+// The screen-space effects live in the OpenGL renderer; here reflective
+// surfaces are drawn as glossy ones.
+void Gfx::setPostView(const Camera3D&, Vector3, Vector3, float, float, bool) {}
+void Gfx::copyScene() {}
+void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float, float) {
+    if (mode == 0) draw(m, t, base, 0.02f, 0.9f);
+}
+
 void Gfx::present() {
     vkr::flush();
     // Bloom: bright parts are blurred down a chain of smaller images, then added back up.

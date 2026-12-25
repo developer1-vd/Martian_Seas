@@ -141,8 +141,21 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
   and red dust bounce light from below, contact shadows where things meet the
   ground, bump detail on sand, rock and cliffs, and height fog that glows
   toward the sun. The picture is rendered in HDR, then bloom (lights, flames,
-  the sun), a filmic tone curve, a light colour grade and a vignette are
-  applied.
+  the sun), a filmic tone curve, a light colour grade, a light sharpening
+  and a vignette are applied.
+- **Ray-traced look, in real time.** Effects that march rays through the
+  frame's depth buffer give much of what ray tracing gives, on any graphics
+  card and in the browser:
+  - *Reflections:* seas ripple in the wind and mirror the shore, the rocks,
+    the bases and the people on them. Polished ice on ice worlds does the
+    same, with the sky where a ray escapes the picture.
+  - *Light shafts:* looking toward the sun, its light streams through the
+    dusty air in rays, cut into beams by cliffs, walls and rocks.
+  - *Ambient occlusion:* corners, creases and the ground under and around
+    things get the soft darkening that bounced light leaves.
+
+  These run in the OpenGL version (and the browser demo); *Auto quality*
+  lowers the resolution first and turns them off only as a last resort.
 - **Astronauts** are sculpted, not stacked from boxes: each body part is a
   smooth distance-field shape (torso, chest, shoulders and backpack with its
   oxygen tanks blended into one piece; tapered arms and legs with cloth folds

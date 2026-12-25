@@ -50,6 +50,25 @@ struct Gfx {
     bool postFx = true;   // bloom + filmic tone mapping (off = plain clamp)
     bool shadows = true;  // sun shadows on the Martian surface
 
+    // Screen-space effects (OpenGL renderer): light shafts, ambient occlusion and
+    // ray-marched reflections, which give much of the look of ray tracing.
+    bool fancy = true;
+    // Before present(): the camera and sun of the frame (toSun: unit vector toward the sun).
+    void setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao);
+    void copyScene();  // inside the 3D scene: snapshot colour and depth for reflections
+    // A flat reflective surface: mode 0 water (blended over the scene), 1 glossy ice (added on top).
+    void drawReflective(const Mesh& m, Matrix t, Color base, int mode, float strength, float time);
+    RenderTexture2D sceneCopy{};
+    Shader reflect{};
+    Material reflectMat{};
+    int rfViewProj = -1, rfViewPos = -1, rfNearFar = -1, rfSkyTop = -1, rfSkyHorizon = -1, rfSun = -1, rfSunColor = -1, rfMode = -1, rfTime = -1,
+        rfFogColor = -1, rfFogDensity = -1, rfStrength = -1;
+    int postDepth = -1, postSunUV = -1, postSunOn = -1, postRayColor = -1, postAO = -1, postNearFar = -1, postTanHalf = -1, postAspect = -1;
+    Vector2 sunUV_{}, nearFar_{0.04f, 1500}, tanHalf_{1, 1};
+    float sunOn_ = 0, aoOn_ = 0;
+    Vector3 rayColor_{};
+    bool depthSaved_ = false;
+
     bool init();  // after InitWindow (each renderer has its own)
     void unload();
 

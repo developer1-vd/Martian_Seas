@@ -273,9 +273,13 @@ void main() {
 
 // Final picture: bloom, exposure, ACES filmic curve, gentle grade, vignette, dither.
 const char* kPostFS = R"(#version 330
-in vec2 uv; uniform sampler2D texture0; uniform sampler2D bloomTex;
+in vec2 uv; uniform sampler2D texture0; uniform sampler2D bloomTex; uniform sampler2D depthTex;
 uniform float bloomStrength; uniform float exposure; uniform float time;
+uniform vec2 sunUV; uniform float sunOn; uniform vec3 rayColor;   // light shafts
+uniform float aoOn; uniform vec2 nearFar; uniform vec2 tanHalf; uniform float aspect;
 out vec4 finalColor;
+float linDepth(vec2 p) { float z = texture(depthTex, p).r * 2.0 - 1.0; return 2.0 * nearFar.x * nearFar.y / (nearFar.y + nearFar.x - z * (nearFar.y - nearFar.x)); }
+vec3 viewAt(vec2 p) { float d = linDepth(p); return vec3((p * 2.0 - 1.0) * tanHalf * d, -d); }
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
@@ -284,6 +288,45 @@ void main() {
     vec3 nb = texture(texture0, uv + vec2(px.x, 0.0)).rgb + texture(texture0, uv - vec2(px.x, 0.0)).rgb
             + texture(texture0, uv + vec2(0.0, px.y)).rgb + texture(texture0, uv - vec2(0.0, px.y)).rgb;
     c = max(c + (c - nb * 0.25) * 0.35, vec3(0.0));                  // crisp edges and fine detail
+    // Ambient occlusion from the depth buffer: corners, creases and the ground
+    // under things get the soft shadow that bounced light would leave.
+    if (aoOn > 0.5) {
+        float d0 = texture(depthTex, uv).r;
+        if (d0 < 0.9999) {
+            vec3 P = viewAt(uv);
+            vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+            float R = 0.55, occ = 0.0;
+            float rad = R / (-P.z * tanHalf.y * 2.0);               // the radius on screen (0..1 units)
+            float rot = hash12(gl_FragCoord.xy) * 6.2831853;
+            for (int i = 0; i < 12; ++i) {
+                float t = (float(i) + 0.5) / 12.0;
+                float a = rot + float(i) * 2.39996;                  // golden angle spiral
+                vec2 o = vec2(cos(a), sin(a) * aspect) * rad * t;
+                vec3 S = viewAt(uv + o) - P;
+                float l = length(S);
+                occ += max(0.0, dot(N, S / max(l, 1e-4)) - 0.15) * (1.0 - smoothstep(R * 0.6, R * 1.6, l));
+            }
+            float ao = clamp(1.0 - occ / 12.0 * 1.6, 0.0, 1.0);
+            c *= mix(1.0, ao, smoothstep(nearFar.y * 0.25, nearFar.y * 0.05, -P.z));  // fades out far away
+        }
+    }
+    // Light shafts: march toward the sun over the depth buffer; open sky lets
+    // sunlight through the dusty air, terrain and buildings cast it into rays.
+    if (sunOn > 0.0) {
+        vec2 toSun = sunUV - uv;
+        float jitter = hash12(gl_FragCoord.xy + fract(time) * 91.0);
+        float acc = 0.0, w = 1.0;
+        for (int i = 0; i < 40; ++i) {
+            vec2 p = uv + toSun * ((float(i) + jitter) / 40.0);
+            if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) { w *= 0.96; continue; }
+            acc += step(0.99999, texture(depthTex, p).r) * w;
+            w *= 0.96;
+        }
+        acc /= 22.0;
+        vec2 dd = toSun * vec2(aspect, 1.0);
+        float near = exp(-dot(dd, dd) * 2.2);
+        c += rayColor * acc * near * sunOn;
+    }
     c += texture(bloomTex, uv).rgb * bloomStrength;
     c = aces(c * exposure);
     c = pow(c, vec3(1.0 / 2.2));
@@ -295,6 +338,78 @@ void main() {
     c *= 1.0 - 0.42 * dot(d, d);                                   // vignette
     c += (hash12(gl_FragCoord.xy + fract(time) * 517.0) - 0.5) / 255.0;  // dither: no banding
     finalColor = vec4(c, 1.0);
+})";
+
+// Reflections, marched through the scene's depth: water and ice show the actual
+// rocks, buildings and people around them, then the sky where the ray escapes.
+const char* kReflectFS = R"(#version 330
+in vec3 fragPos; in vec2 fragUV; in vec3 fragNormal; in vec4 fragColor;
+uniform sampler2D texture0; uniform sampler2D depthTex; uniform vec4 colDiffuse;
+uniform mat4 viewProj; uniform vec3 viewPos; uniform vec2 nearFar;
+uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunDir; uniform vec3 sunColor;
+uniform vec3 fogColor; uniform float fogDensity;
+uniform float mode; uniform float time; uniform float strength;
+out vec4 finalColor;
+vec3 lin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float linDepth(float d) { float z = d * 2.0 - 1.0; return 2.0 * nearFar.x * nearFar.y / (nearFar.y + nearFar.x - z * (nearFar.y - nearFar.x)); }
+vec2 project(vec3 p, out float depth) { vec4 c = viewProj * vec4(p, 1.0); depth = c.w; return c.xy / c.w * 0.5 + 0.5; }
+void main() {
+    vec3 N = vec3(0.0, 1.0, 0.0);
+    vec2 q = fragPos.xz;
+    if (mode < 0.5) {  // water: wind ripples in three sizes
+        N = normalize(vec3(0.045 * sin(q.x * 1.3 + time * 1.7) + 0.03 * sin(q.y * 2.1 - time * 1.3) + 0.015 * sin((q.x + q.y) * 3.7 + time * 2.3),
+                           1.0,
+                           0.045 * cos(q.y * 1.1 + time * 1.5) + 0.02 * cos(q.x * 2.7 + time) + 0.015 * cos((q.x - q.y) * 4.1 - time * 2.0)));
+    } else {           // ice: the ground's own slope, with frosty grain
+        N = normalize(normalize(fragNormal) + vec3((hash12(floor(q * 9.0)) - 0.5) * 0.06, 0.0, (hash12(floor(q * 9.0) + 17.0) - 0.5) * 0.06));
+    }
+    vec3 V = normalize(fragPos - viewPos);
+    vec3 R = reflect(V, N);
+    vec3 L = normalize(-sunDir);
+    vec3 sky = mix(lin(skyHorizon), lin(skyTop), clamp(R.y * 1.6, 0.0, 1.0)) * 1.9
+             + lin(sunColor) * (pow(max(dot(R, L), 0.0), 600.0) * 30.0 + pow(max(dot(R, L), 0.0), 40.0) * 0.6);
+    vec3 refl = sky;
+    // march the reflected ray: steps grow with distance, then a binary search pins the hit
+    float stepL = 0.18 + hash12(gl_FragCoord.xy) * 0.12;
+    vec3 p = fragPos + N * 0.02;
+    for (int i = 0; i < 36; ++i) {
+        vec3 np = p + R * stepL;
+        float rd;
+        vec2 uv = project(np, rd);
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || rd < nearFar.x) break;
+        float sd = linDepth(texture(depthTex, uv).r);
+        if (rd > sd && rd - sd < stepL * 1.5 + 0.25) {
+            vec3 a = p, b = np;
+            for (int k = 0; k < 6; ++k) {
+                vec3 m = 0.5 * (a + b);
+                float md;
+                vec2 muv = project(m, md);
+                if (md > linDepth(texture(depthTex, muv).r)) b = m; else a = m;
+            }
+            float hd;
+            vec2 huv = project(b, hd);
+            vec2 e = smoothstep(0.0, 0.08, huv) * smoothstep(1.0, 0.92, huv);  // fade near the screen edges
+            refl = mix(sky, texture(texture0, huv).rgb, e.x * e.y * (1.0 - float(i) / 36.0 * 0.5));
+            break;
+        }
+        p = np;
+        stepL *= 1.13;
+    }
+    float ndv = max(dot(N, -V), 0.0);
+    float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float dist = length(viewPos - fragPos);
+    float fog = 1.0 - exp(-dist * fogDensity);
+    if (mode < 0.5) {
+        vec3 body = lin(colDiffuse.rgb) * (lin(skyHorizon) * 0.9 + lin(sunColor) * 0.5 * max(L.y, 0.0));
+        vec3 col = mix(body, refl, clamp(fres * strength + 0.06, 0.0, 1.0));
+        col = mix(col, lin(fogColor) * 1.15, fog);
+        finalColor = vec4(col, mix(colDiffuse.a, 1.0, fres));
+    } else {
+        float level = smoothstep(0.75, 0.97, N.y);  // only the level ice is polished
+        vec3 col = refl * fres * strength * level * (1.0 - fog);
+        finalColor = vec4(col, 1.0);
+    }
 })";
 
 void litLocations(Shader& s) {
@@ -329,10 +444,21 @@ RenderTexture2D loadHdrTarget(int w, int h, bool withDepth) {
     t.texture.width = w; t.texture.height = h; t.texture.mipmaps = 1;
     t.texture.format = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16;
     rlFramebufferAttach(t.id, t.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
-    if (withDepth) {
-        t.depth.id = rlLoadTextureDepth(w, h, true);
+    if (withDepth) {  // a depth texture, so the effects in present() can read it
+#if defined(__EMSCRIPTEN__)
+        glGenTextures(1, &t.depth.id);
+        glBindTexture(GL_TEXTURE_2D, t.depth.id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+#else
+        t.depth.id = rlLoadTextureDepth(w, h, false);
+#endif
         t.depth.width = w; t.depth.height = h; t.depth.format = 19; t.depth.mipmaps = 1;
-        rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
+        rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
     }
     bool ok = rlFramebufferComplete(t.id);
     rlDisableFramebuffer();
@@ -371,7 +497,19 @@ bool Gfx::init() {
     down = loadShader(kQuadVS, kDownFS);
     up = loadShader(kQuadVS, kUpFS);
     post = loadShader(kQuadVS, kPostFS);
-    litLocations(lit); litLocations(sky); litLocations(planet);
+    reflect = loadShader(kLitVS, kReflectFS);
+    litLocations(lit); litLocations(sky); litLocations(planet); litLocations(reflect);
+    reflect.locs[SHADER_LOC_MAP_SPECULAR] = GetShaderLocation(reflect, "depthTex");
+    rfViewProj = GetShaderLocation(reflect, "viewProj"); rfViewPos = GetShaderLocation(reflect, "viewPos");
+    rfNearFar = GetShaderLocation(reflect, "nearFar"); rfSkyTop = GetShaderLocation(reflect, "skyTop");
+    rfSkyHorizon = GetShaderLocation(reflect, "skyHorizon"); rfSun = GetShaderLocation(reflect, "sunDir");
+    rfSunColor = GetShaderLocation(reflect, "sunColor"); rfMode = GetShaderLocation(reflect, "mode");
+    rfTime = GetShaderLocation(reflect, "time"); rfFogColor = GetShaderLocation(reflect, "fogColor");
+    rfFogDensity = GetShaderLocation(reflect, "fogDensity"); rfStrength = GetShaderLocation(reflect, "strength");
+    postDepth = GetShaderLocation(post, "depthTex"); postSunUV = GetShaderLocation(post, "sunUV");
+    postSunOn = GetShaderLocation(post, "sunOn"); postRayColor = GetShaderLocation(post, "rayColor");
+    postAO = GetShaderLocation(post, "aoOn"); postNearFar = GetShaderLocation(post, "nearFar");
+    postTanHalf = GetShaderLocation(post, "tanHalf"); postAspect = GetShaderLocation(post, "aspect");
     lit.locs[SHADER_LOC_MAP_METALNESS] = GetShaderLocation(lit, "shadowMap");
     lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
     litGroundRect = GetShaderLocation(lit, "groundRect");
@@ -404,6 +542,8 @@ bool Gfx::init() {
     planetMat.shader = planet;
     depthMat = LoadMaterialDefault();
     depthMat.shader = depth;
+    reflectMat = LoadMaterialDefault();
+    reflectMat.shader = reflect;
     mat.maps[MATERIAL_MAP_METALNESS].texture = white;
     mat.maps[MATERIAL_MAP_NORMAL].texture = white;
     setGround(Texture2D{}, 0);
@@ -446,7 +586,8 @@ void Gfx::unload() {
     UnloadRenderTexture(target);
     for (int i = 0; i < bloomLevels; ++i) UnloadRenderTexture(bloom[i]);
     if (shadowRT.id) rlUnloadFramebuffer(shadowRT.id);
-    UnloadShader(depth); UnloadShader(down); UnloadShader(up); UnloadShader(post);
+    UnloadShader(depth); UnloadShader(down); UnloadShader(up); UnloadShader(post); UnloadShader(reflect);
+    if (sceneCopy.id) UnloadRenderTexture(sceneCopy);
     UnloadShader(lit); UnloadShader(sky); UnloadShader(planet);
     unloadCommon();
 }
@@ -462,8 +603,10 @@ void Gfx::ensureTarget() {
     w = int(w * cap); h = int(h * cap);
     if (w == targetW && h == targetH && target.id) return;
     if (target.id) UnloadRenderTexture(target);
+    if (sceneCopy.id) UnloadRenderTexture(sceneCopy);
     for (int i = 0; i < bloomLevels; ++i) UnloadRenderTexture(bloom[i]);
     target = loadHdrTarget(w, h, true);
+    sceneCopy = loadHdrTarget(w, h, true);
     targetW = w; targetH = h;
     // Bloom chain: half the window, then halving again down to a few pixels.
     bloomLevels = 0;
@@ -528,11 +671,78 @@ void Gfx::beginScene(Color clear) {
     ClearBackground(clear);
 }
 
-void Gfx::endScene() { EndTextureMode(); }
+// Copy the frame's colour and/or depth into sceneCopy (masks: 0x4000 colour, 0x100 depth).
+static void blitToCopy(unsigned int from, unsigned int to, int w, int h, int mask) {
+    rlDrawRenderBatchActive();
+#if defined(__EMSCRIPTEN__)
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GLbitfield(mask), GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, from);
+#else
+    rlBindFramebuffer(RL_READ_FRAMEBUFFER, from);
+    rlBindFramebuffer(RL_DRAW_FRAMEBUFFER, to);
+    rlBlitFramebuffer(0, 0, w, h, 0, 0, w, h, mask);
+    rlBindFramebuffer(0x8D40, from);  // GL_FRAMEBUFFER
+#endif
+}
+
+void Gfx::copyScene() {
+    if (!fancy || !sceneCopy.id || !target.depth.id) return;
+    blitToCopy(target.id, sceneCopy.id, target.texture.width, target.texture.height, 0x4000 | 0x100);
+}
+
+void Gfx::endScene() {
+    // The effects read depth from the copy: save it unless clearDepth() already did
+    // (the first-person gun clears depth before it is drawn).
+    if (fancy && !depthSaved_ && sceneCopy.id) blitToCopy(target.id, sceneCopy.id, target.texture.width, target.texture.height, 0x100);
+    depthSaved_ = false;
+    EndTextureMode();
+}
 
 void Gfx::clearDepth() {
+    if (fancy && sceneCopy.id) {
+        blitToCopy(target.id, sceneCopy.id, target.texture.width, target.texture.height, 0x100);
+        depthSaved_ = true;
+    }
     rlDrawRenderBatchActive();
     glClear(0x00000100);  // GL_DEPTH_BUFFER_BIT
+}
+
+void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao) {
+    nearFar_ = {nearPlane, farPlane};
+    float sw = float(std::max(1, GetScreenWidth())), sh = float(std::max(1, GetScreenHeight()));
+    float th = std::tan(cam.fovy * DEG2RAD * 0.5f);
+    tanHalf_ = {th * sw / sh, th};
+    aoOn_ = ao && fancy ? 1.0f : 0.0f;
+    rayColor_ = rayColor;
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    float facing = Vector3DotProduct(fwd, toSun);
+    sunOn_ = 0;
+    if (fancy && facing > 0.05f && Vector3Length(rayColor) > 0.001f) {
+        Vector2 sp = GetWorldToScreen(Vector3Add(cam.position, Vector3Scale(toSun, 100)), cam);
+        sunUV_ = {sp.x / sw, 1 - sp.y / sh};
+        sunOn_ = std::min(1.0f, (facing - 0.05f) * 3);
+    }
+}
+
+void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float strength, float time) {
+    if (shadowPass) return;
+    if (!fancy || !sceneCopy.id) {
+        if (mode == 0) draw(m, t, base, 0.02f, 0.9f);
+        return;
+    }
+    Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    SetShaderValueMatrix(reflect, rfViewProj, vp);
+    SetShaderValue(reflect, rfNearFar, &nearFar_, SHADER_UNIFORM_VEC2);
+    float md = float(mode);
+    set1(reflect, rfMode, md);
+    set1(reflect, rfTime, time);
+    set1(reflect, rfStrength, strength);
+    reflectMat.maps[MATERIAL_MAP_DIFFUSE].texture = sceneCopy.texture;
+    reflectMat.maps[MATERIAL_MAP_DIFFUSE].color = base;
+    reflectMat.maps[MATERIAL_MAP_SPECULAR].texture = Texture2D{sceneCopy.depth.id, sceneCopy.depth.width, sceneCopy.depth.height, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE};
+    DrawMesh(m, reflectMat, t);
 }
 
 void Gfx::present() {
@@ -578,7 +788,18 @@ void Gfx::present() {
     SetShaderValue(post, postBloomStrength, &bs, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postExposure, &exposure, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postTime, &t, SHADER_UNIFORM_FLOAT);
+    bool fx = fancy && sceneCopy.id && sceneCopy.depth.id;
+    SetShaderValueTexture(post, postDepth, fx ? Texture2D{sceneCopy.depth.id, sceneCopy.depth.width, sceneCopy.depth.height, 1, 19} : white);
+    float sOn = fx ? sunOn_ : 0.0f, aOn = fx ? aoOn_ : 0.0f, asp = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+    SetShaderValue(post, postSunOn, &sOn, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(post, postAO, &aOn, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(post, postSunUV, &sunUV_, SHADER_UNIFORM_VEC2);
+    SetShaderValue(post, postRayColor, &rayColor_, SHADER_UNIFORM_VEC3);
+    SetShaderValue(post, postNearFar, &nearFar_, SHADER_UNIFORM_VEC2);
+    SetShaderValue(post, postTanHalf, &tanHalf_, SHADER_UNIFORM_VEC2);
+    SetShaderValue(post, postAspect, &asp, SHADER_UNIFORM_FLOAT);
     DrawTexturePro(target.texture, src, dst, {0, 0}, 0, WHITE);
+    sunOn_ = aoOn_ = 0;  // a scene that does not call setPostView gets neither
     EndShaderMode();
 }
 
@@ -595,6 +816,13 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
     contactOK_ = !L.space;
     set3(planet, plSunDir, Vector3Normalize(L.sunDir));
     set3(planet, plViewPos, viewPos);
+    set3(reflect, rfViewPos, viewPos);
+    set3(reflect, rfSkyTop, L.skyTop);
+    set3(reflect, rfSkyHorizon, L.skyHorizon);
+    set3(reflect, rfSun, Vector3Normalize(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir));
+    set3(reflect, rfSunColor, L.sunColor);
+    set3(reflect, rfFogColor, L.fogColor);
+    set1(reflect, rfFogDensity, L.fogDensity);
 }
 
 void Gfx::setSurface(float emissive, float specular, float bumpAmt, float ao) {
