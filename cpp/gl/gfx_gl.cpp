@@ -280,6 +280,10 @@ float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx +
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
     vec3 c = texture(texture0, uv).rgb;
+    vec2 px = vec2(abs(dFdx(uv.x)), abs(dFdy(uv.y)));                // one screen pixel
+    vec3 nb = texture(texture0, uv + vec2(px.x, 0.0)).rgb + texture(texture0, uv - vec2(px.x, 0.0)).rgb
+            + texture(texture0, uv + vec2(0.0, px.y)).rgb + texture(texture0, uv - vec2(0.0, px.y)).rgb;
+    c = max(c + (c - nb * 0.25) * 0.35, vec3(0.0));                  // crisp edges and fine detail
     c += texture(bloomTex, uv).rgb * bloomStrength;
     c = aces(c * exposure);
     c = pow(c, vec3(1.0 / 2.2));

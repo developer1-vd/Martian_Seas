@@ -94,7 +94,7 @@ private:
     int litGroundRect = -1;
     float cur_[4] = {-1, -1, -1, -1};
     void setSurface(float emissive, float specular, float bumpAmt, float ao);
-    float slowTime = 0;
+    float slowTime = 0, fastTime = 0;
     RenderTexture2D shadowRT{};
     int shadowSize = 4096;
     bool shadowReady = false;

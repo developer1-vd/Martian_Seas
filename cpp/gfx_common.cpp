@@ -407,6 +407,15 @@ void Gfx::adaptQuality(float dt) {
     if (slowTime > 3 && ssaa > 1.0f) {
         ssaa = std::max(1.0f, ssaa - 0.5f);
         slowTime = 0;
+        fastTime = 0;
+    }
+    // ...and go back up once frames are quick again (a slow moment while loading
+    // should not leave the picture soft for the rest of the game).
+    if (dt < 1.0f / 70) fastTime += dt;
+    else fastTime = 0;
+    if (fastTime > 8 && ssaa < 2.0f) {
+        ssaa = std::min(2.0f, ssaa + 0.5f);
+        fastTime = 0;
     }
 }
 

@@ -91,11 +91,6 @@ std::string sanitizeName(const std::string& in) {
     return out.empty() ? "Player" : out;
 }
 
-void bar(float x, float y, float w, float h, float frac, Color c, const std::string& label) {
-    rect(x, y, w, h, {0, 0, 0, 140});
-    rect(x + 2, y + 2, (w - 4) * std::clamp(frac, 0.0f, 1.0f), h - 4, c);
-    gfx.text(label, x + 8, y + (h - 22) / 2, 22, kText, true);
-}
 
 // ---------------------------------------------------------------------------
 // Menus: drawn over a slow fly-by of Mars
@@ -557,25 +552,77 @@ struct Hud {
     float camToast = 0;
     std::string toast;
     bool scores = false;
+    bool bigMap = false;  // M: the whole map
 
-    void minimap(const World& w, const SurfaceView& sv, int myId, float yaw) {
+    // The Martian Seas look: slanted panels with a copper edge.
+    static constexpr Color kPanel{14, 10, 12, 175}, kCopper{214, 124, 64, 255};
+    // A filled polygon around p (screen pixels), drawn as a fan of triangles.
+    static void poly(Vector2 p, int sides, float r, float rotDeg, Color c) {
+        float a0 = rotDeg * PI / 180;
+        for (int i = 0; i < sides; ++i) {
+            float a = a0 + 2 * PI * i / sides, b = a0 + 2 * PI * (i + 1) / sides;
+            Vector2 q1{p.x + std::cos(a) * r, p.y + std::sin(a) * r}, q2{p.x + std::cos(b) * r, p.y + std::sin(b) * r};
+            DrawTriangle(p, q2, q1, c);
+            DrawTriangle(p, q1, q2, c);
+        }
+    }
+    static void slant(float x, float y, float w, float h, Color c, float skew = 14) {
+        Vector2 a{(x + skew) * K(), y * K()}, b{(x + w + skew) * K(), y * K()}, cc{(x + w) * K(), (y + h) * K()}, d{x * K(), (y + h) * K()};
+        DrawTriangle(a, d, cc, c);
+        DrawTriangle(a, cc, b, c);
+    }
+    static void slantEdge(float x, float y, float w, float h, Color c, float skew = 14, float th = 2) {
+        Vector2 a{(x + skew) * K(), y * K()}, b{(x + w + skew) * K(), y * K()}, cc{(x + w) * K(), (y + h) * K()}, d{x * K(), (y + h) * K()};
+        DrawLineEx(a, b, th * K(), c); DrawLineEx(b, cc, th * K(), c); DrawLineEx(cc, d, th * K(), c); DrawLineEx(d, a, th * K(), c);
+    }
+    // A slanted bar: empty track, fill, a bright tip, a label on the left and a number on the right.
+    static void meter(float x, float y, float w, float h, float frac, Color c, const std::string& label, const std::string& num) {
+        frac = std::clamp(frac, 0.0f, 1.0f);
+        slant(x, y, w, h, kPanel, h * 0.45f);
+        if (frac > 0) {
+            slant(x + 3, y + 3, (w - 6) * frac, h - 6, c, (h - 6) * 0.45f);
+            slant(x + 3, y + 3, (w - 6) * frac, (h - 6) * 0.35f, fade(WHITE, 0.25f), (h - 6) * 0.45f * 0.35f);
+        }
+        slantEdge(x, y, w, h, fade(kCopper, 0.8f), h * 0.45f, 1.5f);
+        float ts = h * 0.6f;
+        if (!label.empty()) gfx.text(label, x + h * 0.45f + 10, y + (h - ts) / 2 - 1, ts, kText, true);
+        if (!num.empty()) gfx.text(num, x + w - 8 - gfx.textWidth(num, ts, true), y + (h - ts) / 2 - 1, ts, kText, true);
+    }
+
+    // The map: north is up. With `whole`, the full map scaled into the box.
+    void mapView(const World& w, const SurfaceView& sv, int myId, float yaw, float x, float y, float size, bool whole) {
         const Player* me = findPlayer(w, myId);
         if (!me) return;
-        float size = 280, x = 30, y = 30;
-        float span = w.mode == Mode::Explore ? 40.0f : 40.0f;  // cells shown across
-        rect(x - 4, y - 4, size + 8, size + 8, {0, 0, 0, 150});
-        // the part of the map around you
-        float cx = me->x, cy = me->y;
+        float span = whole ? float(std::max(w.W, w.H)) : 40.0f;  // cells across
+        float cx = whole ? w.W * 0.5f : me->x, cy = whole ? w.H * 0.5f : me->y;
+        rect(x - 6, y - 6, size + 12, size + 12, kPanel);
         Rectangle src{(cx - span / 2) * 4, (cy - span / 2) * 4, span * 4, span * 4};
         BeginScissorMode(int(x * K()), int(y * K()), int(size * K()), int(size * K()));
+        rect(x, y, size, size, {20, 12, 10, 255});
         DrawTexturePro(sv.minimap, src, {x * K(), y * K(), size * K(), size * K()}, {0, 0}, 0, WHITE);
+        float k = size / span;
+        auto at = [&](float px, float py) { return Vector2{(x + (px - cx + span / 2) * k) * K(), (y + (py - cy + span / 2) * k) * K()}; };
         auto dot = [&](float px, float py, float r, Color c) {
-            float sx = x + (px - cx + span / 2) / span * size, sy = y + (py - cy + span / 2) / span * size;
-            DrawCircleV({sx * K(), sy * K()}, r * K(), c);
+            Vector2 p = at(px, py);
+            DrawCircleV(p, (r + 1.5f) * K(), {0, 0, 0, 160});
+            DrawCircleV(p, r * K(), c);
         };
+        // grid lines every 8 cells, like a survey map
+        for (int g = 0; g <= std::max(w.W, w.H); g += 8) {
+            Vector2 a = at(float(g), 0), b = at(float(g), float(w.H)), c = at(0, float(g)), d = at(float(w.W), float(g));
+            DrawLineEx(a, b, 1, {255, 255, 255, 22});
+            DrawLineEx(c, d, 1, {255, 255, 255, 22});
+        }
         for (auto& v : w.vehicles)
-            if (v.alive) dot(v.x, v.y, 6, {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
-        for (auto& l : w.landmarks) dot(l.x, l.y, 6, l.found ? kGold : Color{160, 160, 160, 255});
+            if (v.alive) dot(v.x, v.y, whole ? 5 : 6, {kVehicles[v.kind].r, kVehicles[v.kind].g, kVehicles[v.kind].b, 255});
+        for (auto& l : w.landmarks) {
+            Vector2 p = at(l.x, l.y);
+            float r = (whole ? 7 : 6) * K();
+            Color c = l.found ? kGold : Color{200, 200, 200, 255};
+            poly(p, 4, r + 2 * K(), 0, {0, 0, 0, 170});
+            poly(p, 4, r, 0, c);
+            if (whole && l.found) gfx.text(l.name, p.x / K() + 10, p.y / K() - 10, 18, kGold, true);
+        }
         for (auto& pk : w.pickups)
             if (pk.timer <= 0) dot(pk.x, pk.y, 3.5f, pk.gun < 0 ? Color{240, 60, 60, 255} : Color{kGuns[pk.gun].r, kGuns[pk.gun].g, kGuns[pk.gun].b, 255});
         for (auto& p : w.players) {
@@ -583,15 +630,91 @@ struct Hud {
             bool friendOrSeen = !w.enemies(*me, p) || p.flash > 0 || w.los3(me->x, me->y, me->z + kEye, p.x, p.y, p.z + 0.6f);
             if (friendOrSeen) dot(p.x, p.y, 5, w.enemies(*me, p) ? kBad : kSky);
         }
-        // you: an arrow
-        float sx = (x + size / 2) * K(), sy = (y + size / 2) * K(), r = 11 * K();
-        Vector2 a{sx + std::cos(yaw) * r, sy + std::sin(yaw) * r};
-        Vector2 b{sx + std::cos(yaw + 2.5f) * r * 0.8f, sy + std::sin(yaw + 2.5f) * r * 0.8f};
-        Vector2 c{sx + std::cos(yaw - 2.5f) * r * 0.8f, sy + std::sin(yaw - 2.5f) * r * 0.8f};
-        DrawTriangle(a, c, b, WHITE);
-        DrawTriangle(a, b, c, WHITE);
+        // you: an arrow with a view cone
+        Vector2 c = at(me->x, me->y);
+        float r = (whole ? 13 : 11) * K();
+        Vector2 l1{c.x + std::cos(yaw - 0.45f) * r * 4, c.y + std::sin(yaw - 0.45f) * r * 4};
+        Vector2 l2{c.x + std::cos(yaw + 0.45f) * r * 4, c.y + std::sin(yaw + 0.45f) * r * 4};
+        DrawTriangle(c, l2, l1, {255, 255, 255, 40});
+        DrawTriangle(c, l1, l2, {255, 255, 255, 40});
+        Vector2 a{c.x + std::cos(yaw) * r, c.y + std::sin(yaw) * r};
+        Vector2 b{c.x + std::cos(yaw + 2.5f) * r * 0.8f, c.y + std::sin(yaw + 2.5f) * r * 0.8f};
+        Vector2 e{c.x + std::cos(yaw - 2.5f) * r * 0.8f, c.y + std::sin(yaw - 2.5f) * r * 0.8f};
+        DrawTriangle(a, e, b, kGold);
+        DrawTriangle(a, b, e, kGold);
         EndScissorMode();
-        frame(x - 4, y - 4, size + 8, size + 8, {255, 210, 90, 120});
+        frame(x - 6, y - 6, size + 12, size + 12, fade(kCopper, 0.9f), 2);
+        // corner brackets
+        float q = 22;
+        for (int i = 0; i < 4; ++i) {
+            float bx = i % 2 ? x + size + 6 : x - 6, by = i / 2 ? y + size + 6 : y - 6, sx = i % 2 ? -1.0f : 1.0f, sy = i / 2 ? -1.0f : 1.0f;
+            rect(std::min(bx, bx + sx * q), by - (sy < 0 ? 4 : 0), q, 4, kGold);
+            rect(bx - (sx < 0 ? 4 : 0), std::min(by, by + sy * q), 4, q, kGold);
+        }
+        gfx.text("N", x + size / 2 - 6, y + 4, 20, kGold, true);
+    }
+
+    void minimap(const World& w, const SurfaceView& sv, int myId, float yaw) {
+        float size = 250;
+        mapView(w, sv, myId, yaw, RW() - size - 34, 30, size, false);
+    }
+
+    void fullMap(const World& w, const SurfaceView& sv, int myId, float yaw) {
+        if (!bigMap) return;
+        rect(0, 0, RW(), 1080, {6, 4, 6, 215});
+        float size = 800, x = RW() / 2 - size / 2, y = 222;
+        gfx.textCentered(w.siteName, RW() / 2, 138, 36, kText, true);
+        gfx.textCentered(tr("M  close the map"), RW() / 2, 180, 20, kDim);
+        mapView(w, sv, myId, yaw, x, y, size, true);
+    }
+
+    // Heading strip across the top. `goal`: a bearing to mark (landmark signal), or NaN.
+    void compass(float yaw, float goal = NAN) {
+        float w = 620, h = 34, x = RW() / 2 - w / 2, y = 16, cx = RW() / 2;
+        float bearing = std::fmod(std::atan2(std::cos(yaw), -std::sin(yaw)) * 180 / PI + 360, 360.0f);
+        slant(x, y, w, h, kPanel, 10);
+        float ppd = w / 150;  // pixels per degree: 150 degrees across
+        BeginScissorMode(int((x + 12) * K()), int(y * K()), int((w - 12) * K()), int(h * K()));
+        static const char* names[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        for (int d = 0; d < 360; d += 5) {
+            float rel = std::fmod(d - bearing + 540, 360.0f) - 180;
+            if (std::fabs(rel) > 80) continue;
+            float px = cx + rel * ppd;
+            float a = 1 - std::fabs(rel) / 85;
+            if (d % 45 == 0) {
+                std::string n = names[d / 45];
+                gfx.textCentered(n, px, y + 5, 22, fade(d == 0 ? kBad : kText, a), true);
+            } else if (d % 15 == 0) {
+                rect(px - 1, y + h - 14, 2, 10, fade(kText, a * 0.8f));
+                if (d % 30 == 0) gfx.textCentered(std::to_string(d), px, y + 3, 14, fade(kDim, a));
+            } else {
+                rect(px - 0.5f, y + h - 8, 1, 5, fade(kDim, a * 0.7f));
+            }
+        }
+        if (!std::isnan(goal)) {
+            float gb = std::fmod(goal * 180 / PI + 360, 360.0f);
+            float rel = std::clamp(std::fmod(gb - bearing + 540, 360.0f) - 180, -72.0f, 72.0f);
+            poly({(cx + rel * ppd) * K(), (y + h - 5) * K()}, 4, 7 * K(), 0, kGold);
+        }
+        EndScissorMode();
+        slantEdge(x, y, w, h, fade(kCopper, 0.85f), 10, 1.5f);
+        // your heading
+        DrawTriangle({cx * K(), (y + h - 2) * K()}, {(cx + 8) * K(), (y + h + 9) * K()}, {(cx - 8) * K(), (y + h + 9) * K()}, kGold);
+        char deg[8];
+        std::snprintf(deg, sizeof deg, "%03d", int(bearing + 0.5f) % 360);
+        gfx.textCentered(deg, cx, y + h + 10, 18, kGold, true);
+    }
+
+    // Small labelled chips in a row under the minimap.
+    void chips(const std::vector<std::pair<std::string, Color>>& items) {
+        float x = RW() - 34, y = 300;
+        for (auto it = items.rbegin(); it != items.rend(); ++it) {
+            float tw = gfx.textWidth(it->first, 22, true) + 28;
+            x -= tw + 8;
+            slant(x, y, tw, 34, kPanel, 8);
+            rect(x + 2, y + 30, tw - 6, 3, it->second);
+            gfx.text(it->first, x + 16, y + 6, 22, kText, true);
+        }
     }
 
     void nameTags(const World& w, const Camera3D& cam, int viewId) {
@@ -636,57 +759,76 @@ struct Hud {
         }
     }
 
-    // Health, jetpack fuel, vehicle.
+    // Bottom left: health (and spawn shield), jetpack or wingsuit, the vehicle you are in.
     void status(const World& w, const Player& me) {
-        float x = 40, y = 1080 - 150;
+        float x = 40, y = 1080 - 112;
         Color hc = me.hp > 60 ? kGood : me.hp > 30 ? Color{240, 200, 60, 255} : kBad;
-        bar(x, y, 380, 40, me.hp / 100.0f, hc, "HP " + std::to_string(std::max(0, me.hp)));
-        {  // rover bots: how many are out, and when the next one is ready
-            int out = w.helpersOf(me.id);
-            std::string rb = trf("Rover bots {0}/{1}", {std::to_string(out), std::to_string(World::kMaxHelpers)});
-            gfx.text(rb, x + 400, y + 2, 20, kSky, true);
-            if (out >= World::kMaxHelpers) {
-            } else if (me.helperCool > 0) {
-                gfx.text(trf("Rover bot in {0} s", {std::to_string(int(std::ceil(me.helperCool)))}), x + 400, y + 26, 20, kDim);
-            } else {
-                gfx.text(tr("B  deploy a rover bot"), x + 400, y + 26, 20, kGold, true);
-            }
-        }
-        bar(x, y + 50, 380, 30, me.fuel, me.thrusting ? Color{255, 150, 60, 255} : Color{230, 160, 90, 200},
-            me.gliding ? std::string(tr("WINGSUIT")) + "  " + std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : std::string(tr("JETPACK")));
+        if (me.shield > 0) meter(x, y - 34, 300, 26, std::min(1.0f, me.shield / 3), kSky, tr("SHIELD"), "");
+        meter(x, y, 440, 44, me.hp / 100.0f, hc, "", std::to_string(std::max(0, me.hp)));
+        poly({(x + 34) * K(), (y + 22) * K()}, 4, 13 * K(), 45, {0, 0, 0, 120});  // a medical cross
+        rect(x + 27, y + 18, 15, 8, WHITE);
+        rect(x + 30.5f, y + 14.5f, 8, 15, WHITE);
+        bool glide = me.gliding;
+        meter(x, y + 52, 380, 28, me.fuel, me.thrusting ? Color{255, 150, 60, 255} : Color{230, 160, 90, 210},
+              glide ? std::string(tr("WINGSUIT")) : std::string(tr("JETPACK")),
+              glide ? std::to_string(int(me.glideSpeed * 3.6f)) + " km/h" : std::to_string(int(me.fuel * 100)) + "%");
+        float above = y - (me.shield > 0 ? 44 : 10);
         if (me.vehicle >= 0 && size_t(me.vehicle) < w.vehicles.size()) {
             const Vehicle& v = w.vehicles[size_t(me.vehicle)];
             const VehicleInfo& vi = kVehicles[v.kind];
-            std::string label = std::string(vi.name) + "  " + std::to_string(int(std::fabs(v.speed) * 10)) + " km/h";
-            if (vi.flies) label += "  " + trf("alt {0} m", {std::to_string(int(v.z * 2))});
-            bar(x, y - 50, 380, 40, v.hp / vi.hp, Color{kSky.r, kSky.g, kSky.b, 220}, label);
+            std::string num = std::to_string(int(std::fabs(v.speed) * 10)) + " km/h";
+            if (vi.flies) num += "  " + trf("alt {0} m", {std::to_string(int(v.z * 2))});
+            above -= 40;
+            meter(x, above, 440, 32, v.hp / vi.hp, Color{kSky.r, kSky.g, kSky.b, 220}, vi.name, num);
+        }
+        {  // rover bots: how many are out, and when the next one is ready
+            int out = w.helpersOf(me.id);
+            std::string rb = trf("Rover bots {0}/{1}", {std::to_string(out), std::to_string(World::kMaxHelpers)});
+            std::string more = out >= World::kMaxHelpers ? "" : me.helperCool > 0 ? trf("Rover bot in {0} s", {std::to_string(int(std::ceil(me.helperCool)))})
+                                                                                   : std::string(tr("B  deploy a rover bot"));
+            above -= 30;
+            gfx.text(rb, x + 4, above, 20, kSky, true);
+            if (!more.empty()) gfx.text(more, x + 14 + gfx.textWidth(rb, 20, true), above, 20, me.helperCool > 0 ? kDim : kGold, me.helperCool <= 0);
         }
         if (w.mode == Mode::LMS) {
             std::string lives = std::string(tr("Lives")) + "  ";
             for (int i = 0; i < std::max(0, me.lives); ++i) lives += "\xE2\x99\xA5";  // U+2665, a heart per life
-            gfx.text(lives, x, y - 95, 28, kBad, true);
+            gfx.text(lives, x + 4, above - 34, 28, kBad, true);
         }
     }
 
+    // Bottom right: a bar of the guns you carry; the one in your hands stands up.
     void guns(const Player& me) {
         std::vector<int> mine = carried(me);
-        float y = 1080 - 50 - 40.0f * mine.size(), x = RW() - 430;
+        float sw = 118, sh = 84, gap = 8;
+        float x0 = RW() - 44 - mine.size() * (sw + gap), y0 = 1080 - 40 - sh;
         for (size_t slot = 0; slot < mine.size(); ++slot) {
             int g = mine[slot];
             bool on = g == me.gun;
             Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255};
-            float yy = y + slot * 40;
-            rect(x, yy, 400, 36, on ? Color{0, 0, 0, 170} : Color{0, 0, 0, 90});
-            rect(x, yy, 6, 36, gc);
+            float x = x0 + slot * (sw + gap), y = y0 - (on ? 10 : 0);
+            slant(x, y, sw, sh, on ? Color{40, 26, 20, 215} : kPanel, 10);
+            slant(x + 2, y + 2, sw - 4, 6, gc, 1);
+            if (on) {
+                slant(x, y, sw, sh, fade(gc, 0.18f), 10);
+                slantEdge(x, y, sw, sh, kGold, 10, 2.5f);
+            } else {
+                slantEdge(x, y, sw, sh, fade(kCopper, 0.5f), 10, 1.2f);
+            }
+            gfx.text(std::to_string((slot + 1) % 10), x + 16, y + 12, 18, on ? kGold : kDim, true);
+            std::string nm = kGuns[g].name;
+            float ns = fitSize(nm, 20, sw - 26, true);
+            gfx.text(nm, x + 12, y + 34, ns, on ? kText : fade(kText, 0.7f), true);
             std::string ammo = me.ammo[g] < 0 ? "\xE2\x88\x9E" : std::to_string(me.ammo[g]);  // U+221E infinity
-            gfx.text(std::to_string((slot + 1) % 10), x + 16, yy + 6, 22, kDim, true);
-            gfx.text(kGuns[g].name, x + 46, yy + 5, 24, on ? gc : fade(kText, 0.75f), on);
-            gfx.text(ammo, x + 400 - 14 - gfx.textWidth(ammo, 24, true), yy + 5, 24, on ? kText : kDim, true);
+            gfx.text(ammo, x + sw - 12 - gfx.textWidth(ammo, 24, true), y + sh - 30, 24, on ? gc : kDim, true);
         }
     }
 
-    void top(const World& w, const Player& me, const std::string& netInfo) {
+    // Top: the compass, the match line under it, and chips under the minimap.
+    void top(const World& w, const Player& me, const std::string& netInfo, float yaw) {
+        compass(yaw);
         std::string s;
+        Color sc = kGold;
         if (w.mode == Mode::FFA) {
             const Player* lead = &w.players[0];
             for (auto& p : w.players) if (p.kills > lead->kills) lead = &p;
@@ -699,22 +841,25 @@ struct Hud {
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
             s = trf("Standing {0}", {std::to_string(standing)});
         }
-        std::string head = std::string(modeName(w.mode)) + (w.globe.mars() ? "" : " - " + w.globe.name) + "    " + s + "    " + mmss(w.timeLeft) + "    K " +
-                           std::to_string(me.kills) + "  D " + std::to_string(me.deaths);
-        float tw = gfx.textWidth(head, 28, true);
-        rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
-        gfx.textCentered(head, RW() / 2, 28, 28, kText, true);
-        if (!netInfo.empty()) gfx.textCentered(netInfo, RW() / 2, 74, 20, kSky);
+        std::string head = std::string(modeName(w.mode)) + (w.globe.mars() ? "" : " - " + w.globe.name) + "   |   " + s;
+        float tw = gfx.textWidth(head, 22, true);
+        slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
+        gfx.textCentered(head, RW() / 2, 89, 22, kText, true);
+        if (!netInfo.empty()) gfx.textCentered(netInfo, RW() / 2, 122, 18, kSky);
+        chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad}});
+        (void)sc;
     }
 
+    // Top left: what just happened.
     void feed(const World& w) {
-        float y = 30;
+        float y = 34;
         for (auto it = w.feed.rbegin(); it != w.feed.rend(); ++it) {
             float a = std::min(1.0f, it->ttl);
-            float tw = gfx.textWidth(it->text, 24);
-            rect(RW() - tw - 50, y - 4, tw + 24, 36, fade({0, 0, 0, 130}, a));
-            gfx.text(it->text, RW() - tw - 38, y, 24, fade(kGold, a));
-            y += 42;
+            float tw = gfx.textWidth(it->text, 21, true);
+            slant(30, y, tw + 34, 32, fade(kPanel, a), 8);
+            rect(30, y + 4, 4, 24, fade(kCopper, a));
+            gfx.text(it->text, 48, y + 5, 21, fade(kText, a), true);
+            y += 38;
         }
     }
 
@@ -799,38 +944,17 @@ struct Hud {
         char clock[16];
         std::snprintf(clock, sizeof clock, "%02d:%02d", int(tod), int(std::fmod(tod, 1.0f) * 60));
         std::string day = std::to_string(int(w.clock / 240) + 1);
-        std::string buf = (w.globe.mars() ? std::string(tr("Explore Mars")) : trf("Explore {0}", {w.globe.name})) + "    " +
-                          trf("Discovered {0}/{1}", {std::to_string(w.foundCount()), std::to_string(w.landmarks.size())}) + "    " +
-                          (w.globe.mars() ? trf("Sol {0}", {day}) : trf("Day {0}", {day})) + "  " + clock;
-        float tw = gfx.textWidth(buf, 28, true);
-        rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
-        gfx.textCentered(buf, RW() / 2, 28, 28, kText, true);
-        if (goal) {
-            // the signal arrow points to the nearest landmark
-            float rel = wrapAngle(std::atan2(goal->y - me.y, goal->x - me.x) - yaw);
-            float cx = RW() / 2, cy = 125;
-            Vector2 c{cx * K(), cy * K()};
-            float r = 26 * K(), a = rel - PI / 2;
-            Vector2 p1{c.x + std::cos(a) * r, c.y + std::sin(a) * r};
-            Vector2 p2{c.x + std::cos(a + 2.5f) * r * 0.7f, c.y + std::sin(a + 2.5f) * r * 0.7f};
-            Vector2 p3{c.x + std::cos(a - 2.5f) * r * 0.7f, c.y + std::sin(a - 2.5f) * r * 0.7f};
-            DrawCircleV(c, r * 1.25f, {0, 0, 0, 140});
-            DrawTriangle(p1, p3, p2, kGold);
-            DrawTriangle(p1, p2, p3, kGold);
-            gfx.textCentered(trf("Signal  {0} m", {std::to_string(int(bd * 2))}), cx, 165, 24, kGold, true);
-        } else {
-            gfx.textCentered(tr("Everything on this map found!"), RW() / 2, 90, 26, kGold, true);
-        }
+        compass(yaw, goal ? std::atan2(goal->x - me.x, -(goal->y - me.y)) : NAN);
+        std::string head = w.globe.mars() ? std::string(tr("Explore Mars")) : trf("Explore {0}", {w.globe.name});
+        if (goal) head += "   |   " + trf("Signal  {0} m", {std::to_string(int(bd * 2))});
+        else head += "   |   " + std::string(tr("Everything on this map found!"));
+        float tw = gfx.textWidth(head, 22, true);
+        slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
+        gfx.textCentered(head, RW() / 2, 89, 22, goal ? kText : kGold, true);
+        chips({{trf("Discovered {0}/{1}", {std::to_string(w.foundCount()), std::to_string(w.landmarks.size())}), kGold},
+               {(w.globe.mars() ? trf("Sol {0}", {day}) : trf("Day {0}", {day})) + "  " + clock, kCopper}});
         for (auto& l : w.landmarks)
             if (std::hypot(l.x - me.x, l.y - me.y) < 4.5f) gfx.textCentered(l.name, RW() / 2, 300, 44, kGold, true);
-    }
-
-    void help(bool explore, bool multiplayer = false) {
-        std::string h = explore ? tr("WASD move  Mouse look  Space jump/jetpack  G wingsuit  F vehicles  V camera  Esc menu")
-                                : tr("WASD move  Mouse aim  Click fire  Space jump/jetpack  G wingsuit  F vehicles  1-9/wheel guns  V camera  Tab scores  Esc menu");
-        if (multiplayer) h += std::string("  ") + tr("Ctrl+T chat  Q talk");
-        if (touch::active()) return;  // the buttons say it
-        gfx.textCentered(h, RW() / 2, 1080 - 34, fitSize(h, 20, RW() - 40), fade(kDim, 0.9f));
     }
 
     void camToastDraw(float dt) {
@@ -1288,7 +1412,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
         hud.status(w, me);
     } else {
         if (me.alive) hud.crosshair(me, settings.camMode);
-        hud.top(w, me, netInfo);
+        hud.top(w, me, netInfo, yaw);
         hud.feed(w);
         hud.status(w, me);
         hud.guns(me);
@@ -1298,8 +1422,9 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     if (w.mode == Mode::Explore) hud.feed(w);
     gSocial.draw(w);
     if (!gSocial.typing) touch::draw();
-    hud.help(w.mode == Mode::Explore, gSocial.active);
     hud.camToastDraw(dt);
+    if (!gSocial.typing && IsKeyPressed(KEY_M)) hud.bigMap = !hud.bigMap;
+    hud.fullMap(w, sv, viewId, yaw);
     fpsCorner();
     if (me.hurt > 0) rect(0, 0, RW(), 1080, {200, 0, 0, (unsigned char)(me.hurt * 200)});
     EndDrawing();
@@ -1513,7 +1638,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     MatchTracker tracker;
     float time = 0;
     bool wasAlive = true;
-    hud.say(opt("Camera", camName(settings.camMode)) + "   " + tr("(V to change)"));
+    hud.say(opt("Camera", camName(settings.camMode)));
 
     bool typing = false;
     // Network and simulation; active is false while the host is in a menu.
@@ -1883,7 +2008,7 @@ Next runSpace(Profile& prof, bool fresh = false) {
     DisableCursor();
     Next result = Next::Menu;
     float time = 0;
-    hud.say(opt("Camera", spaceCamName(settings.spaceCam)) + "   " + tr("(V to change)"));
+    hud.say(opt("Camera", spaceCamName(settings.spaceCam)));
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
@@ -1947,21 +2072,23 @@ Next runSpace(Profile& prof, bool fresh = false) {
             gfx.text(b.name + "  " + distStr(std::max(0.0f, d - b.r)), sp.x / K() + 14, sp.y / K() - 12, 22, col, true);
         }
         (void)fwd;
-        std::string buf = std::string(tr("Explore Space")) + "    " + trf("Speed {0}", {std::to_string(int(s.speed() + 0.5f))}) + "    " +
-                          trf("Nearest {0}", {s.nearestInfo()}) + "    " +
-                          trf("Discovered {0}/{1}", {std::to_string(s.found()), std::to_string(s.total())});
-        float tw = gfx.textWidth(buf, 28, true);
-        rect(RW() / 2 - tw / 2 - 20, 20, tw + 40, 46, {0, 0, 0, 140});
-        gfx.textCentered(buf, RW() / 2, 28, 28, kText, true);
+        {  // top: where you are; bottom left: how fast you go
+            std::string head = std::string(tr("Explore Space")) + "   |   " + trf("Nearest {0}", {s.nearestInfo()});
+            float tw = gfx.textWidth(head, 24, true);
+            Hud::slant(RW() / 2 - tw / 2 - 24, 20, tw + 48, 40, Hud::kPanel, 10);
+            Hud::slantEdge(RW() / 2 - tw / 2 - 24, 20, tw + 48, 40, fade(Hud::kCopper, 0.85f), 10, 1.5f);
+            gfx.textCentered(head, RW() / 2, 27, 24, kText, true);
+            hud.chips({{trf("Discovered {0}/{1}", {std::to_string(s.found()), std::to_string(s.total())}), kGold}});
+            float sp = s.speed();
+            Hud::meter(40, 1080 - 84, 440, 44, std::sqrt(sp / 6000), sp > 3000 ? Color{255, 150, 60, 255} : kSky, tr("SPEED"), std::to_string(int(sp + 0.5f)));
+        }
         if (s.messageT > 0) gfx.textCentered(s.message, RW() / 2, 300, 44, fade(kGold, s.messageT), true);
         if (settings.spaceCam == SCAM_COCKPIT) {
             float cx = RW() / 2;
             DrawCircleLinesV({cx * K(), 540 * K()}, 18 * K(), {255, 255, 255, 160});
         }
         if (touch::active()) touch::draw();
-        else
-            gfx.textCentered(tr("Mouse steer  W/S thrust  Shift boost  A/D turn  Space brake  Alt drift  V camera  Esc menu    Fly into a planet or moon to land"),
-                             RW() / 2, 1080 - 34, 20, kDim);
+        if (time < 12) gfx.textCentered(tr("Fly into a planet or moon to land"), RW() / 2, 1080 - 150, 24, fade(kGold, std::min(1.0f, 12 - time)), true);
         hud.camToastDraw(dt);
         fpsCorner();
         EndDrawing();

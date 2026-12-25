@@ -516,6 +516,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |
+| M | full map | full map | |
 | U | launch at the lander (Explore Mars) | | |
 | Ctrl+T | chat (multiplayer) | chat | |
 | Q (hold) | talk (multiplayer voice chat) | talk | |
@@ -523,6 +524,11 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | F11 / F1 | fullscreen / FPS counter | | |
 
 Click the window to grab the mouse again after leaving the menu.
+
+The screen shows no key hints: this table is the reference. The HUD has a
+compass across the top (with a gold marker toward the next landmark in Explore
+Mars), the minimap and match info at the top right, health, shield and jetpack
+at the bottom left, and your guns at the bottom right.
 
 ### Touch screens
 

@@ -564,6 +564,10 @@ const Row kTable[] = {
     {"Doomsday rocket", "Cohete del juicio final", "Fusée de l'apocalypse", "Weltuntergangsrakete", "Foguete do juízo final", "Ракета судного дня"},
     {"never", "nunca", "jamais", "nie", "nunca", "никогда"},
     {"sometimes", "a veces", "parfois", "manchmal", "às vezes", "иногда"},
+    {"Fly into a planet or moon to land", "Vuela hacia un planeta o una luna para aterrizar", "Foncez sur une planète ou une lune pour atterrir", "Flieg in einen Planeten oder Mond, um zu landen", "Voe até um planeta ou lua para pousar", "Летите к планете или луне, чтобы сесть"},
+    {"SHIELD", "ESCUDO", "BOUCLIER", "SCHILD", "ESCUDO", "ЩИТ"},
+    {"SPEED", "VELOCIDAD", "VITESSE", "TEMPO", "VELOCIDADE", "СКОРОСТЬ"},
+    {"M  close the map", "M  cerrar el mapa", "M  fermer la carte", "M  Karte schließen", "M  fechar o mapa", "M  закрыть карту"},
     {"often", "a menudo", "souvent", "oft", "frequentemente", "часто"},
 };
 
