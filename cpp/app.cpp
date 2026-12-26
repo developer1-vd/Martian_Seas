@@ -1560,6 +1560,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                                                                   : trf("Landing on {0}...", {where.globe.name}));
     World w;
     uint32_t seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
+    if (const char* e = std::getenv("MARTIAN_SEAS_SEED")) seed = uint32_t(std::atoll(e));  // for testing: the same map every time
     w.generate(seed, mode, where.site, where.lat, where.lon, where.globe);
     {
         std::string at = w.siteName;
@@ -2874,10 +2875,12 @@ int runGame(const std::string& ownerAccount) {
             Next next = Next::Menu;
             int sel = 0;
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
+            if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
             // For testing: MARTIAN_SEAS_START=mars|space|ffa|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
                 std::string a = st;
                 Where wh = randomWhere();
+                if (std::getenv("MARTIAN_SEAS_SEED")) wh = Where{};  // Jezero, for repeatable screenshots
                 int style = a == "moon" ? GLOBE_MOON : a == "rocky" ? STYLE_ROCKY : a == "ice" ? STYLE_ICE : a == "lava" ? STYLE_LAVA
                           : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
                 if (a == "space") next = runSpace(prof, true);

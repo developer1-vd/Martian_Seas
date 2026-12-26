@@ -154,6 +154,12 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
   - *Ambient occlusion:* corners, creases and the ground under and around
     things get the soft darkening that bounced light leaves.
 
+  - *Film look:* sunlit dust drifting through the air (thicker in storms and
+    during the doomsday rocket), depth of field that keeps what you look at
+    sharp and softens the far distance, lens flares from bright lights, a
+    hint of lens fringing toward the corners, cool shadows and warm
+    highlights, and fine film grain.
+
   These run in the OpenGL and Vulkan versions and the browser demo; *Auto
   quality* lowers the resolution first and turns them off only as a last resort.
 - **Astronauts** are sculpted, not stacked from boxes: each body part is a

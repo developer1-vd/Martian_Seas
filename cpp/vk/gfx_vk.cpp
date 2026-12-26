@@ -241,8 +241,10 @@ void Gfx::present() {
     pp.p2[2] = tanHalf_.x;
     pp.p2[3] = tanHalf_.y;
     v3(pp.color, rayColor_);
+    pp.color[3] = fx && cine_ > 0 ? 1.0f + dust_ * 0.5f : 0.0f;  // cinematic on, and how much dust
+    std::memcpy(pp.model, MatrixToFloatV(camRot_).v, sizeof(pp.model));
     vkr::fullscreenEx(vkr::PROG_POST, int(target.id), bloomLevels > 0 ? int(bloom[0].id) : 0, fx ? int(sceneCopy.depth.id) : 0, pp, vkr::BLEND_NONE);
-    sunOn_ = aoOn_ = 0;  // a scene that does not call setPostView gets neither
+    sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
 }
 
 void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {

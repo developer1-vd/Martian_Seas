@@ -1020,7 +1020,9 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         float dust = std::clamp(light.fogDensity * 40, 0.25f, 1.0f) * (1 - light.night) * std::clamp(toSun.y * 4 + 0.6f, 0.0f, 1.0f);
         Vector3 rays = Vector3Scale(light.sunColor, 0.55f * dust);
         if (w.doomT >= 0) rays = Vector3Scale(rays, 1.6f);
-        gfx.setPostView(camera, toSun, rays, 0.04f, 1500, true);
+        float airDust = std::clamp(light.fogDensity * 30, 0.0f, 1.0f) * (1 - 0.6f * light.night);
+        if (w.doomT >= 0) airDust = std::min(1.0f, airDust + 0.4f);
+        gfx.setPostView(camera, toSun, rays, 0.04f, 1500, true, airDust);
     }
     drawSolids(w, viewId, camMode, time, false);
     bool reflective = waterLevel_ > -1e8f || look.iceGround;

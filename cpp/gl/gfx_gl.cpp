@@ -277,6 +277,15 @@ in vec2 uv; uniform sampler2D texture0; uniform sampler2D bloomTex; uniform samp
 uniform float bloomStrength; uniform float exposure; uniform float time;
 uniform vec2 sunUV; uniform float sunOn; uniform vec3 rayColor;   // light shafts
 uniform float aoOn; uniform vec2 nearFar; uniform vec2 tanHalf; uniform float aspect;
+uniform float cine; uniform mat4 camRot; uniform vec3 sunDirW; uniform vec3 sunColW; uniform vec3 fogColW; uniform float dustAmt;
+vec2 ndcOf(vec2 p) { return p * 2.0 - 1.0; }
+float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float noise3(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), f.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
 out vec4 finalColor;
 float linDepth(vec2 p) { float z = texture(depthTex, p).r * 2.0 - 1.0; return 2.0 * nearFar.x * nearFar.y / (nearFar.y + nearFar.x - z * (nearFar.y - nearFar.x)); }
 vec3 viewAt(vec2 p) { float d = linDepth(p); return vec3((p * 2.0 - 1.0) * tanHalf * d, -d); }
@@ -284,6 +293,11 @@ float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx +
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
     vec3 c = texture(texture0, uv).rgb;
+    if (cine > 0.5) {  // a hint of lens fringing toward the corners
+        vec2 ca = (uv - 0.5) * dot(uv - 0.5, uv - 0.5) * 0.012;
+        c.r = texture(texture0, uv + ca).r;
+        c.b = texture(texture0, uv - ca).b;
+    }
     vec2 px = vec2(abs(dFdx(uv.x)), abs(dFdy(uv.y)));                // one screen pixel
     vec3 n1 = texture(texture0, uv + vec2(px.x, 0.0)).rgb, n2 = texture(texture0, uv - vec2(px.x, 0.0)).rgb;
     vec3 n3 = texture(texture0, uv + vec2(0.0, px.y)).rgb, n4 = texture(texture0, uv - vec2(0.0, px.y)).rgb;
@@ -330,13 +344,80 @@ void main() {
         float near = exp(-dot(dd, dd) * 2.2);
         c += rayColor * acc * near * sunOn;
     }
+    // Depth of field: what you look at stays sharp; the far distance softens.
+    if (cine > 0.5) {
+        float dc = linDepth(vec2(0.5));
+        float dp = linDepth(uv);
+        float coc = smoothstep(max(dc * 2.5, 25.0), max(dc * 6.0, 25.0) + 120.0, dp) * 4.0;
+        if (coc > 0.3) {
+            vec2 px2 = vec2(abs(dFdx(uv.x)), abs(dFdy(uv.y)));
+            vec3 acc = c;
+            float wsum = 1.0;
+            float rot = hash12(gl_FragCoord.yx) * 6.2831853;
+            for (int i = 0; i < 12; ++i) {
+                float t = sqrt((float(i) + 0.5) / 12.0);
+                float a = rot + float(i) * 2.39996;
+                vec2 q = uv + vec2(cos(a), sin(a)) * px2 * coc * t * 2.0;
+                float w = step(dc * 2.0, linDepth(q));  // only blur with other far things: no halos round near ones
+                acc += texture(texture0, q).rgb * w;
+                wsum += w;
+            }
+            c = acc / wsum;
+        }
+    }
+    // Volumetric dust: sunlit dust drifting in the air between you and what you see,
+    // brighter looking toward the sun, thinner higher up.
+    if (cine > 0.5) {
+        vec2 n = ndcOf(uv);
+        vec3 dirV = normalize(vec3(n * tanHalf, -1.0));
+        vec3 dir = mat3(camRot) * dirV;
+        vec3 cam = camRot[3].xyz;
+        float dist = min(linDepth(uv) / -dirV.z * 1.0, 70.0);
+        float cosT = dot(dir, sunDirW);
+        float g = 0.55;
+        float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosT, 1.5) * 0.08 + 0.05;
+        vec3 sunL = sunColW * 2.5, ambL = fogColW * 0.9;
+        float T = 1.0;
+        vec3 L = vec3(0.0);
+        float stepL = dist / 8.0;
+        float jit = hash12(gl_FragCoord.xy + fract(time * 7.0) * 13.0);
+        vec3 wind = vec3(time * 0.9, time * 0.05, time * 0.4);
+        for (int i = 0; i < 8; ++i) {
+            vec3 p = cam + dir * (stepL * (float(i) + jit));
+            float d = noise3(p * 0.07 + wind * 0.07) * 0.65 + noise3(p * 0.19 - wind * 0.12) * 0.35;
+            d = max(d - 0.38, 0.0) * 0.06 * exp(-max(p.y, 0.0) * 0.05) * dustAmt;  // per metre
+            float a = 1.0 - exp(-d * stepL);
+            L += T * a * (sunL * phase + ambL * 0.12);
+            T *= 1.0 - a;
+        }
+        c = c * T + L;
+    }
     c += texture(bloomTex, uv).rgb * bloomStrength;
+    if (cine > 0.5) {  // lens flares: ghosts of bright lights mirrored through the centre, and a halo
+        vec2 g = (vec2(0.5) - uv);
+        vec3 fl = vec3(0.0);
+        for (int i = 1; i < 5; ++i) {
+            vec2 q = fract(uv + g * float(i) * 0.42);
+            float w = pow(1.0 - length(vec2(0.5) - q) / 0.7071, 6.0);
+            vec3 tint = vec3(0.6 + 0.4 * sin(float(i) * 1.7), 0.6 + 0.4 * sin(float(i) * 1.7 + 2.1), 0.6 + 0.4 * sin(float(i) * 1.7 + 4.2));
+            fl += texture(bloomTex, q).rgb * w * tint;
+        }
+        vec2 hv = normalize(g + 1e-5) * 0.32;
+        float hw = pow(1.0 - length(vec2(0.5) - fract(uv + hv)) / 0.7071, 5.0);
+        fl += texture(bloomTex, fract(uv + hv)).rgb * hw * vec3(0.8, 0.9, 1.0);
+        c += fl * bloomStrength * 0.35;
+    }
     c = aces(c * exposure);
     c = pow(c, vec3(1.0 / 2.2));
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l), c, 1.08);                                    // a touch more colour
     c = mix(c, c * c * (3.0 - 2.0 * c), 0.12);                     // and contrast
     c += vec3(0.012, 0.004, -0.01) * (1.0 - l);                    // warm shadows
+    if (cine > 0.5) {  // filmic split toning: cool deep shadows, warm highlights, and fine grain
+        c *= mix(vec3(0.95, 0.99, 1.05), vec3(1.0), smoothstep(0.0, 0.35, l));
+        c *= mix(vec3(1.0), vec3(1.04, 1.01, 0.96), smoothstep(0.55, 1.0, l));
+        c += (hash12(gl_FragCoord.xy * 1.37 + fract(time * 24.0) * 311.0) - 0.5) * 0.022 * (1.0 - l * 0.7);
+    }
     vec2 d = uv - 0.5;
     c *= 1.0 - 0.42 * dot(d, d);                                   // vignette
     c += (hash12(gl_FragCoord.xy + fract(time) * 517.0) - 0.5) / 255.0;  // dither: no banding
@@ -513,6 +594,9 @@ bool Gfx::init() {
     postSunOn = GetShaderLocation(post, "sunOn"); postRayColor = GetShaderLocation(post, "rayColor");
     postAO = GetShaderLocation(post, "aoOn"); postNearFar = GetShaderLocation(post, "nearFar");
     postTanHalf = GetShaderLocation(post, "tanHalf"); postAspect = GetShaderLocation(post, "aspect");
+    postCine = GetShaderLocation(post, "cine"); postCamRot = GetShaderLocation(post, "camRot");
+    postSunDirW = GetShaderLocation(post, "sunDirW"); postSunColW = GetShaderLocation(post, "sunColW");
+    postFogColW = GetShaderLocation(post, "fogColW"); postDust = GetShaderLocation(post, "dustAmt");
     lit.locs[SHADER_LOC_MAP_METALNESS] = GetShaderLocation(lit, "shadowMap");
     lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
     litGroundRect = GetShaderLocation(lit, "groundRect");
@@ -785,8 +869,12 @@ void Gfx::present() {
     SetShaderValue(post, postNearFar, &nearFar_, SHADER_UNIFORM_VEC2);
     SetShaderValue(post, postTanHalf, &tanHalf_, SHADER_UNIFORM_VEC2);
     SetShaderValue(post, postAspect, &asp, SHADER_UNIFORM_FLOAT);
+    float cn = fx ? cine_ : 0.0f;
+    SetShaderValue(post, postCine, &cn, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(post, postDust, &dust_, SHADER_UNIFORM_FLOAT);
+    SetShaderValueMatrix(post, postCamRot, camRot_);
     DrawTexturePro(target.texture, src, dst, {0, 0}, 0, WHITE);
-    sunOn_ = aoOn_ = 0;  // a scene that does not call setPostView gets neither
+    sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
     EndShaderMode();
 }
 
@@ -803,6 +891,9 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
     contactOK_ = !L.space;
     set3(planet, plSunDir, Vector3Normalize(L.sunDir));
     set3(planet, plViewPos, viewPos);
+    set3(post, postSunDirW, Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir)));
+    set3(post, postSunColW, Vector3{std::pow(L.sunColor.x, 2.2f), std::pow(L.sunColor.y, 2.2f), std::pow(L.sunColor.z, 2.2f)});
+    set3(post, postFogColW, Vector3{std::pow(L.fogColor.x, 2.2f), std::pow(L.fogColor.y, 2.2f), std::pow(L.fogColor.z, 2.2f)});
     set3(reflect, rfViewPos, viewPos);
     set3(reflect, rfSkyTop, L.skyTop);
     set3(reflect, rfSkyHorizon, L.skyHorizon);

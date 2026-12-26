@@ -53,8 +53,10 @@ struct Gfx {
     // Screen-space effects: light shafts, ambient occlusion and
     // ray-marched reflections, which give much of the look of ray tracing.
     bool fancy = true;
+    bool cinematic = true;  // depth of field, dust, lens flares, grain (a setting)
     // Before present(): the camera and sun of the frame (toSun: unit vector toward the sun).
-    void setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao);
+    // dust: 0..1, how much sunlit dust drifts in the air (also turns on depth of field and lens flares).
+    void setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao, float dust = 0);
     void copyScene();  // inside the 3D scene: snapshot colour and depth for reflections
     // A flat reflective surface: mode 0 water (blended over the scene), 1 glossy ice (added on top).
     void drawReflective(const Mesh& m, Matrix t, Color base, int mode, float strength, float time);
@@ -64,8 +66,10 @@ struct Gfx {
     int rfViewProj = -1, rfViewPos = -1, rfNearFar = -1, rfSkyTop = -1, rfSkyHorizon = -1, rfSun = -1, rfSunColor = -1, rfMode = -1, rfTime = -1,
         rfFogColor = -1, rfFogDensity = -1, rfStrength = -1;
     int postDepth = -1, postSunUV = -1, postSunOn = -1, postRayColor = -1, postAO = -1, postNearFar = -1, postTanHalf = -1, postAspect = -1;
+    int postCine = -1, postCamRot = -1, postSunDirW = -1, postSunColW = -1, postFogColW = -1, postDust = -1;
     Vector2 sunUV_{}, nearFar_{0.04f, 1500}, tanHalf_{1, 1};
-    float sunOn_ = 0, aoOn_ = 0;
+    float sunOn_ = 0, aoOn_ = 0, cine_ = 0, dust_ = 0;
+    Matrix camRot_{};
     Vector3 rayColor_{};
     bool depthSaved_ = false;
 

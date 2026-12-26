@@ -400,7 +400,7 @@ void Gfx::unloadCommon() {
     UnloadFont(font); UnloadFont(bold);
 }
 
-void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao) {
+void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao, float dust) {
     nearFar_ = {nearPlane, farPlane};
     float sw = float(std::max(1, GetScreenWidth())), sh = float(std::max(1, GetScreenHeight()));
     float th = std::tan(cam.fovy * DEG2RAD * 0.5f);
@@ -408,6 +408,12 @@ void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, floa
     aoOn_ = ao && fancy ? 1.0f : 0.0f;
     rayColor_ = rayColor;
     Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    // camera to world: columns right, up, back and the position (for the dust march)
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, cam.up)), up = Vector3CrossProduct(right, fwd);
+    camRot_ = Matrix{right.x, up.x, -fwd.x, cam.position.x, right.y, up.y, -fwd.y, cam.position.y,
+                     right.z, up.z, -fwd.z, cam.position.z, 0, 0, 0, 1};
+    cine_ = fancy && cinematic ? 1.0f : 0.0f;
+    dust_ = std::clamp(dust, 0.0f, 0.99f);
     float facing = Vector3DotProduct(fwd, toSun);
     sunOn_ = 0;
     if (fancy && facing > 0.05f && Vector3Length(rayColor) > 0.001f) {

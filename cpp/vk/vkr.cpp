@@ -1464,6 +1464,7 @@ void fullscreenEx(Prog p, int texId, int a0, int a1, const Push& push, int blend
     if (!ensureRendering()) return;
     VkFormat cf = activeColor();
     if (cf == VK_FORMAT_UNDEFINED) return;
+    if (!bindGlobals()) return;  // the sun and fog colours
     bindPipe(pipeline(p, blend, cf, activeDepth()));
     bindTex(texId);
     bindAux(a0, a1);
