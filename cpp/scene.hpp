@@ -64,6 +64,7 @@ private:
     Mesh moonMesh_[2]{};
     Texture2D moonTex_{};
     float puff_ = 0;
+    bool wasAlive_[World::kMaxPlayers]{};  // to see who just went down (the death burst)
     void clear();
     void computeCamera(const World& w, int viewId, int camMode, float yaw, float pitch, float time);
     void setLight(const World& w);

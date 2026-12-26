@@ -774,8 +774,8 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.gliding = p.gliding && p.alive;
         pose.thrusting = p.thrusting && p.alive;
         pose.team = teamColor(w, p);
-        if (p.suit > 0 && p.suit <= kSuitCount) {
-            const ShopItem& it = kShop[p.suit - 1];
+        if (const ShopItem* worn = suitItem(p.suit)) {
+            const ShopItem& it = *worn;
             pose.suit = {it.r, it.g, it.b, 255};
             pose.suitShine = it.shine;
             pose.style = it.style;
@@ -784,6 +784,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         }
         pose.hidden = p.hidden;
         pose.gun = p.gun;
+        pose.gunSkin = p.gunSkin;
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
@@ -831,6 +832,11 @@ void SurfaceView::drawEffects(const World& w) {
     BeginBlendMode(BLEND_ADDITIVE);
     rlDisableDepthMask();
     for (const auto& e : w.effects) {
+        if (e.kind == FX_DEATH) {  // a short flash where someone went down
+            float k = std::clamp((e.ttl - 1.2f) / 0.4f, 0.0f, 1.0f);
+            if (k > 0) DrawBillboard(camera, gfx.glow, to3(e.x, e.y, e.z), 2.5f * k + 0.3f, {255, 230, 200, (unsigned char)(220 * k)});
+            continue;
+        }
         const GunInfo& g = kGuns[std::clamp(e.gun, 0, GUN_COUNT - 1)];
         Color c{g.r, g.g, g.b, 255};
         if (e.kind == FX_METEOR) {  // a burning piece of rocket falling out of the sky
@@ -878,6 +884,28 @@ void SurfaceView::updateParticles(const World& w, float dt) {
     auto add = [&](Vector3 p, Vector3 v, float life, float size, Color c, bool add) {
         if (particles_.size() < 1500) particles_.push_back({p, v, life, life, size, c, add});
     };
+    // Someone just went down: oxygen bursts from the suit, sparks, bits of the suit and
+    // visor fly, and a puff of dust.
+    for (const auto& p : w.players) {
+        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
+        bool justDown = wasAlive_[id] && !p.alive;
+        wasAlive_[id] = p.alive;
+        if (!justDown) continue;
+        auto rnd = [](float a) { return GetRandomValue(-1000, 1000) / 1000.0f * a; };
+        Vector3 at = to3(p.x, p.y, p.z + 0.6f);
+        Color suit{236, 234, 228, 255}, visor{255, 196, 92, 255};
+        if (const ShopItem* it = suitItem(p.suit)) suit = {it->r, it->g, it->b, 255}, visor = {it->vr, it->vg, it->vb, 255};
+        Color team = teamColor(w, p);
+        for (int i = 0; i < 26; ++i)  // oxygen venting: white vapour
+            add(Vector3Add(at, {rnd(0.15f), rnd(0.15f) + 0.2f, rnd(0.15f)}), {rnd(1.6f), 0.6f + rnd(0.8f), rnd(1.6f)}, 1.4f + rnd(0.4f), 0.5f,
+                {230, 236, 245, 150}, false);
+        for (int i = 0; i < 30; ++i)  // sparks in the team colour
+            add(at, {rnd(4.0f), 1.5f + rnd(2.5f), rnd(4.0f)}, 0.6f + rnd(0.2f), 0.12f, team, true);
+        for (int i = 0; i < 12; ++i)  // bits of suit and visor
+            add(at, {rnd(3.0f), 2.0f + rnd(1.5f), rnd(3.0f)}, 1.0f, 0.09f, i % 3 == 0 ? visor : suit, false);
+        for (int i = 0; i < 14; ++i)  // dust kicked up
+            add(to3(p.x + rnd(0.4f), p.y + rnd(0.4f), w.groundAt(p.x, p.y) + 0.1f), {rnd(1.2f), 0.4f, rnd(1.2f)}, 1.6f, 0.9f, {170, 110, 80, 110}, false);
+    }
     if (emit) {
         for (const auto& p : w.players) {
             if (!p.alive || !p.thrusting || p.vehicle >= 0) continue;
@@ -946,12 +974,14 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     at = Vector3Add(at, Vector3Scale(up, -0.17f + bob + recoil * 0.1f));
     Matrix m = MatrixMultiply(MatrixScale(0.48f, 0.48f, 0.48f), basisMatrix(at, fwd, up, right));
     Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f - 0.5f * jab), MatrixMultiply(MatrixRotateY(0.6f * jab), m));
-    drawGunModel(p.gun, gunM, time, p.flash);
+    drawGunModel(p.gun, gunM, time, p.flash, p.gunSkin);
     // gloved hand on the grip, sleeve going back
     Color tc = teamColor(w, p);
     // gloved hand round the grip, sleeve going back
     drawGlove(MatrixMultiply(TRS({-0.04f, 0.02f, 0.0f}, {0, 0, -0.25f}, {1.7f, 1.7f, 1.7f}), gunM), tc);
-    gfx.draw(gfx.capsule, MatrixMultiply(TRS({-0.27f, -0.02f, 0.02f}, {0, 0.1f, 0.15f - PI / 2}, {0.12f, 0.42f, 0.12f}), gunM), {236, 234, 228, 255});
+    Color sleeve{236, 234, 228, 255};
+    if (const ShopItem* worn = suitItem(p.suit)) sleeve = worn->aa ? Color{worn->ar, worn->ag, worn->ab, 255} : Color{worn->r, worn->g, worn->b, 255};
+    gfx.draw(gfx.capsule, MatrixMultiply(TRS({-0.27f, -0.02f, 0.02f}, {0, 0.1f, 0.15f - PI / 2}, {0.12f, 0.42f, 0.12f}), gunM), sleeve);
     gfx.draw(gfx.torus, MatrixMultiply(TRS({-0.07f, 0.0f, 0.02f}, {0, 0.1f, 0.15f - PI / 2}, {0.13f, 0.03f / 0.2f, 0.13f}), gunM), tc, 0, 0.5f);
 }
 
@@ -968,6 +998,17 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
     for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, w.terrain(l.x, l.y), hash2(int(l.x), int(l.y)) * 6.28f), time);
     for (const auto& pk : w.pickups)
         if (pk.timer <= 0) drawPickup(pk.gun, place(pk.x, pk.y, w.terrain(pk.x, pk.y), 0), time);
+    for (const auto& d : w.drops)  // what fallen players left; blinks out at the end
+        if (d.ttl > 3 || std::sin(time * 14) > 0)
+            drawDrop(d.kind, place(d.x, d.y, w.terrain(d.x, d.y), d.x * 3), time + d.x, std::min(1.0f, (World::kDropLife - d.ttl) * 4 + 0.2f));
+    if (w.mode == Mode::Hill && !shadow) {  // the hill: a glowing ring and a beacon
+        float gz = w.terrain(w.hillX, w.hillY);
+        Vector3 c{w.hillX, gz + 0.05f, w.hillY};
+        float pulse = 0.5f + 0.5f * std::sin(time * 2);
+        gfx.draw(gfx.torus, TRS(c, {0, time * 0.2f, 0}, {World::kHillRadius, 0.03f / 0.2f, World::kHillRadius}), {255, 200, 80, 255}, 0.6f + 0.4f * pulse);
+        gfx.draw(gfx.cylinder, TRS(Vector3Add(c, {0, 0.4f, 0}), {0, 0, 0}, {0.08f, 0.8f, 0.08f}), {90, 90, 96, 255}, 0, 0.5f);
+        gfx.draw(gfx.cubeSoft, TRS(Vector3Add(c, {0.22f, 0.7f, 0}), {0, std::sin(time * 3) * 0.3f, 0}, {0.4f, 0.24f, 0.02f}), {255, 200, 80, 255}, 0.3f);
+    }
     for (const auto& g : w.grenades) {  // a dark shell with a light that blinks faster as the fuse runs down
         Vector3 c{g.x, g.z, g.y};
         float spin = time * 9;

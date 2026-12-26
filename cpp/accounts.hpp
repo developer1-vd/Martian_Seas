@@ -16,6 +16,16 @@ struct Stats {
     std::set<std::string> owned;
     std::string skin, weapon;  // in a stats change: set when chosen, else empty
     long hidden = -1;          // suit parts switched off (shop.hpp); -1: never set / unchanged
+    // MarsGems (balance gems - gemsSpent), and items owned for a day with one:
+    // "id@unix time it ends"
+    long gems = 0, gemsSpent = 0;
+    std::set<std::string> rentals;
+    std::string secondary, gunskin;  // like skin and weapon
+    // The daily reward: the last day (days since 1970) it was taken, the streak,
+    // streak shields held, and account settings (bit 1: owner plays with normal
+    // balances). -1: never set / unchanged.
+    long dailyDay = -1, dailyStreak = -1, shields = -1, flags = -1;
+    long gemBalance() const { return gems - gemsSpent; }
     long balance() const { return coins - spent; }
 };
 

@@ -21,6 +21,11 @@ enum Gun : int {
     GUN_PULSAR,     // Laser Pulsar Gun: the best laser
     GUN_BLACKHOLE,  // best you can find
     GUN_OWNER,      // owner only
+    // secondaries (pistols and such): Q swaps to and from your best one
+    GUN_SIDEARM,    // Rover Sidearm
+    GUN_REVOLVER,   // Olympus Revolver
+    GUN_AUTOPISTOL, // Dust Devil machine pistol
+    GUN_FLARE,      // Flare Pistol: a small blast
     GUN_COUNT
 };
 // Not guns: what kill() is told when a rover bot, a melee hit or a grenade made the kill.
@@ -61,4 +66,13 @@ inline const GunInfo kGuns[GUN_COUNT] = {
     {"Laser Pulsar Gun",    45, 0.30f, 3, 0.040f, 55, true,  true,  0,    0,   0,    30,  6,  255,  60, 200},
     {"Black Hole Gun",      60, 1.40f, 1, 0.000f, 45, false, false, 2.8f, 70,  1.6f,  4,  4,  150,  60, 220},
     {"Owner Gun",         1000, 0.10f, 1, 0.000f, 80, true,  true,  3.0f, 1000, 0,   -1,  0,  255, 215,  40},
+    {"Rover Sidearm",       16, 0.22f, 1, 0.025f, 30, false, false, 0,    0,   0,    48, 22,  180, 182, 192},
+    {"Olympus Revolver",    42, 0.60f, 1, 0.010f, 42, false, false, 0,    0,   0,    18, 14,  205, 170,  90},
+    {"Dust Devil",           9, 0.07f, 1, 0.060f, 22, false, false, 0,    0,   0,    90, 16,  120, 205, 160},
+    {"Flare Pistol",        20, 0.90f, 1, 0.020f, 30, false, false, 1.4f, 35,  0,    10,  8,  255,  90,  60},
 };
+
+inline bool isSecondary(int g) { return g >= GUN_SIDEARM && g < GUN_COUNT; }
+// Which gun is better, for picking one up or falling back to: the Bob Gun, then
+// the secondaries, then the main guns in order.
+inline int gunRank(int g) { return g == GUN_BOB ? 0 : isSecondary(g) ? 1 + (g - GUN_SIDEARM) : 10 + g; }

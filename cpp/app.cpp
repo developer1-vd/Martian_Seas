@@ -451,8 +451,40 @@ struct Profile {
         return true;
     }
     bool walletReady() const { return !guest && walletFor == who(); }
-    long coins() const { return wallet.balance() + pending.coins - pending.spent; }
-    bool owns(const std::string& id) const { return wallet.owned.count(id) || pending.owned.count(id); }
+    // The owner has unlimited MarsCoin and MarsGems, unless Account settings says not.
+    static constexpr long kUnlimited = 999999;
+    long flagsNow() const { long f = pending.flags >= 0 ? pending.flags : wallet.flags; return f < 0 ? 0 : f; }
+    bool unlimited() const { return isOwner() && !(flagsNow() & 1); }
+    long coins() const { return unlimited() ? kUnlimited : wallet.balance() + pending.coins - pending.spent; }
+    long gems() const { return unlimited() ? kUnlimited : wallet.gemBalance() + pending.gems - pending.gemsSpent; }
+    // Seconds left on a one-day item (0: none).
+    long rentLeft(const std::string& id) const {
+        long now = long(std::time(nullptr)), left = 0;
+        for (const auto* set : {&wallet.rentals, &pending.rentals})
+            for (const auto& r : *set) {
+                size_t at = r.rfind('@');
+                if (at != std::string::npos && r.compare(0, at, id) == 0 && r.size() > at + 1)
+                    left = std::max(left, std::atol(r.c_str() + at + 1) - now);
+            }
+        return left;
+    }
+    bool owns(const std::string& id) const {
+        if (unlimited() || wallet.owned.count(id) || pending.owned.count(id)) return true;
+        return rentLeft(id) > 0;
+    }
+    std::string secondary() const { std::string s = pending.secondary.empty() ? wallet.secondary : pending.secondary; return s == "-" ? "" : s; }
+    std::string gunskin() const { std::string s = pending.gunskin.empty() ? wallet.gunskin : pending.gunskin; return s == "-" ? "" : s; }
+    long shieldsNow() const { long v = pending.shields >= 0 ? pending.shields : wallet.shields; return v < 0 ? 3 : v; }
+    long streakNow() const { long v = pending.dailyStreak >= 0 ? pending.dailyStreak : wallet.dailyStreak; return std::max(0L, v); }
+    long dailyDayNow() const { return pending.dailyDay >= 0 ? pending.dailyDay : wallet.dailyDay; }
+    // What to wear and carry into a game: only items still owned (a day's use ends).
+    std::string ifOwned(const std::string& id) const { return !id.empty() && owns(id) ? id : ""; }
+    int kitSuit() const { return suitNumber(ifOwned(skin())); }
+    int kitGun() const { return kitGunOf(ifOwned(weapon())); }
+    int kitSecondary() const { return kitGunOf(ifOwned(secondary())); }
+    int kitSkin() const { return gunSkinNumber(ifOwned(gunskin())); }
+    // Earned in a game (guests earn nothing: nothing of theirs is kept).
+    void earnGems(long g) { if (!guest) pending.gems += g; }
     std::string skin() const { std::string s = pending.skin.empty() ? wallet.skin : pending.skin; return s == "-" ? "" : s; }
     std::string weapon() const { std::string s = pending.weapon.empty() ? wallet.weapon : pending.weapon; return s == "-" ? "" : s; }
     int hidden() const { return int(std::max(0L, pending.hidden >= 0 ? pending.hidden : wallet.hidden)) & kAllSuitParts; }
@@ -473,7 +505,8 @@ struct Profile {
     }
 
     // Coins for the shop, earned by playing (guests earn none: nothing is kept).
-    static constexpr long kCoinsKill = 10, kCoinsMatch = 15, kCoinsWin = 50, kCoinsFind = 20, kCoinsMinute = 1;
+    static constexpr long kCoinsKill = 10, kCoinsMatch = 15, kCoinsWin = 50, kCoinsFind = 20, kCoinsMinute = 1, kCoinsStreak = 25,
+                          kCoinsBob = 5, kShieldPrice = 50, kMaxShields = 3;
     float coinClock = 0;
     std::set<std::string> rewarded;  // discoveries already paid for this session
     void earn(long c) { if (!guest) pending.coins += c; }
@@ -489,7 +522,7 @@ struct Profile {
 
 // Turns what happens to one player in a match into account stats.
 struct MatchTracker {
-    int lastKills = 0, lastDeaths = 0;
+    int lastKills = 0, lastDeaths = 0, lastStreak = 0, lastBob = 0;
     bool wasOver = false;
     void update(const World& w, int myId, Profile& prof) {
         if (myId < 0 || size_t(myId) >= w.players.size()) return;
@@ -497,6 +530,19 @@ struct MatchTracker {
         if (me.kills < lastKills || me.deaths < lastDeaths) lastKills = lastDeaths = 0;  // new match
         prof.pending.kills += me.kills - lastKills;
         prof.earn(Profile::kCoinsKill * (me.kills - lastKills));
+        // streaks: MarsCoin for 5 knockouts and every 5 after; a MarsGem for 10, and for 5 in a row with the Bob Gun
+        if (me.streak > lastStreak) {
+            for (int k = lastStreak + 1; k <= me.streak; ++k) {
+                if (k % 5 == 0) prof.earn(Profile::kCoinsStreak);
+                if (k == 10) prof.earnGems(1);
+            }
+        }
+        if (me.bobStreak > lastBob) {
+            prof.earn(Profile::kCoinsBob * (me.bobStreak - lastBob));
+            if (lastBob < 5 && me.bobStreak >= 5) prof.earnGems(1);
+        }
+        lastStreak = me.streak;
+        lastBob = me.bobStreak;
         prof.pending.deaths += me.deaths - lastDeaths;
         lastKills = me.kills;
         lastDeaths = me.deaths;
@@ -517,7 +563,7 @@ struct MatchTracker {
 std::vector<int> carried(const Player& me) {
     std::vector<int> out;
     for (int g = 0; g < GUN_COUNT; ++g)
-        if (me.has(g) && (g != GUN_OWNER || me.owner)) out.push_back(g);
+        if (me.has(g) && (g != GUN_OWNER || me.mayOwnerGun())) out.push_back(g);
     return out;
 }
 
@@ -575,6 +621,7 @@ Input readInput(Look& look, bool captured) {
     in.helper = IsKeyPressed(KEY_B) || touch::pressed(touch::ROVER);
     in.melee = (captured && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) || IsKeyPressed(KEY_X) || touch::pressed(touch::MELEE);
     in.grenade = IsKeyPressed(KEY_Z) || touch::pressed(touch::GRENADE);
+    in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
     return in;
 }
 
@@ -673,6 +720,13 @@ struct Hud {
             poly(p, 4, r, 0, c);
             if (whole && l.found) gfx.text(l.name, p.x / K() + 10, p.y / K() - 10, 18, kGold, true);
         }
+        if (w.mode == Mode::Hill) {  // the hill: a pulsing gold ring
+            Vector2 p = at(w.hillX, w.hillY);
+            float r = World::kHillRadius * k * K();
+            DrawCircleV(p, r, {255, 200, 80, 50});
+            DrawRing(p, r - 2 * K(), r, 0, 360, 32, fade(Color{255, 200, 80, 255}, 0.6f + 0.4f * std::sin(GetTime() * 3)));
+        }
+        for (auto& d : w.drops) dot(d.x, d.y, 3, d.kind == DROP_HEALTH ? Color{255, 120, 120, 255} : Color{240, 200, 90, 255});
         for (auto& pk : w.pickups)
             if (pk.timer <= 0) dot(pk.x, pk.y, 3.5f, pk.gun < 0 ? Color{240, 60, 60, 255} : Color{kGuns[pk.gun].r, kGuns[pk.gun].g, kGuns[pk.gun].b, 255});
         for (auto& p : w.players) {
@@ -872,8 +926,26 @@ struct Hud {
             std::string ammo = me.ammo[g] < 0 ? "\xE2\x88\x9E" : std::to_string(me.ammo[g]);  // U+221E infinity
             gfx.text(ammo, x + sw - 12 - gfx.textWidth(ammo, 24, true), y + sh - 30, 24, on ? gc : kDim, true);
         }
-        // grenades: a dot for each one carried, above the gun bar
-        float gx = RW() - 44 - 190, gy = y0 - 54;
+        // ammo: a bar for the gun in hand, above the gun bar
+        {
+            int g = me.gun;
+            int cap = std::max(1, kGuns[g].ammo), left = me.ammo[g];
+            float bw = 300, bx = RW() - 44 - bw, by = y0 - 50;
+            Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255};
+            slant(bx, by, bw, 34, kPanel, 8);
+            gfx.text(tr("AMMO"), bx + 14, by + 8, 16, kDim, true);
+            float mx = bx + 70, mw = bw - 150;
+            rect(mx, by + 12, mw, 10, {255, 255, 255, 30});
+            float f = left < 0 ? 1.0f : std::clamp(float(left) / float(cap), 0.0f, 1.0f);
+            Color fc = left < 0 ? gc : f < 0.25f ? kBad : gc;
+            if (left >= 0 && f < 0.25f && std::fmod(GetTime(), 0.8) < 0.4) fc = fade(fc, 0.5f);
+            rect(mx, by + 12, mw * f, 10, fc);
+            for (int t = 1; t < 10; ++t) rect(mx + mw * t / 10.0f, by + 12, 1.5f, 10, {0, 0, 0, 90});  // ticks
+            std::string n = left < 0 ? "\xE2\x88\x9E" : std::to_string(left) + "/" + std::to_string(cap);
+            gfx.text(n, bx + bw - 14 - gfx.textWidth(n, 18, true), by + 8, 18, left >= 0 && f < 0.25f ? kBad : kText, true);
+        }
+        // grenades: a dot for each one carried, above the ammo bar
+        float gx = RW() - 44 - 190, gy = y0 - 50 - 44;
         slant(gx, gy, 190, 34, kPanel, 8);
         gfx.text(tr("GRENADES"), gx + 14, gy + 8, 16, kDim, true);
         for (int i = 0; i < World::kMaxGrenades; ++i) {
@@ -895,6 +967,16 @@ struct Hud {
         } else if (w.mode == Mode::TDM) {
             s = trf("Ares {0} - {1} Olympus   (to {2}, you are {3})", {std::to_string(w.teamScore[0]), std::to_string(w.teamScore[1]),
                                                                        std::to_string(World::kTarget[1]), me.team == 0 ? "Ares" : "Olympus"});
+        } else if (w.mode == Mode::GunGame) {
+            const Player* lead = &w.players[0];
+            for (auto& p : w.players) if (p.level > lead->level) lead = &p;
+            s = trf("Your gun {0}/{1}   Leader {2} {3}/{1}", {std::to_string(std::min(me.level + 1, kGunLadderSize)), std::to_string(kGunLadderSize),
+                                                              lead->name, std::to_string(std::min(lead->level + 1, kGunLadderSize))});
+        } else if (w.mode == Mode::Hill) {
+            const Player* lead = &w.players[0];
+            for (auto& p : w.players) if (p.hillTime > lead->hillTime) lead = &p;
+            s = trf("Hill: you {0}s   Leader {1} {2}s / {3}s", {std::to_string(int(me.hillTime)), lead->name, std::to_string(int(lead->hillTime)),
+                                                                std::to_string(int(World::kHillTarget))});
         } else {
             int standing = 0;
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
@@ -905,7 +987,11 @@ struct Hud {
         slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
         gfx.textCentered(head, RW() / 2, 89, 22, kText, true);
         if (!netInfo.empty()) gfx.textCentered(netInfo, RW() / 2, 122, 18, kSky);
-        chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad}});
+        if (me.streak >= 2)
+            chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad},
+                   {trf("STREAK {0}", {std::to_string(me.streak)}), me.streak >= 5 ? kGold : kText}});
+        else
+            chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad}});
         (void)sc;
     }
 
@@ -1631,7 +1717,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
-        w.setKit(0, suitNumber(prof.skin()), mode == Mode::Explore ? -1 : kitGunOf(prof.weapon()), prof.hidden());
+        bool battle = mode != Mode::Explore;
+        w.setKit(0, prof.kitSuit(), battle ? prof.kitGun() : -1, prof.hidden(), battle ? prof.kitSecondary() : -1, prof.kitSkin());
     }
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
@@ -1742,10 +1829,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                           std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
-                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0;
+                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                            is >> mel >> gren;  // older clients send neither
+                            is >> mel >> gren >> swp;  // older clients send none of these
+                            if (swp == 1) r.input.swap = true;
                             if (mel == 1) r.input.melee = true;
                             if (gren == 1) r.input.grenade = true;
                             r.input.fire = f != 0;
@@ -1759,9 +1847,10 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             r.input.useAngle = true;
                         } else if (line.rfind("KIT ", 0) == 0 && r.conn.playerId >= 0) {  // shop suit and gun
                             std::istringstream is(line.substr(4));
-                            int suit = 0, gun = -1, hidden = 0;
-                            is >> suit >> gun >> hidden;
-                            w.setKit(r.conn.playerId, suit, w.mode == Mode::Explore ? -1 : gun, hidden);
+                            int suit = 0, gun = -1, hidden = 0, sec = -1, skin = 0;
+                            is >> suit >> gun >> hidden >> sec >> skin;
+                            bool battle = w.mode != Mode::Explore;
+                            w.setKit(r.conn.playerId, suit, battle ? gun : -1, hidden, battle ? sec : -1, skin);
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                             std::string text = cleanChat(line.substr(4));
                             double now = GetTime();
@@ -1820,7 +1909,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                 if (r.conn.playerId >= 0) {
                     inputs[size_t(r.conn.playerId)] = r.input;
                     r.input.gun = -1;
-                    r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = false;
+                    r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = r.input.swap = false;
                 }
             w.step(dt, inputs);
 
@@ -1913,8 +2002,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     if (!prof.guest) {  // what you bought in the shop (older hosts ignore it)
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
-        conn.out += "KIT " + std::to_string(suitNumber(prof.skin())) + " " + std::to_string(kitGunOf(prof.weapon())) + " " +
-                    std::to_string(prof.hidden()) + "\n";
+        conn.out += "KIT " + std::to_string(prof.kitSuit()) + " " + std::to_string(prof.kitGun()) + " " + std::to_string(prof.hidden()) +
+                    " " + std::to_string(prof.kitSecondary()) + " " + std::to_string(prof.kitSkin()) + "\n";
     }
 
     int myId = -1;
@@ -1951,7 +2040,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     }
 
     World w;
-    w.generate(seed, Mode(std::clamp(mode, 0, 2)), std::clamp(site, -1, kSiteCount - 1), lat, lon, globe);
+    w.generate(seed, battleMode(mode) ? Mode(mode) : Mode::FFA, std::clamp(site, -1, kSiteCount - 1), lat, lon, globe);
     w.setupPlayers("x");
     SurfaceView sv;
     sv.build(w);
@@ -2011,8 +2100,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             wasAlive = me->alive;
         }
         char buf[176];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
-                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade));
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap));
         conn.out += buf;
         netPump(conn);
         return true;
@@ -2275,14 +2364,85 @@ void suitIcon(float cx, float cy, float s, const ShopItem* it, int hidden = 0) {
     if (on(4) && style != STYLE_ARMOR) box(-0.16f, 0.22f, 0.32f, 0.2f, 0.3f, {70, 200, 235, 255});  // chest display
 }
 
+// The daily reward: once a day, more MarsCoin the longer the streak, and a
+// MarsGem every 7th day. A missed day takes a streak shield (up to 3, 50
+// MarsCoin each in the shop) or starts the streak over.
+long todayNumber() { return long(std::time(nullptr) / 86400); }
+
+void dailyReward(Profile& prof) {
+    if (prof.guest) return;
+    if (!prof.walletReady()) {
+        std::string err;
+        if (!prof.loadWallet(err)) return;  // the server is down: try again later
+    }
+    long today = todayNumber(), last = prof.dailyDayNow();
+    if (last >= today) return;
+    long streak = prof.streakNow(), shields = prof.shieldsNow(), used = 0;
+    bool lost = false;
+    if (last < 0 || streak <= 0) streak = 1;
+    else {
+        long missed = today - last - 1;
+        if (missed <= 0) streak++;
+        else if (shields >= missed) { shields -= missed; used = missed; streak++; }
+        else { streak = 1; lost = true; }
+    }
+    long coins = 25 + 5 * std::min(streak - 1, 10L);
+    long gems = streak % 7 == 0 ? 1 : 0;
+    prof.pending.dailyDay = today;
+    prof.pending.dailyStreak = streak;
+    prof.pending.shields = shields;
+    prof.pending.coins += coins;
+    prof.pending.gems += gems;
+    prof.save();
+    std::vector<std::string> lines = {trf("Daily reward: day {0} of your streak", {std::to_string(streak)}),
+                                      trf("+{0} MarsCoin", {std::to_string(coins)})};
+    if (gems) lines.push_back(trf("+{0} MarsGem", {std::to_string(gems)}));
+    if (used) lines.push_back(trf("You missed {0} day(s): streak shields kept your streak going.", {std::to_string(used)}));
+    if (lost) lines.push_back(tr("You missed a day with no streak shield left: the streak starts over."));
+    lines.push_back(trf("Streak shields: {0} of {1}   (more in the shop: 50 MarsCoin each)", {std::to_string(shields), std::to_string(Profile::kMaxShields)}));
+    if (streak % 7) lines.push_back(trf("A MarsGem in {0} more day(s)", {std::to_string(7 - streak % 7)}));
+    Menu::show(lines);
+}
+
+// Account settings: for now the owner's unlimited MarsCoin and MarsGems.
+void accountSettings(Profile& prof) {
+    if (!prof.walletReady()) {
+        Menu::busy(tr("Loading..."));
+        std::string err;
+        if (!prof.loadWallet(err)) { Menu::tell(err); return; }
+    }
+    int sel = 0;
+    for (;;) {
+        std::vector<std::string> items, notes;
+        bool owner = prof.isOwner();
+        if (owner) {
+            items.push_back(opt("Unlimited MarsCoin and MarsGems", tr(prof.unlimited() ? "on" : "off")));
+            notes.push_back(tr("the owner's account: off to play with normal balances"));
+        }
+        items.push_back(trf("Daily streak: {0} day(s)   Streak shields: {1} of {2}",
+                            {std::to_string(prof.streakNow()), std::to_string(prof.shieldsNow()), std::to_string(Profile::kMaxShields)}));
+        notes.push_back(tr("buy shields in the shop: Extras"));
+        items.push_back(tr("Back"));
+        notes.push_back("");
+        int c = Menu::choose(trf("Account settings: {0}", {prof.name}), items, sel, notes);
+        if (c < 0 || c == int(items.size()) - 1) return;
+        sel = c;
+        if (owner && c == 0) {
+            prof.pending.flags = prof.flagsNow() ^ 1;
+            prof.save();
+        }
+    }
+}
+
 void shopMenu(Profile& prof) {
     if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
     if (!prof.walletReady()) {
-        Menu::busy(tr("Loading your coins..."));
+        Menu::busy(tr("Loading your MarsCoin..."));
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PARTS, TABS };
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_PARTS, TAB_EXTRAS, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, -1, -1};
     int tab = TAB_SUITS, sel = 0;
     std::string note;
     double noteAt = -10;
@@ -2290,19 +2450,26 @@ void shopMenu(Profile& prof) {
     freshFrame();
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
-    const Color kGreen{120, 220, 120, 255}, kCoin{240, 196, 70, 255};
+    const Color kGreen{120, 220, 120, 255}, kCoin{240, 196, 70, 255}, kGem{110, 220, 255, 255}, kLimit{255, 120, 200, 255};
+    auto coinIcon = [&](float x, float y, float r) {
+        DrawCircleV({x * K(), y * K()}, r * K(), kCoin);
+        DrawCircleV({x * K(), y * K()}, r * 0.6f * K(), {200, 150, 40, 255});
+    };
+    auto gemIcon = [&](float x, float y, float r) { Hud::poly({x * K(), y * K()}, 4, r * K(), 0, kGem); };
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
     while (!closing()) {
         if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab = (tab + 1) % TABS; sel = 0; }
-        // the cards on this tab: suits and weapons start with the default (-1)
-        std::vector<int> items;
+        std::vector<int> items;  // shop items (-1: the default), or parts
         if (tab == TAB_PARTS) {
             for (int i = 0; i < kSuitPartCount; ++i) items.push_back(i);
+        } else if (tab == TAB_EXTRAS) {
+            items.push_back(0);  // the streak shield
         } else {
             items.push_back(-1);
-            for (int i = 0; i < kShopCount; ++i) if ((kShop[i].kind == SHOP_SUIT) == (tab == TAB_SUITS)) items.push_back(i);
+            for (int i = 0; i < kShopCount; ++i) if (kShop[i].kind == kindOf[tab]) items.push_back(i);
         }
         int n = int(items.size());
-        const int cols = tab == TAB_PARTS ? 3 : 6;
+        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
@@ -2314,32 +2481,38 @@ void shopMenu(Profile& prof) {
 
         gBack->draw();
         rect(0, 0, RW(), 1080, {5, 3, 8, 150});
-        gfx.text(tr("SHOP"), 90, 120, 56, kGold, true);
-        // coins
-        std::string coins = std::to_string(prof.coins());
-        float cw = gfx.textWidth(coins, 40, true);
-        float cx = RW() - 110 - cw;
-        DrawCircleV({(cx - 34) * K(), 148 * K()}, 18 * K(), kCoin);
-        DrawCircleV({(cx - 34) * K(), 148 * K()}, 11 * K(), {200, 150, 40, 255});
-        gfx.text(coins, cx, 126, 40, kGold, true);
-        gfx.text(tr("coins"), cx - 64 - gfx.textWidth(tr("coins"), 24), 138, 24, kDim);
+        gfx.text(tr("SHOP"), 90, 110, 56, kGold, true);
+        // balances: MarsCoin and MarsGems
+        {
+            bool inf = prof.unlimited();
+            std::string c = inf ? "\xE2\x88\x9E" : std::to_string(prof.coins()), g = inf ? "\xE2\x88\x9E" : std::to_string(prof.gems());
+            float gx = RW() - 110 - gfx.textWidth(g, 36, true);
+            gemIcon(gx - 28, 136, 16);
+            gfx.text(g, gx, 116, 36, kGem, true);
+            float cx = gx - 90 - gfx.textWidth(c, 36, true);
+            coinIcon(cx - 28, 136, 16);
+            gfx.text(c, cx, 116, 36, kGold, true);
+            gfx.text(tr("MarsCoin"), cx - 52 - gfx.textWidth(tr("MarsCoin"), 20), 128, 20, kDim);
+            gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
+        }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Parts"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Parts", "Extras"};
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
-            float w = gfx.textWidth(label, 30, true) + 60;
+            float w = gfx.textWidth(label, 26, true) + 46;
             bool on = t == tab;
-            if (mouseIn(tx, 210, w, 54) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
-            Hud::slant(tx, 210, w, 54, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
-            gfx.text(label, tx + 30, 222, 30, on ? Color{20, 14, 10, 255} : kText, true);
-            tx += w + 16;
+            if (mouseIn(tx, 200, w, 50) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
+            Hud::slant(tx, 200, w, 50, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
+            gfx.text(label, tx + 23, 212, 26, on ? Color{20, 14, 10, 255} : kText, true);
+            tx += w + 12;
         }
-        gfx.text(tr("Tab: switch"), tx + 10, 228, 22, kDim);
+        gfx.text(tr("Tab: switch"), tx + 10, 216, 22, kDim);
 
-        const float x0 = 90, y0 = 300, gap = 18;
-        const float cwd = tab == TAB_PARTS ? 400 : 282, ch = tab == TAB_PARTS ? 150 : 200;
-        std::string wearing = tab == TAB_SUITS ? prof.skin() : prof.weapon();
+        const float x0 = 90, y0 = 290, gap = 18;
+        const float cwd = cols == 3 ? 400 : 282, ch = cols == 3 ? 150 : 200;
+        std::string wearing = tab == TAB_SUITS ? prof.skin() : tab == TAB_WEAPONS ? prof.weapon() : tab == TAB_PISTOLS ? prof.secondary() : prof.gunskin();
+        wearing = prof.ifOwned(wearing);
         std::string hint;
         for (int i = 0; i < n; ++i) {
             float x = x0 + (i % cols) * (cwd + gap), y = y0 + (i / cols) * (ch + gap);
@@ -2354,7 +2527,6 @@ void shopMenu(Profile& prof) {
                 frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
                 gfx.text(tr(part.name), x + 22, y + 20, fitSize(tr(part.name), 30, cwd - 150, true), kText, true);
                 if (part.note[0]) gfx.text(tr(part.note), x + 22, y + 66, fitSize(tr(part.note), 22, cwd - 44), kDim);
-                // a switch
                 float sx = x + cwd - 112, sy = y + 22;
                 DrawRectangleRounded({sx * K(), sy * K(), 86 * K(), 40 * K()}, 1, 12, shown ? Color{70, 160, 80, 255} : Color{60, 56, 64, 255});
                 DrawCircleV({(sx + (shown ? 66 : 20)) * K(), (sy + 20) * K()}, 16 * K(), {240, 240, 240, 255});
@@ -2366,55 +2538,115 @@ void shopMenu(Profile& prof) {
                 }
                 continue;
             }
+            if (tab == TAB_EXTRAS) {  // streak shields
+                long have = prof.shieldsNow();
+                frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                gfx.text(tr("Streak shield"), x + 22, y + 18, 28, kText, true);
+                gfx.text(tr("saves your daily streak when you miss a day"), x + 22, y + 58, 18, kDim);
+                for (int k = 0; k < Profile::kMaxShields; ++k) {
+                    Vector2 c{(x + 36 + k * 34) * K(), (y + 112) * K()};
+                    if (k < have) Hud::poly(c, 6, 13 * K(), 30, {110, 200, 255, 255});
+                    else DrawCircleLinesV(c, 12 * K(), fade(kDim, 0.6f));
+                }
+                if (have < Profile::kMaxShields) {
+                    coinIcon(x + 190, y + 112, 11);
+                    gfx.text(std::to_string(Profile::kShieldPrice), x + 208, y + 98, 26, prof.coins() >= Profile::kShieldPrice ? kGold : Color{200, 90, 80, 255}, true);
+                } else {
+                    gfx.text(tr("FULL"), x + 190, y + 100, 22, kGreen, true);
+                }
+                if (onSel) {
+                    hint = have < Profile::kMaxShields ? trf("Enter: buy for {0} MarsCoin", {std::to_string(Profile::kShieldPrice)}) : "";
+                    if (act && have < Profile::kMaxShields) {
+                        if (prof.coins() < Profile::kShieldPrice) tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(Profile::kShieldPrice - prof.coins())}));
+                        else {
+                            if (!prof.unlimited()) prof.pending.spent += Profile::kShieldPrice;
+                            prof.pending.shields = have + 1;
+                            prof.save();
+                            tell(tr("Bought a streak shield!"));
+                        }
+                    }
+                }
+                continue;
+            }
             const ShopItem* it = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
             std::string id = it ? it->id : "";
             bool owned = !it || prof.owns(id), worn = id == wearing;
-            frame(x, y, cwd, ch, worn ? kGreen : onSel ? kGold : Color{70, 60, 70, 255}, onSel || worn ? 3 : 1.5f);
-            std::string name = it ? (tab == TAB_SUITS ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name)))
-                                  : std::string(tr(tab == TAB_SUITS ? "Plain suit" : "Bob Gun"));
+            bool limited = it && it->limited != LIMIT_NONE;
+            frame(x, y, cwd, ch, worn ? kGreen : onSel ? kGold : limited ? fade(kLimit, 0.7f) : Color{70, 60, 70, 255}, onSel || worn ? 3 : 1.5f);
+            std::string name = it ? std::string(tr(it->name))
+                                  : std::string(tr(tab == TAB_SUITS ? "Plain suit" : tab == TAB_WEAPONS ? "Bob Gun" : tab == TAB_PISTOLS ? "No pistol" : "No skin"));
             gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
             float tx2 = x + 150;
             if (tab == TAB_SUITS) {
                 suitIcon(x + 74, y + 104, 58, it, prof.hidden());
-                if (it && it->style != STYLE_PLAIN) gfx.text(tr("DESIGN"), tx2, y + 150, 18, Color{150, 190, 255, 255}, true);
+                if (it && it->style != STYLE_PLAIN && !limited) gfx.text(tr("DESIGN"), tx2, y + 150, 18, Color{150, 190, 255, 255}, true);
             } else {
-                int g = it ? it->gun : GUN_BOB;
-                Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255};
-                rect(x + 20, y + 66, 96, 26, gc);
-                rect(x + 20, y + 88, 26, 40, fade(gc, 0.8f));
-                rect(x + 116, y + 72, 20, 12, fade(gc, 0.7f));
-                std::string dmg = std::to_string(kGuns[g].damage) + " " + tr("damage");
-                gfx.text(dmg, x + 20, y + 150, 20, kDim);
+                int g = it && it->gun >= 0 ? it->gun : tab == TAB_PISTOLS ? GUN_SIDEARM : GUN_REGOLITH;
+                if (!it && tab == TAB_WEAPONS) g = GUN_BOB;
+                Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255}, body{105, 106, 112, 255};
+                if (tab == TAB_SKINS) {
+                    gc = it ? Color{it->ar, it->ag, it->ab, 255} : gc;
+                    body = it ? Color{it->r, it->g, it->b, 255} : body;
+                }
+                bool small = isSecondary(g);
+                float L = small ? 64 : 96;
+                rect(x + 20, y + 66, L, 26, body);
+                rect(x + 20, y + 70, L * 0.6f, 8, gc);
+                rect(x + 20, y + 88, 24, small ? 34 : 40, fade(body, 0.85f));
+                rect(x + 20 + L, y + 72, small ? 12 : 20, 12, gc);
+                if (it && tab != TAB_SKINS) {
+                    std::string dmg = std::to_string(kGuns[g].damage) + " " + tr("damage");
+                    gfx.text(dmg, x + 20, y + 150, 20, kDim);
+                } else if (!it && tab == TAB_PISTOLS) {
+                    gfx.text(tr("Q swaps to a pistol"), x + 20, y + 150, 18, kDim);
+                }
             }
+            if (limited) gfx.text(tr(it->limited == LIMIT_OWNER ? "OWNER ONLY" : "UNRELEASED"), x + 18, y + ch - 28, 16, kLimit, true);
+            long left = it ? prof.rentLeft(id) : 0;
             if (worn) gfx.text(tr("EQUIPPED"), tx2, y + 70, 20, kGreen, true);
             else if (owned) gfx.text(tr("OWNED"), tx2, y + 70, 20, kDim, true);
-            else {
-                DrawCircleV({(tx2 + 10) * K(), (y + 84) * K()}, 11 * K(), kCoin);
+            else if (limited) {
+                gemIcon(tx2 + 10, y + 84, 11);
+                gfx.text(trf("{0} / day", {std::to_string(1)}), tx2 + 26, y + 72, 22, prof.gems() >= 1 ? kGem : Color{200, 90, 80, 255}, true);
+            } else {
+                coinIcon(tx2 + 10, y + 84, 11);
                 gfx.text(std::to_string(it->price), tx2 + 26, y + 70, 26, prof.coins() >= it->price ? kGold : Color{200, 90, 80, 255}, true);
             }
+            if (left > 0 && !prof.unlimited())
+                gfx.text(trf("{0}h left", {std::to_string((left + 3599) / 3600)}), tx2, y + 100, 18, kGem, true);
             if (!onSel) continue;
-            hint = worn ? "" : owned ? tr(tab == TAB_SUITS ? "Enter: wear it" : "Enter: start with it")
-                                     : trf("Enter: buy for {0} coins", {std::to_string(it->price)});
+            hint = worn ? "" : owned ? tr(tab == TAB_SUITS ? "Enter: wear it" : tab == TAB_SKINS ? "Enter: use it" : "Enter: start with it")
+                         : limited ? tr("Enter: own it for a day for 1 MarsGem")
+                                   : trf("Enter: buy for {0} MarsCoin", {std::to_string(it->price)});
             if (!act) continue;
-            std::string& choice = tab == TAB_SUITS ? prof.pending.skin : prof.pending.weapon;
-            if (!owned) {
+            std::string& choice = tab == TAB_SUITS ? prof.pending.skin : tab == TAB_WEAPONS ? prof.pending.weapon
+                                : tab == TAB_PISTOLS ? prof.pending.secondary : prof.pending.gunskin;
+            if (!owned && limited) {
+                if (prof.gems() < 1) tell(tr("You need a MarsGem: daily rewards, a 10 knockout streak, or 5 in a row with the Bob Gun."));
+                else {
+                    prof.pending.gemsSpent += 1;
+                    prof.pending.rentals.insert(id + "@" + std::to_string(long(std::time(nullptr)) + 24 * 3600));
+                    choice = id;
+                    prof.save();
+                    tell(trf("{0} is yours for a day!", {name}));
+                }
+            } else if (!owned) {
                 if (prof.coins() < it->price) {
-                    note = trf("You need {0} more coins. Earn them by playing.", {std::to_string(it->price - prof.coins())});
+                    tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(it->price - prof.coins())}));
                 } else {
-                    prof.pending.spent += it->price;
+                    if (!prof.unlimited()) prof.pending.spent += it->price;
                     prof.pending.owned.insert(id);
                     choice = id;
                     prof.save();
-                    note = trf("Bought {0}!", {name});
+                    tell(trf("Bought {0}!", {name}));
                 }
-                noteAt = GetTime();
             } else if (!worn) {
                 choice = id.empty() ? "-" : id;
                 prof.save();
             }
         }
         if (tab == TAB_PARTS) {  // the suit you wear, as it looks now
-            const ShopItem* worn = shopItem(prof.skin());
+            const ShopItem* worn = shopItem(prof.ifOwned(prof.skin()));
             float px = x0 + 3 * (cwd + gap) + 40, pw = RW() - 90 - px;
             rect(px, y0, pw, 660, {14, 11, 16, 215});
             frame(px, y0, pw, 660, {70, 60, 70, 255}, 1.5f);
@@ -2422,14 +2654,15 @@ void shopMenu(Profile& prof) {
             std::string wn = worn ? std::string(tr(worn->name)) : std::string(tr("Plain suit"));
             gfx.text(wn, px + 24, y0 + 18, 28, kText, true);
         }
-        if (!hint.empty()) gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 26), 230, 26, kText);
+        if (!hint.empty()) gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 24), 220, 24, kText);
         if (GetTime() - noteAt < 3) {
-            float w = gfx.textWidth(note, 30, true) + 60;
+            float w = gfx.textWidth(note, 28, true) + 60;
             rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
-            gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 30, kGold, true);
+            gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 28, kGold, true);
         }
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
-                                  : tr("Earn coins: 10 a knockout, 15 a match, 50 a win, 20 a discovery, 1 a minute"),
+                 : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
+                                     : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),
                  90, 1080 - 80, 22, kDim);
         {  // a Back button, for the mouse and touch screens
             std::string b = tr("Back");
@@ -2862,8 +3095,10 @@ bool onlineAccountMenu(Profile& prof) {
         bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0} (online, {1})", {prof.name, prof.online.serverLabel()}),
                              {tr("My stats"), tr("Change password"), tr("Add stats from this computer"), tr("Log out"), tr("Delete account"),
-                              opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Add stats from a file"), tr("Back")});
-        if (c < 0 || c == 8) return true;
+                              opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Add stats from a file"),
+                              tr("Account settings"), tr("Back")});
+        if (c < 0 || c == 9) return true;
+        if (c == 8) { accountSettings(prof); continue; }
         if (c == 5) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
         if (c == 6) { exportOnlineAccount(prof); continue; }
         if (c == 7) { importFileToOnline(prof); continue; }
@@ -2995,9 +3230,10 @@ bool accountMenu(Profile& prof) {
         bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"),
                                                                opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"),
-                                                               tr("Move to the cloud"), tr("Back")},
-                             0, {"", "", "", "", "", "", tr("keep it on the online server, for every computer"), ""});
-        if (c < 0 || c == 7) return true;
+                                                               tr("Move to the cloud"), tr("Account settings"), tr("Back")},
+                             0, {"", "", "", "", "", "", tr("keep it on the online server, for every computer"), "", ""});
+        if (c < 0 || c == 8) return true;
+        if (c == 7) { accountSettings(prof); continue; }
         if (c == 4) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
         if (c == 5) { exportLocalAccount(prof); continue; }
         if (c == 6) {
@@ -3107,7 +3343,7 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
+enum class Start { FFA, TDM, LMS, GunGame, Hill, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
 
 struct StartTile {
     std::string title, sub;
@@ -3120,14 +3356,16 @@ Start startScreen(const Profile& prof, int& sel) {
         {tr("BATTLE THE BOTS"),
          {{tr("Free For All"), tr("first to 15 kills"), Start::FFA, {240, 150, 60, 255}},
           {tr("Team Deathmatch"), tr("Ares vs. Olympus, first to 30"), Start::TDM, {230, 90, 70, 255}},
-          {tr("Last Man Standing"), tr("3 lives, last one wins"), Start::LMS, {200, 110, 230, 255}}}},
+          {tr("Last Man Standing"), tr("3 lives, last one wins"), Start::LMS, {200, 110, 230, 255}},
+          {tr("Gun Game"), tr("a new gun every knockout"), Start::GunGame, {120, 210, 140, 255}},
+          {tr("King of the Hill"), tr("hold the hill for 45 s"), Start::Hill, {250, 200, 80, 255}}}},
         {tr("MULTIPLAYER"),
          {{tr("Host a game"), tr("friends join, bots fill the rest"), Start::Host, {120, 190, 235, 255}},
           {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
         {tr("EXPLORE"),
          {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
           {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}},
-          {tr("Shop"), prof.guest ? std::string(tr("suits and guns: log in first")) : std::string(tr("suits and guns for coins")), Start::Shop,
+          {tr("Shop"), prof.guest ? std::string(tr("suits and guns: log in first")) : std::string(tr("suits, guns and skins for MarsCoin")), Start::Shop,
            {240, 196, 70, 255}}}},
         {"",
          {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.name}),
@@ -3256,11 +3494,14 @@ int runGame(const std::string& ownerAccount) {
         autoLogin(prof);  // "Stay logged in"
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
-        const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS)};
+        const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS), modeName(Mode::GunGame),
+                                                modeName(Mode::Hill)};
+        const Mode modeIds[] = {Mode::FFA, Mode::TDM, Mode::LMS, Mode::GunGame, Mode::Hill};
 
         {
             Next next = Next::Menu;
             int sel = 0;
+            std::string dailyFor;
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
@@ -3273,6 +3514,8 @@ int runGame(const std::string& ownerAccount) {
                           : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
                 if (a == "space") next = runSpace(prof, true);
                 else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
+                else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
+                else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
                 else if (a == "mars") next = runLocal(Mode::Explore, prof, -1, "", wh);
                 else if (style >= GLOBE_MARS) {
                     wh.globe = style == GLOBE_MOON ? Globe{GLOBE_MOON, 11, "Phobos"} : randomGlobe(style);
@@ -3285,12 +3528,17 @@ int runGame(const std::string& ownerAccount) {
                     next = runLocal(Mode::Explore, prof, -1, trf("Touchdown on {0}!", {gTrip.landing.globe.name}), gTrip.landing);
                     continue;
                 }
+                if (!prof.guest && dailyFor != prof.who()) {  // once per account per run of the game
+                    dailyFor = prof.who();
+                    dailyReward(prof);
+                }
                 Start act = startScreen(prof, sel);
                 if (gQuit) break;
                 Where wh;
                 switch (act) {
-                    case Start::FFA: case Start::TDM: case Start::LMS: {
-                        Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : Mode::LMS;
+                    case Start::FFA: case Start::TDM: case Start::LMS: case Start::GunGame: case Start::Hill: {
+                        Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : act == Start::LMS ? Mode::LMS
+                               : act == Start::GunGame ? Mode::GunGame : Mode::Hill;
                         gTrip = Trip{};
                         if (pickWhere(wh)) next = runLocal(m, prof, -1, "", wh);
                         break;
@@ -3304,7 +3552,7 @@ int runGame(const std::string& ownerAccount) {
                         if (act == Start::Host) {
                             int m = Menu::choose(tr("Host - pick a mode"), modes);
                             if (m < 0 || !pickWhere(wh) || !Menu::ask(tr("Port"), portStr)) break;
-                            next = runLocal(Mode(m), prof, std::atoi(portStr.c_str()), "", wh);
+                            next = runLocal(modeIds[m], prof, std::atoi(portStr.c_str()), "", wh);
                         } else {
                             if (!Menu::ask(tr("Host address"), host) || !Menu::ask(tr("Port"), portStr)) break;
                             next = runJoin(host, std::atoi(portStr.c_str()), prof);

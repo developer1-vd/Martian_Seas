@@ -12,7 +12,12 @@
 
 struct Vector3f { float x = 0, y = 0, z = 0; };
 
-enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3 };
+enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3, GunGame = 4, Hill = 5 };
+inline bool battleMode(int m) { return m == 0 || m == 1 || m == 2 || m == 4 || m == 5; }
+// Gun Game: every knockout moves you to the next gun; a knockout with the last one wins.
+inline constexpr int kGunLadder[] = {GUN_SIDEARM, GUN_DUST, GUN_SOL, GUN_SCATTER, GUN_REGOLITH, GUN_AUTOPISTOL, GUN_CUTTER,
+                                     GUN_PLASMA, GUN_REVOLVER, GUN_ION, GUN_RAIL, GUN_PULSAR, GUN_FLARE, GUN_BLACKHOLE};
+constexpr int kGunLadderSize = int(sizeof(kGunLadder) / sizeof(kGunLadder[0]));
 
 // Where on Mars a match takes place. Each place shapes the ground differently.
 struct SiteStyle {
@@ -79,6 +84,7 @@ struct Input {
     bool helper = false;   // pressed: deploy a rover bot
     bool melee = false;    // pressed: punch with the gun butt
     bool grenade = false;  // pressed: throw a grenade
+    bool swap = false;     // pressed: to your secondary (pistol) and back
 };
 
 struct Player {
@@ -108,13 +114,31 @@ struct Player {
     int suit = 0;          // the suit worn (shop.hpp: 0 plain)
     int kitGun = -1;       // a gun bought in the shop: every life starts with it
     int hidden = 0;        // suit parts switched off (shop.hpp)
+    int kitSec = -1;       // a secondary bought in the shop: every life starts with it too
+    int gunSkin = 0;       // weapon skin (shop.hpp: 0 none)
+    int streak = 0;        // knockouts since you last went down
+    int bobStreak = 0;     // knockouts in a row with the Bob Gun
+    int level = 0;         // Gun Game: place on the gun ladder
+    float hillTime = 0;    // King of the Hill: seconds held
+    float regenT = 0;      // health comes back: +1 every 5 seconds
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
     int ammo[GUN_COUNT] = {};
     bool owner = false;  // may use the Owner Gun
+    bool mayOwnerGun() const { return owner || kitGun == GUN_OWNER; }  // or has it for a day (MarsGem)
     bool has(int g) const { return g >= 0 && g < GUN_COUNT && ammo[g] != 0; }
-    int bestGun() const { for (int g = GUN_COUNT - 1; g >= 0; --g) if (has(g)) return g; return GUN_BOB; }
+    int bestGun() const {
+        int best = GUN_BOB;
+        for (int g = 0; g < GUN_COUNT; ++g) if (has(g) && gunRank(g) > gunRank(best)) best = g;
+        return best;
+    }
+    int bestOf(bool secondary) const {  // -1: none
+        int best = -1;
+        for (int g = 0; g < GUN_COUNT; ++g)
+            if (has(g) && isSecondary(g) == secondary && g != GUN_BOB && (best < 0 || gunRank(g) > gunRank(best))) best = g;
+        return best;
+    }
 
     // bot brain (host only)
     int enemy = -1;
@@ -125,6 +149,10 @@ struct Player {
     std::vector<int> path;
 };
 
+// Dropped where someone went down: a health kit or an ammo reload, for a while.
+enum DropKind { DROP_HEALTH, DROP_AMMO };
+struct Drop { float x, y, ttl; int kind; };
+
 struct Pickup {
     float x, y;
     float timer = 0;  // > 0 while waiting to come back
@@ -132,7 +160,7 @@ struct Pickup {
 };
 
 // Short-lived things to draw: black hole implosions, blasts, railgun beams.
-enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM, FX_METEOR };  // meteor: falls from (x0,y0,z0) to (x,y,z)
+enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM, FX_METEOR, FX_DEATH };  // death: gun = the player's id  // meteor: falls from (x0,y0,z0) to (x,y,z)
 struct Effect { int kind; float x, y, x0, y0, ttl; int gun; float z = 0.5f, z0 = 0.5f; };
 struct Landmark { float x, y; int kind; std::string name; bool found = false; };
 struct Vehicle {
@@ -170,6 +198,9 @@ public:
     std::vector<uint8_t> cells;
     std::vector<Player> players;
     std::vector<Pickup> pickups;
+    std::vector<Drop> drops;
+    float hillX = 0, hillY = 0;  // King of the Hill: the hill's centre
+    static constexpr float kHillRadius = 3.5f, kHillTarget = 45, kDropLife = 25, kRegenEvery = 5;
     std::vector<Effect> effects;
     std::vector<Landmark> landmarks;
     std::vector<Vehicle> vehicles;
@@ -240,7 +271,7 @@ public:
     void addFeed(const std::string& s, float ttl = 5) { feed.push_back({s, ttl}); while (feed.size() > 4) feed.pop_front(); }
 
     // What a player bought in the shop: their suit and the gun every life starts with.
-    void setKit(int id, int suit, int gun, int hidden = 0);
+    void setKit(int id, int suit, int gun, int hidden = 0, int secondary = -1, int gunSkin = 0);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);

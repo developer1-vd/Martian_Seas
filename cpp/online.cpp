@@ -63,7 +63,11 @@ std::string statsJson(const Stats& s) {
                   s.deaths, s.matches, s.wins, s.playSeconds);
     return std::string("{") + nums + ",\"landmarks\":" + list(s.landmarks) + ",\"planets\":" + list(s.planets) +
            ",\"coins\":" + std::to_string(s.coins) + ",\"spent\":" + std::to_string(s.spent) + ",\"owned\":" + list(s.owned) +
-           ",\"skin\":" + jsonQuote(s.skin) + ",\"weapon\":" + jsonQuote(s.weapon) + ",\"hidden\":" + std::to_string(s.hidden) + "}";
+           ",\"skin\":" + jsonQuote(s.skin) + ",\"weapon\":" + jsonQuote(s.weapon) + ",\"hidden\":" + std::to_string(s.hidden) +
+           ",\"gems\":" + std::to_string(s.gems) + ",\"gems_spent\":" + std::to_string(s.gemsSpent) + ",\"rentals\":" + list(s.rentals) +
+           ",\"secondary\":" + jsonQuote(s.secondary) + ",\"gunskin\":" + jsonQuote(s.gunskin) +
+           ",\"daily_day\":" + std::to_string(s.dailyDay) + ",\"daily_streak\":" + std::to_string(s.dailyStreak) +
+           ",\"shields\":" + std::to_string(s.shields) + ",\"flags\":" + std::to_string(s.flags) + "}";
 }
 
 Stats statsFrom(const Json& j) {
@@ -81,6 +85,15 @@ Stats statsFrom(const Json& j) {
     if (j["skin"].type == Json::String) s.skin = j["skin"].str;
     if (j["weapon"].type == Json::String) s.weapon = j["weapon"].str;
     s.hidden = j["hidden"].type == Json::Number ? long(j["hidden"].number()) : -1;
+    s.gems = long(j["gems"].number());
+    s.gemsSpent = long(j["gems_spent"].number());
+    for (auto& n : j["rentals"].arr) if (n.type == Json::String) s.rentals.insert(n.str);
+    if (j["secondary"].type == Json::String) s.secondary = j["secondary"].str;
+    if (j["gunskin"].type == Json::String) s.gunskin = j["gunskin"].str;
+    s.dailyDay = long(j["daily_day"].number(-1));
+    s.dailyStreak = long(j["daily_streak"].number(-1));
+    s.shields = long(j["shields"].number(-1));
+    s.flags = long(j["flags"].number(-1));
     return s;
 }
 
@@ -111,11 +124,22 @@ void addStatsTo(Stats& a, const Stats& b) {
     if (!b.skin.empty()) a.skin = b.skin;
     if (!b.weapon.empty()) a.weapon = b.weapon;
     if (b.hidden >= 0) a.hidden = b.hidden;
+    a.gems += b.gems;
+    a.gemsSpent += b.gemsSpent;
+    a.rentals.insert(b.rentals.begin(), b.rentals.end());
+    if (!b.secondary.empty()) a.secondary = b.secondary;
+    if (!b.gunskin.empty()) a.gunskin = b.gunskin;
+    if (b.dailyDay >= 0) a.dailyDay = b.dailyDay;
+    if (b.dailyStreak >= 0) a.dailyStreak = b.dailyStreak;
+    if (b.shields >= 0) a.shields = b.shields;
+    if (b.flags >= 0) a.flags = b.flags;
 }
 
 bool statsEmpty(const Stats& s) {
     return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty() &&
-           !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty() && s.hidden < 0;
+           !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty() && s.hidden < 0 &&
+           !s.gems && !s.gemsSpent && s.rentals.empty() && s.secondary.empty() && s.gunskin.empty() && s.dailyDay < 0 && s.dailyStreak < 0 &&
+           s.shields < 0 && s.flags < 0;
 }
 
 // ---------------------------------------------------------------------------

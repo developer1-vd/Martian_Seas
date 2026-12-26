@@ -224,6 +224,15 @@ void mergeStatsMax(Stats& into, const Stats& from) {
     if (into.skin.empty()) into.skin = from.skin;
     if (into.weapon.empty()) into.weapon = from.weapon;
     if (into.hidden < 0) into.hidden = from.hidden;
+    into.gems = std::max(into.gems, from.gems);
+    into.gemsSpent = std::max(into.gemsSpent, from.gemsSpent);
+    into.rentals.insert(from.rentals.begin(), from.rentals.end());
+    if (into.secondary.empty()) into.secondary = from.secondary;
+    if (into.gunskin.empty()) into.gunskin = from.gunskin;
+    into.dailyDay = std::max(into.dailyDay, from.dailyDay);
+    into.dailyStreak = std::max(into.dailyStreak, from.dailyStreak);
+    if (into.shields < 0) into.shields = from.shields;
+    if (into.flags < 0) into.flags = from.flags;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +260,10 @@ std::string writeAccountFile(const AccountFile& f) {
     out += "shop\t" + std::to_string(a.stats.coins) + "\t" + std::to_string(a.stats.spent) + "\t" + a.stats.skin + "\t" + a.stats.weapon + "\t" +
            std::to_string(a.stats.hidden) + "\n";
     out += "owned\t" + joinSet(a.stats.owned) + "\n";
+    out += "gems\t" + std::to_string(a.stats.gems) + "\t" + std::to_string(a.stats.gemsSpent) + "\t" + a.stats.secondary + "\t" +
+           a.stats.gunskin + "\t" + std::to_string(a.stats.dailyDay) + "\t" + std::to_string(a.stats.dailyStreak) + "\t" +
+           std::to_string(a.stats.shields) + "\t" + std::to_string(a.stats.flags) + "\n";
+    out += "rentals\t" + joinSet(a.stats.rentals) + "\n";
     return out;
 }
 
@@ -272,7 +285,7 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.empty()) continue;
-        f.resize(8);
+        f.resize(10);
         Account& a = out.account;
         if (f[0] == "id") out.id = f[1];
         else if (f[0] == "source") out.source = f[1];
@@ -294,6 +307,17 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
             a.stats.weapon = f[4];
             a.stats.hidden = f[5].empty() ? -1 : std::atol(f[5].c_str());
         } else if (f[0] == "owned") a.stats.owned = splitSet(f[1]);
+        else if (f[0] == "rentals") a.stats.rentals = splitSet(f[1]);
+        else if (f[0] == "gems") {
+            a.stats.gems = std::max(0L, std::atol(f[1].c_str()));
+            a.stats.gemsSpent = std::clamp(std::atol(f[2].c_str()), 0L, a.stats.gems);
+            a.stats.secondary = f[3];
+            a.stats.gunskin = f[4];
+            a.stats.dailyDay = f[5].empty() ? -1 : std::atol(f[5].c_str());
+            a.stats.dailyStreak = f[6].empty() ? -1 : std::atol(f[6].c_str());
+            a.stats.shields = f[7].empty() ? -1 : std::atol(f[7].c_str());
+            a.stats.flags = f.size() > 8 && !f[8].empty() ? std::atol(f[8].c_str()) : -1;
+        }
     }
     std::string nameErr;
     if (!magic || !haveStats || out.id.empty() || !validAccountName(out.account.name, nameErr) ||
@@ -329,6 +353,7 @@ Account* AccountStore::find(const std::string& name) {
 // One account per line, tab separated:
 // name salt hash kills deaths matches wins playSeconds landmarks planets
 //   coins spent owned skin weapon hidden   (the shop: older files end before these)
+//   gems gemsSpent rentals secondary gunskin dailyDay dailyStreak shields flags
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -341,7 +366,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(16);
+        f.resize(25);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -359,6 +384,16 @@ bool AccountStore::load(std::string& err) {
         a.stats.skin = f[13];
         a.stats.weapon = f[14];
         a.stats.hidden = f[15].empty() ? -1 : std::atol(f[15].c_str());
+        auto num = [&](size_t i) { return f[i].empty() ? -1L : std::atol(f[i].c_str()); };
+        a.stats.gems = std::max(0L, num(16));
+        a.stats.gemsSpent = std::max(0L, num(17));
+        a.stats.rentals = splitSet(f[18]);
+        a.stats.secondary = f[19];
+        a.stats.gunskin = f[20];
+        a.stats.dailyDay = num(21);
+        a.stats.dailyStreak = num(22);
+        a.stats.shields = num(23);
+        a.stats.flags = num(24);
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -378,7 +413,9 @@ bool AccountStore::save(std::string& err) const {
                           a.stats.wins, a.stats.playSeconds);
             out << a.name << '\t' << a.salt << '\t' << a.hash << '\t' << nums << '\t' << joinSet(a.stats.landmarks) << '\t'
                 << joinSet(a.stats.planets) << '\t' << a.stats.coins << '\t' << a.stats.spent << '\t' << joinSet(a.stats.owned) << '\t'
-                << a.stats.skin << '\t' << a.stats.weapon << '\t' << a.stats.hidden << '\n';
+                << a.stats.skin << '\t' << a.stats.weapon << '\t' << a.stats.hidden << '\t' << a.stats.gems << '\t' << a.stats.gemsSpent << '\t'
+                << joinSet(a.stats.rentals) << '\t' << a.stats.secondary << '\t' << a.stats.gunskin << '\t' << a.stats.dailyDay << '\t'
+                << a.stats.dailyStreak << '\t' << a.stats.shields << '\t' << a.stats.flags << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -463,6 +500,15 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     if (!d.skin.empty()) a->stats.skin = d.skin;  // "-": back to the default
     if (!d.weapon.empty()) a->stats.weapon = d.weapon;
     if (d.hidden >= 0) a->stats.hidden = d.hidden;
+    a->stats.gems += d.gems;
+    a->stats.gemsSpent += d.gemsSpent;
+    a->stats.rentals.insert(d.rentals.begin(), d.rentals.end());
+    if (!d.secondary.empty()) a->stats.secondary = d.secondary;
+    if (!d.gunskin.empty()) a->stats.gunskin = d.gunskin;
+    if (d.dailyDay >= 0) a->stats.dailyDay = d.dailyDay;
+    if (d.dailyStreak >= 0) a->stats.dailyStreak = d.dailyStreak;
+    if (d.shields >= 0) a->stats.shields = d.shields;
+    if (d.flags >= 0) a->stats.flags = d.flags;
     return save(err);
 }
 

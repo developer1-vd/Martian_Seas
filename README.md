@@ -194,14 +194,18 @@ keys. You play as a guest until you log in from the **Log in** tile.
 
 | Menu | What it is |
 | --- | --- |
-| Singleplayer | You against 7 bots: Free For All, Team Deathmatch or Last Man Standing |
+| Singleplayer | You against 7 bots: Free For All, Team Deathmatch, Last Man Standing, Gun Game or King of the Hill |
 | Multiplayer | Host or join a game over the network. Bots fill every empty slot and step aside when people join |
 | Explore Mars | Find 8 landmarks on a big map while the sun rises and sets. At the lander, press U to launch into space |
 | Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars, a moon or a planet to land on it |
 
 **Free For All:** first to 15 kills wins. **Team Deathmatch:** team Ares vs.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
-wins. Matches also end after 5-6 minutes.
+wins. **Gun Game:** every knockout moves you to the next of 14 guns (pistol
+first, Black Hole Gun last); a knockout with the last one wins, and a melee
+knockout moves your victim down one. **King of the Hill:** whoever stands
+nearest the flag inside the gold ring scores; 45 seconds wins. Matches also
+end after 5-6 minutes.
 
 ## Where on Mars
 
@@ -515,31 +519,63 @@ a certificate: `docker compose logs caddy` says why. A server with a
 certificate from your own certificate authority works too: start the game with
 `MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
 
-## The shop
+## The shop, MarsCoin and MarsGems
 
-**Shop** on the start screen sells suits and a gun to start every life with,
-for coins you earn by playing: 10 a knockout, 15 a match, 50 more for a win,
-20 for each landmark or world you discover and 1 a minute. There is no real
-money in it. Coins and what you own and wear are part of your account, so
-they are saved where the account is: on this computer, or on the online
-(Nakama) server (in the account's `stats/profile` storage object). Guests
-earn nothing, since nothing of theirs is kept.
+**Shop** on the start screen sells suits, starting guns, pistols and weapon
+skins for **MarsCoin**, which you earn by playing (no real money):
 
-- **Suits**: eight colours and finishes, from Dune Tan to Chrome, and eight
-  designs with pieces of their own and a second colour and visor: racing
-  stripes and a helmet fin (Canyon Racer, Valles Scout), armour plates and
-  cheek guards (Ares Trooper, Crimson Guard), a big tank and collar (Hellas
-  Hauler, Polar Heavy), and a cape, crest and gold epaulettes (Commander,
-  Void Walker). Others see your suit in multiplayer, and bots wear them too.
+| How | MarsCoin |
+| --- | --- |
+| Daily reward | 25, +5 a day of streak (up to 75) |
+| A knockout | 10 (15 with the Bob Gun) |
+| A streak of 5, 10, 15... | 25 each |
+| A match / a win | 15 / 50 more |
+| A landmark or world discovered | 20 |
+| A minute played | 1 |
+
+**MarsGems** are rarer: every 7th day of the daily streak, a 10-knockout
+streak, and 5 knockouts in a row with the Bob Gun. A MarsGem lets you own an
+**unreleased** or **owner-only** item for one day (Solar Flare, Quantum
+Prototype and Founder suits, the Black Hole Gun and Owner Gun to start with,
+Nebula Swirl and Owner Gold skins).
+
+The **daily reward** comes the first time you start the game each day. Miss
+a day and a **streak shield** saves the streak; you hold up to 3, and more
+cost 50 MarsCoin each (shop: Extras). The owner's account (`OWNER_ACCOUNT`)
+has unlimited MarsCoin and MarsGems; **Account -> Account settings** turns
+that off to play with normal balances.
+
+Everything is part of your account, so it is saved where the account is: on
+this computer, or on the online (Nakama) server (in the account's
+`stats/profile` storage object). Guests earn nothing, since nothing of theirs
+is kept.
+
+- **Suits**: eight colours and finishes, and eight designs with pieces of
+  their own and a second colour and visor: racing stripes and a helmet fin
+  (Canyon Racer, Valles Scout), armour plates and cheek guards (Ares Trooper,
+  Crimson Guard), a big tank and collar (Hellas Hauler, Polar Heavy), and a
+  cape, crest and gold epaulettes (Commander, Void Walker). Others see your
+  suit in multiplayer, and bots wear them too.
+- **Weapons**: the gun you start each life with. **Pistols**: a secondary
+  you also start with; **Q** swaps to your best pistol and back. Pistols
+  (Rover Sidearm, Dust Devil, Olympus Revolver, Flare Pistol) also turn up in
+  crates. **Weapon skins** recolour every gun you hold.
 - **Parts** (free): switch parts of your suit off and on: the gold visor,
   thrusters, chest gear, shoulder pads, antenna, helmet lamps, trim, badges
   and a design's own pieces.
-- **Weapons**: the gun you start each life with (and a crate's worth of its
-  ammo), from the Dust Pistol to the Phobos Railgun. Not in Explore.
 
 The online server stores what the game sends, so a player who changes the
-game could give themselves coins. Shop items only change looks and the
-starting gun, which anyone can also find in crates.
+game could give themselves MarsCoin. Shop items only change looks and the
+starting guns.
+
+## In a fight
+
+- Health comes back by itself: +1 every 5 seconds.
+- Whoever goes down drops a **health kit** (+35) and an **ammo reload**
+  (fills every gun to at least a crate's worth, or a grenade) for 25 seconds,
+  with a burst of venting oxygen, sparks and bits of suit.
+- The **ammo bar** above your guns shows what is left in the one you hold.
+- Knockout streaks show on the HUD and in the feed.
 
 ## Languages
 
@@ -583,6 +619,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | B | deploy a rover bot | deploy a rover bot | |
 | X or right click | melee: strike with your gun | | |
 | Z | throw a grenade | | |
+| Q | swap to your pistol and back | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |

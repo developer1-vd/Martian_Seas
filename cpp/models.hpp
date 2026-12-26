@@ -37,6 +37,7 @@ struct AstroPose {
     Color visor{255, 196, 92, 255};
     int hidden = 0;                    // suit parts switched off
     int gun = GUN_BOB;
+    int gunSkin = 0;
     bool showGun = true;
     float time = 0;
     float hurt = 0;
@@ -46,7 +47,8 @@ struct AstroPose {
 };
 
 void drawAstronaut(const AstroPose& pose, Matrix base);
-void drawGunModel(int gun, Matrix base, float time, float flash = 0);
+void drawGunModel(int gun, Matrix base, float time, float flash = 0, int skin = 0);  // skin: shop.hpp weapon skin number
+void drawDrop(int kind, Matrix base, float time, float fade);  // what a fallen player leaves (DropKind)
 // A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.
 void drawGlove(Matrix base, Color cuff, bool fine = true);
 void drawVehicle(const Vehicle& v, Matrix base, float time, bool wrecked);

@@ -19,6 +19,8 @@ const char* modeName(Mode m) {
         case Mode::TDM: return tr("Team Deathmatch");
         case Mode::LMS: return tr("Last Man Standing");
         case Mode::Explore: return tr("Explore Mars");
+        case Mode::GunGame: return tr("Gun Game");
+        case Mode::Hill: return tr("King of the Hill");
     }
     return "?";
 }
@@ -423,7 +425,10 @@ void World::setupPlayers(const std::string& humanName, bool ownerHere) {
         p.name = i == 0 ? humanName : botNames_[size_t(i - 1)];
         p.team = mode == Mode::TDM ? i % 2 : 0;
         p.owner = i == 0 && ownerHere;
-        if (i > 0 && r.range(0, 2) > 0) p.suit = r.range(1, kSuitCount);  // bots show off the shop's suits
+        if (i > 0 && r.range(0, 2) > 0) {  // bots show off the shop's suits (not the limited ones)
+            p.suit = r.range(1, kSuitCount);
+            if (suitItem(p.suit)->limited) p.suit = 0;
+        }
         players.push_back(p);
     }
     newMatch();
@@ -441,7 +446,18 @@ void World::newMatch() {
     helpers.clear();
     grenades.clear();
     for (auto& pk : pickups) pk.timer = 0;
+    drops.clear();
+    if (!free_.empty()) {  // King of the Hill: the open ground nearest the middle of the map
+        float bd = 1e9f;
+        for (int c : free_) {
+            float x = c % W + 0.5f, y = c / W + 0.5f, d = std::hypot(x - W / 2.0f, y - H / 2.0f);
+            if (d < bd) { bd = d; hillX = x; hillY = y; }
+        }
+    }
     for (auto& p : players) {
+        p.level = 0;
+        p.hillTime = 0;
+        p.streak = p.bobStreak = 0;
         p.kills = p.deaths = 0;
         p.lives = kTarget[2];
         p.alive = false;
@@ -553,20 +569,32 @@ void World::movePlayer(Player& p, float dx, float dy) {
 // Everyone starts each life with the Bob Gun; the owner also gets the Owner Gun.
 void World::armPlayer(Player& p) {
     for (int g = 0; g < GUN_COUNT; ++g) p.ammo[g] = 0;
+    if (mode == Mode::GunGame) {  // only the gun your place on the ladder gives you, and it never runs out
+        int g = kGunLadder[std::clamp(p.level, 0, kGunLadderSize - 1)];
+        p.ammo[g] = -1;
+        p.gun = g;
+        return;
+    }
     p.ammo[GUN_BOB] = -1;
     p.gun = GUN_BOB;
+    if (p.kitSec >= 0 && p.kitSec < GUN_COUNT && isSecondary(p.kitSec)) p.ammo[p.kitSec] = kGuns[p.kitSec].ammo;
     if (p.kitGun >= 0 && p.kitGun < GUN_COUNT && kitGunAllowed(p.kitGun)) {  // bought in the shop
         p.ammo[p.kitGun] = kGuns[p.kitGun].ammo;
         p.gun = p.kitGun;
     }
+    if (p.kitGun == GUN_OWNER) p.ammo[GUN_OWNER] = -1;
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
 }
 
-void World::setKit(int id, int suit, int gun, int hidden) {
+void World::setKit(int id, int suit, int gun, int hidden, int secondary, int gunSkin) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
     p.suit = std::clamp(suit, 0, kSuitCount);
     p.hidden = hidden & kAllSuitParts;
+    p.gunSkin = std::clamp(gunSkin, 0, kGunSkinCount);
+    p.kitSec = secondary >= 0 && secondary < GUN_COUNT && isSecondary(secondary) ? secondary : -1;
+    if (mode == Mode::GunGame) return;
+    if (p.alive && p.kitSec >= 0 && !p.has(p.kitSec)) p.ammo[p.kitSec] = kGuns[p.kitSec].ammo;
     int was = p.kitGun;
     p.kitGun = kitGunAllowed(gun) ? gun : -1;
     if (p.alive && p.kitGun >= 0 && p.kitGun != was && !p.has(p.kitGun)) {  // the new gun right away
@@ -594,7 +622,7 @@ void World::damage(Player& v, int amount, Player& p, int gun) {
 }
 
 void World::fire(Player& p) {
-    if (!p.has(p.gun) || (p.gun == GUN_OWNER && !p.owner)) p.gun = p.owner ? p.bestGun() : GUN_BOB;
+    if (!p.has(p.gun) || (p.gun == GUN_OWNER && !p.mayOwnerGun())) p.gun = p.mayOwnerGun() ? p.bestGun() : GUN_BOB;
     const int gun = p.gun;
     const GunInfo& g = kGuns[gun];
     p.cooldown = g.cooldown * (p.human ? 1.0f : 1.3f);
@@ -820,12 +848,38 @@ void World::kill(Player& v, Player* k, int gun) {
     v.deaths++;
     v.respawn = 3;
     v.killedBy = k ? k->id : -1;
+    v.streak = v.bobStreak = 0;
+    v.regenT = 0;
+    effects.push_back({FX_DEATH, v.x, v.y, v.x, v.y, 1.6f, v.id, v.z + 0.5f, v.z});
     leaveVehicle(v);
     v.gliding = false;
+    if (mode != Mode::Explore) {  // what they carried: a health kit and an ammo reload
+        float sx = -std::sin(v.a) * 0.35f, sy = std::cos(v.a) * 0.35f;
+        for (int kind : {DROP_HEALTH, DROP_AMMO}) {
+            float dx = kind == DROP_HEALTH ? sx : -sx, dy = kind == DROP_HEALTH ? sy : -sy;
+            float x = v.x + dx, y = v.y + dy;
+            if (blockedAt(x, y, terrain(x, y), 0.15f)) x = v.x, y = v.y;
+            drops.push_back({x, y, kDropLife, kind});
+        }
+        if (drops.size() > 24) drops.erase(drops.begin(), drops.begin() + 2);
+    }
     if (mode == Mode::LMS) v.lives--;
     if (k) {
         k->kills++;
+        k->streak++;
+        k->bobStreak = gun == GUN_BOB ? k->bobStreak + 1 : 0;
+        if (k->streak == 5 || k->streak == 10 || (k->streak > 10 && k->streak % 5 == 0))
+            addFeed(trf("{0} is on a {1} knockout streak!", {k->name, std::to_string(k->streak)}), 5);
+        if (k->bobStreak == 5) addFeed(trf("{0}: 5 in a row with the Bob Gun!", {k->name}), 5);
         if (mode == Mode::TDM) teamScore[k->team]++;
+        if (mode == Mode::GunGame && k->alive) {
+            k->level++;
+            if (k->level < kGunLadderSize) {
+                armPlayer(*k);
+                if (k->human) addFeed(trf("{0} moves up to the {1}", {k->name, tr(kGuns[kGunLadder[k->level]].name)}), 3);
+            }
+            if (gun == GUN_MELEE && v.level > 0) v.level--;  // knocked out by a melee hit: down a gun
+        }
         if (gun == GUN_HELPER) {
             addFeed(trf("{0}'s rover bot got {1}", {k->name, v.name}));
         } else if (gun == GUN_MELEE) {
@@ -861,6 +915,22 @@ void World::checkWin() {
                 winnerTeam = teamScore[0] > teamScore[1] ? 0 : 1;
                 winner = trf("Team {0} wins!", {winnerTeam == 0 ? "Ares" : "Olympus"});
             }
+        }
+    } else if (mode == Mode::GunGame) {
+        const Player* best = &players[0];
+        for (auto& p : players) if (p.level > best->level || (p.level == best->level && p.kills > best->kills)) best = &p;
+        if (best->level >= kGunLadderSize || timeLeft <= 0) {
+            done = true;
+            winner = best->level >= kGunLadderSize ? trf("{0} made it through every gun!", {best->name}) : trf("Time! {0} wins.", {best->name});
+            winnerId = best->id;
+        }
+    } else if (mode == Mode::Hill) {
+        const Player* best = &players[0];
+        for (auto& p : players) if (p.hillTime > best->hillTime) best = &p;
+        if (best->hillTime >= kHillTarget || timeLeft <= 0) {
+            done = true;
+            winner = trf("{0} is King of the Hill!", {best->name});
+            winnerId = best->id;
         }
     } else if (mode == Mode::LMS) {
         int standing = 0;
@@ -981,6 +1051,8 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (pk.timer <= 0 && pk.gun >= 0) pk.gun = rollCrate();  // crates come back with a new gun
     }
     for (auto& e : effects) e.ttl -= dt;
+    for (auto& d : drops) d.ttl -= dt;
+    drops.erase(std::remove_if(drops.begin(), drops.end(), [](const Drop& d) { return d.ttl <= 0; }), drops.end());
     stepGrenades(dt);
     effects.erase(std::remove_if(effects.begin(), effects.end(), [](const Effect& e) { return e.ttl <= 0; }), effects.end());
     inputs.resize(players.size());
@@ -1012,7 +1084,40 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (in.helper && p.human) spawnHelper(p);
         if (p.vehicle < 0) movePerson(p, in, dt);
         if (!p.alive) continue;  // a hard landing can kill
-        if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.owner)) p.gun = in.gun;
+        if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.mayOwnerGun())) p.gun = in.gun;
+        if (in.swap) {  // to your best secondary, and back to your best main gun
+            int to = isSecondary(p.gun) ? p.bestOf(false) : p.bestOf(true);
+            if (to < 0 && isSecondary(p.gun)) to = GUN_BOB;
+            if (to >= 0 && p.has(to)) p.gun = to;
+        }
+        if (p.hp < 100 && p.hp > 0) {  // health comes back slowly
+            p.regenT += dt;
+            while (p.regenT >= kRegenEvery && p.hp < 100) { p.regenT -= kRegenEvery; p.hp++; }
+        } else {
+            p.regenT = 0;
+        }
+        if (mode == Mode::Hill && std::hypot(p.x - hillX, p.y - hillY) < kHillRadius && p.z < terrain(hillX, hillY) + 3) {
+            // the one nearest the flag is king and scores
+            float mine = std::hypot(p.x - hillX, p.y - hillY);
+            bool king = true;
+            for (auto& o : players)
+                if (&o != &p && o.alive && std::hypot(o.x - hillX, o.y - hillY) < mine) king = false;
+            if (king) p.hillTime += dt;
+        }
+        for (auto& d : drops) {
+            if (d.ttl <= 0 || std::hypot(d.x - p.x, d.y - p.y) > 0.7f || p.z > terrain(d.x, d.y) + 0.9f) continue;
+            if (d.kind == DROP_HEALTH) {
+                if (p.hp >= 100) continue;
+                p.hp = std::min(100, p.hp + 35);
+            } else {
+                bool any = false;  // every gun that runs out gets at least a full load
+                for (int g = 0; g < GUN_COUNT; ++g)
+                    if (p.ammo[g] > 0 && p.ammo[g] < kGuns[g].ammo) { p.ammo[g] = kGuns[g].ammo; any = true; }
+                if (!any && p.grenades >= kMaxGrenades) continue;
+                p.grenades = std::min(kMaxGrenades, p.grenades + 1);
+            }
+            d.ttl = 0;
+        }
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
         if (in.melee && p.meleeCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) melee(p);
         if (in.grenade && p.grenades > 0 && p.throwCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) throwGrenade(p);
@@ -1025,9 +1130,10 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 p.grenades = std::min(kMaxGrenades, p.grenades + 1);  // medkits carry a grenade too
                 pk.timer = 15;
             } else {
+                if (mode == Mode::GunGame) continue;  // only the ladder's guns
                 bool fresh = !p.has(pk.gun);
                 p.ammo[pk.gun] = std::max(0, p.ammo[pk.gun]) + kGuns[pk.gun].ammo;
-                if (fresh && pk.gun > p.gun) p.gun = pk.gun;  // pick up something better: hold it
+                if (fresh && gunRank(pk.gun) > gunRank(p.gun)) p.gun = pk.gun;  // pick up something better: hold it
                 if (p.human) addFeed(trf("{0} picked up the {1}", {p.name, kGuns[pk.gun].name}), 3);
                 pk.timer = 20;
             }
@@ -1157,20 +1263,33 @@ void World::botThink(Player& p, Input& in, float dt) {
         return;
     }
 
+    // King of the Hill: most bots head for the hill.
+    if (mode == Mode::Hill && !p.hasGoal && (p.id % 2 == 0 || rng_.range(0, 5) == 0)) {
+        float a = rng_.uni(0, 6.2832f), r = rng_.uni(0, kHillRadius * 0.7f);
+        p.goalX = hillX + std::cos(a) * r;
+        p.goalY = hillY + std::sin(a) * r;
+        p.hasGoal = true;
+        p.path.clear();
+    }
     // Wander, or go for a medkit when hurt.
     if (p.hp < 60) {
         float bd = 1e9f;
         for (auto& pk : pickups)
-            if (pk.timer <= 0) {
+            if (pk.timer <= 0 && pk.gun < 0) {
                 float d = std::hypot(pk.x - p.x, pk.y - p.y);
                 if (d < bd) { bd = d; p.goalX = pk.x; p.goalY = pk.y; }
+            }
+        for (auto& dr : drops)  // or a health kit someone dropped
+            if (dr.kind == DROP_HEALTH && dr.ttl > 3) {
+                float d = std::hypot(dr.x - p.x, dr.y - p.y);
+                if (d < bd) { bd = d; p.goalX = dr.x; p.goalY = dr.y; }
             }
         if (bd < 1e9f && !p.hasGoal) { p.hasGoal = true; p.path.clear(); }
     }
     if (!p.hasGoal && rng_.range(0, 2) == 0) {  // fetch a better gun
         float bd = 1e9f;
         for (auto& pk : pickups)
-            if (pk.timer <= 0 && pk.gun > p.bestGun()) {
+            if (pk.timer <= 0 && mode != Mode::GunGame && gunRank(pk.gun) > gunRank(p.bestGun())) {
                 float d = std::hypot(pk.x - p.x, pk.y - p.y);
                 if (d < bd) { bd = d; p.goalX = pk.x; p.goalY = pk.y; }
             }
@@ -1294,7 +1413,12 @@ std::string World::snapshot() const {
             s += buf;
         }
     for (auto& p : players) {
-        std::snprintf(buf, sizeof buf, "M %d %.2f %d\n", p.id, p.meleeT, p.grenades);
+        std::snprintf(buf, sizeof buf, "M %d %.2f %d %d %d %d %.1f %d\n", p.id, p.meleeT, p.grenades, p.streak, p.bobStreak, p.level,
+                      p.hillTime, p.gunSkin);
+        s += buf;
+    }
+    for (auto& d : drops) {
+        std::snprintf(buf, sizeof buf, "J %.2f %.2f %.1f %d\n", d.x, d.y, d.ttl, d.kind);
         s += buf;
     }
     for (auto& p : players)
@@ -1319,6 +1443,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     effects.clear();
     helpers.clear();
     grenades.clear();
+    drops.clear();
     for (auto& p : players) p.suit = p.hidden = 0;  // a 'U' line below for each suit worn
     doomT = -1;
     doomDone = false;
@@ -1403,13 +1528,27 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 break;
             }
             case 'M': {
-                int id = -1, n = 0;
-                float t = 0;
+                int id = -1, n = 0, st = 0, bob = 0, lv = 0, skin = 0;
+                float t = 0, hill = 0;
                 in >> id >> t >> n;
-                if (!in.fail() && id >= 0 && size_t(id) < players.size()) {
+                bool ok = !in.fail();
+                in >> st >> bob >> lv >> hill >> skin;  // older hosts send only the first three
+                if (ok && id >= 0 && size_t(id) < players.size()) {
+                    Player& q = players[size_t(id)];
+                    q.streak = st;
+                    q.bobStreak = bob;
+                    q.level = std::clamp(lv, 0, kGunLadderSize);
+                    q.hillTime = hill;
+                    q.gunSkin = std::clamp(skin, 0, kGunSkinCount);
                     players[size_t(id)].meleeT = t;
                     players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);
                 }
+                break;
+            }
+            case 'J': {  // a dropped kit
+                Drop d{};
+                in >> d.x >> d.y >> d.ttl >> d.kind;
+                if (!in.fail()) drops.push_back(d);
                 break;
             }
             case 'U': {

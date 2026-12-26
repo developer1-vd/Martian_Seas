@@ -656,7 +656,7 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
         }
-        drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t);
+        drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t, 0, p.gunSkin);
     } else {
         for (int s = -1; s <= 1; s += 2) {
             // arms swing against the legs: the right arm goes forward with the left leg
@@ -724,16 +724,39 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
 // ---------------------------------------------------------------------------
 // Guns: grip at the origin, barrel along +X
 // ---------------------------------------------------------------------------
-void drawGunModel(int gun, Matrix base, float t, float flash) {
+void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
     const GunInfo& g = kGuns[gun];
     Rig r{base};
     Color col{g.r, g.g, g.b, 255};
     Color dark{55, 56, 62, 255}, mid{105, 106, 112, 255};
+    float glow = g.laser ? 0.6f : 0;
+    if (const ShopItem* sk = gunSkinItem(skin)) {  // a weapon skin from the shop
+        mid = {sk->r, sk->g, sk->b, 255};
+        dark = {(unsigned char)(sk->r * 0.55f), (unsigned char)(sk->g * 0.55f), (unsigned char)(sk->b * 0.55f), 255};
+        col = {sk->ar, sk->ag, sk->ab, 255};
+        glow = std::max(glow, sk->shine);
+    }
+    const bool small = isSecondary(gun);
     float len = 0.35f + std::fmin(g.range, 60.0f) / 60.0f * 0.35f;  // longer reach, longer gun
     if (gun == GUN_SCATTER) len = 0.42f;
+    if (small) {  // pistols: short, with a chunky grip
+        len = gun == GUN_REVOLVER ? 0.34f : 0.26f;
+        r.box({0.0f, -0.08f, 0}, {0.065f, 0.16f, 0.05f}, dark, {0, 0, -0.3f});
+        r.box({len * 0.4f, 0.02f, 0}, {len * 0.95f, 0.085f, 0.06f}, mid);
+        r.box({len * 0.35f, 0.07f, 0}, {len * 0.7f, 0.016f, 0.04f}, col, {0, 0, 0}, glow);
+        if (gun == GUN_REVOLVER) r.cyl({len * 0.25f, 0.02f, 0}, {0.08f, 0.07f, 0.08f}, dark, {0, 0, -PI / 2}, 0, 0.6f);  // cylinder
+        if (gun == GUN_FLARE) r.cyl({len * 0.95f, 0.02f, 0}, {0.07f, 0.1f, 0.07f}, col, {0, 0, -PI / 2}, 0.5f);     // wide muzzle
+        else r.cyl({len * 0.95f, 0.025f, 0}, {0.03f, 0.12f, 0.03f}, dark, {0, 0, -PI / 2});
+        if (gun == GUN_AUTOPISTOL) r.box({0.02f, -0.2f, 0}, {0.04f, 0.12f, 0.035f}, dark, {0, 0, -0.3f});            // long magazine
+        if (flash > 0) {
+            r.ball({len * 1.15f, 0.03f, 0}, {0.1f, 0.1f, 0.1f}, {g.r, g.g, g.b, 255}, {0, 0, 0}, 1);
+            r.ball({len * 1.15f, 0.03f, 0}, {0.05f, 0.05f, 0.05f}, WHITE, {0, 0, 0}, 1);
+        }
+        return;
+    }
     r.box({0.0f, -0.07f, 0}, {0.06f, 0.14f, 0.05f}, dark, {0, 0, -0.25f});  // grip
     r.box({len * 0.35f, 0.02f, 0}, {len * 0.9f, 0.09f, 0.07f}, mid);       // body
-    r.box({len * 0.25f, 0.075f, 0}, {len * 0.5f, 0.02f, 0.045f}, col, {0, 0, 0}, g.laser ? 0.6f : 0);
+    r.box({len * 0.25f, 0.075f, 0}, {len * 0.5f, 0.02f, 0.045f}, col, {0, 0, 0}, glow);
     if (gun == GUN_SCATTER) {
         for (int s = -1; s <= 1; s += 2)
             r.cyl({len * 0.85f, 0.03f, 0.022f * s}, {0.04f, len * 0.6f, 0.04f}, dark, {0, 0, -PI / 2});
@@ -984,6 +1007,24 @@ void drawLandmark(int kind, Matrix base, float t) {
         }
         default: break;
     }
+}
+
+void drawDrop(int kind, Matrix base, float t, float fade) {
+    Rig r{base};
+    float bob = std::sin(t * 3.0f) * 0.04f, s = 0.75f * std::min(1.0f, fade);
+    Rig m = r.child({0, 0.2f + bob, 0}, {0, t * 1.4f, 0});
+    if (kind == DROP_HEALTH) {  // a small field kit
+        m.soft({0, 0, 0}, {0.3f * s, 0.2f * s, 0.22f * s}, {236, 236, 232, 255});
+        m.box({0, 0, 0}, {0.31f * s, 0.06f * s, 0.12f * s}, {230, 40, 45, 255}, {0, 0, 0}, 0.5f);
+        m.box({0, 0, 0}, {0.12f * s, 0.06f * s, 0.23f * s}, {230, 40, 45, 255}, {0, 0, 0}, 0.5f);
+        m.box({0, 0.11f * s, 0}, {0.1f * s, 0.03f * s, 0.05f * s}, {60, 60, 66, 255});  // handle
+    } else {  // an ammo box
+        m.soft({0, 0, 0}, {0.32f * s, 0.18f * s, 0.2f * s}, {86, 96, 70, 255});
+        m.box({0, 0.0f, 0}, {0.33f * s, 0.05f * s, 0.21f * s}, {240, 196, 70, 255}, {0, 0, 0}, 0.5f);
+        for (int i = -1; i <= 1; ++i)
+            m.cyl({0.05f * i * s, 0.14f * s, 0}, {0.03f * s, 0.1f * s, 0.03f * s}, {220, 170, 70, 255}, {0, 0, 0}, 0.2f, 0.8f);  // rounds
+    }
+    r.ball({0, 0.02f, 0}, {0.5f * s, 0.01f, 0.5f * s}, kind == DROP_HEALTH ? Color{255, 80, 80, 255} : Color{255, 210, 90, 255}, {0, 0, 0}, 0.6f);
 }
 
 void drawPickup(int gun, Matrix base, float t) {

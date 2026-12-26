@@ -94,6 +94,7 @@ Spot spot(Button b) {
         case BOOST: return {W - 230, 800, 100, "Boost", s.space};
         case MELEE: return {W - 90, 950, 52, "Melee", !s.space && !s.explore};
         case GRENADE: return {W - 560, 800, 52, "Grenade", !s.space && !s.explore};
+        case PISTOL: return {W - 360, 960, 46, "Pistol", !s.space && !s.explore};
         default: return {0, 0, 0, "", false};
     }
 }
