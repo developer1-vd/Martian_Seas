@@ -337,7 +337,7 @@ bool kitMade = false;
 void makeKit() {
     if (kitMade) return;
     for (int lod = 0; lod < 2; ++lod) {
-        float c = lod == 0 ? 0.0036f : 0.0085f;
+        float c = lod == 0 ? 0.0027f : 0.0085f;  // close-up suits are fine-grained
         AstroKit& k = kit[lod];
         k.torso = mesh(torsoD, torsoC, {-0.27f, -0.11f, -0.29f}, {0.2f, 0.37f, 0.29f}, c);
         k.upper = mesh(upperArmD, upperArmC, {-0.09f, -0.25f, -0.09f}, {0.09f, 0.08f, 0.09f}, c);
