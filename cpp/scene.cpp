@@ -778,7 +778,11 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
             const ShopItem& it = kShop[p.suit - 1];
             pose.suit = {it.r, it.g, it.b, 255};
             pose.suitShine = it.shine;
+            pose.style = it.style;
+            pose.accent = {it.ar, it.ag, it.ab, it.aa};
+            pose.visor = {it.vr, it.vg, it.vb, 255};
         }
+        pose.hidden = p.hidden;
         pose.gun = p.gun;
         pose.hurt = p.hurt;
         pose.shield = p.shield;

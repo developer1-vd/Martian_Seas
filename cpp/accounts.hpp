@@ -15,6 +15,7 @@ struct Stats {
     long coins = 0, spent = 0;
     std::set<std::string> owned;
     std::string skin, weapon;  // in a stats change: set when chosen, else empty
+    long hidden = -1;          // suit parts switched off (shop.hpp); -1: never set / unchanged
     long balance() const { return coins - spent; }
 };
 

@@ -223,6 +223,7 @@ void mergeStatsMax(Stats& into, const Stats& from) {
     into.owned.insert(from.owned.begin(), from.owned.end());
     if (into.skin.empty()) into.skin = from.skin;
     if (into.weapon.empty()) into.weapon = from.weapon;
+    if (into.hidden < 0) into.hidden = from.hidden;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +248,8 @@ std::string writeAccountFile(const AccountFile& f) {
     out += std::string("stats\t") + nums + "\n";
     out += "landmarks\t" + joinSet(a.stats.landmarks) + "\n";
     out += "planets\t" + joinSet(a.stats.planets) + "\n";
-    out += "shop\t" + std::to_string(a.stats.coins) + "\t" + std::to_string(a.stats.spent) + "\t" + a.stats.skin + "\t" + a.stats.weapon + "\n";
+    out += "shop\t" + std::to_string(a.stats.coins) + "\t" + std::to_string(a.stats.spent) + "\t" + a.stats.skin + "\t" + a.stats.weapon + "\t" +
+           std::to_string(a.stats.hidden) + "\n";
     out += "owned\t" + joinSet(a.stats.owned) + "\n";
     return out;
 }
@@ -290,6 +292,7 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
             a.stats.spent = std::clamp(std::atol(f[2].c_str()), 0L, a.stats.coins);
             a.stats.skin = f[3];
             a.stats.weapon = f[4];
+            a.stats.hidden = f[5].empty() ? -1 : std::atol(f[5].c_str());
         } else if (f[0] == "owned") a.stats.owned = splitSet(f[1]);
     }
     std::string nameErr;
@@ -325,7 +328,7 @@ Account* AccountStore::find(const std::string& name) {
 
 // One account per line, tab separated:
 // name salt hash kills deaths matches wins playSeconds landmarks planets
-//   coins spent owned skin weapon   (the shop: older files end before these)
+//   coins spent owned skin weapon hidden   (the shop: older files end before these)
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -338,7 +341,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(15);
+        f.resize(16);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -355,6 +358,7 @@ bool AccountStore::load(std::string& err) {
         a.stats.owned = splitSet(f[12]);
         a.stats.skin = f[13];
         a.stats.weapon = f[14];
+        a.stats.hidden = f[15].empty() ? -1 : std::atol(f[15].c_str());
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -374,7 +378,7 @@ bool AccountStore::save(std::string& err) const {
                           a.stats.wins, a.stats.playSeconds);
             out << a.name << '\t' << a.salt << '\t' << a.hash << '\t' << nums << '\t' << joinSet(a.stats.landmarks) << '\t'
                 << joinSet(a.stats.planets) << '\t' << a.stats.coins << '\t' << a.stats.spent << '\t' << joinSet(a.stats.owned) << '\t'
-                << a.stats.skin << '\t' << a.stats.weapon << '\n';
+                << a.stats.skin << '\t' << a.stats.weapon << '\t' << a.stats.hidden << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -458,6 +462,7 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     a->stats.owned.insert(d.owned.begin(), d.owned.end());
     if (!d.skin.empty()) a->stats.skin = d.skin;  // "-": back to the default
     if (!d.weapon.empty()) a->stats.weapon = d.weapon;
+    if (d.hidden >= 0) a->stats.hidden = d.hidden;
     return save(err);
 }
 

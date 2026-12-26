@@ -525,8 +525,15 @@ they are saved where the account is: on this computer, or on the online
 (Nakama) server (in the account's `stats/profile` storage object). Guests
 earn nothing, since nothing of theirs is kept.
 
-- **Suits**: eight colours and finishes, from Dune Tan to Chrome. Others see
-  your suit in multiplayer, and bots wear them too.
+- **Suits**: eight colours and finishes, from Dune Tan to Chrome, and eight
+  designs with pieces of their own and a second colour and visor: racing
+  stripes and a helmet fin (Canyon Racer, Valles Scout), armour plates and
+  cheek guards (Ares Trooper, Crimson Guard), a big tank and collar (Hellas
+  Hauler, Polar Heavy), and a cape, crest and gold epaulettes (Commander,
+  Void Walker). Others see your suit in multiplayer, and bots wear them too.
+- **Parts** (free): switch parts of your suit off and on: the gold visor,
+  thrusters, chest gear, shoulder pads, antenna, helmet lamps, trim, badges
+  and a design's own pieces.
 - **Weapons**: the gun you start each life with (and a crate's worth of its
   ammo), from the Dust Pistol to the Phobos Railgun. Not in Explore.
 

@@ -455,6 +455,7 @@ struct Profile {
     bool owns(const std::string& id) const { return wallet.owned.count(id) || pending.owned.count(id); }
     std::string skin() const { std::string s = pending.skin.empty() ? wallet.skin : pending.skin; return s == "-" ? "" : s; }
     std::string weapon() const { std::string s = pending.weapon.empty() ? wallet.weapon : pending.weapon; return s == "-" ? "" : s; }
+    int hidden() const { return int(std::max(0L, pending.hidden >= 0 ? pending.hidden : wallet.hidden)) & kAllSuitParts; }
 
     void save() {
         if (guest) { pending = Stats(); return; }
@@ -1630,7 +1631,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
-        w.setKit(0, suitNumber(prof.skin()), mode == Mode::Explore ? -1 : kitGunOf(prof.weapon()));
+        w.setKit(0, suitNumber(prof.skin()), mode == Mode::Explore ? -1 : kitGunOf(prof.weapon()), prof.hidden());
     }
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
@@ -1758,9 +1759,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             r.input.useAngle = true;
                         } else if (line.rfind("KIT ", 0) == 0 && r.conn.playerId >= 0) {  // shop suit and gun
                             std::istringstream is(line.substr(4));
-                            int suit = 0, gun = -1;
-                            is >> suit >> gun;
-                            w.setKit(r.conn.playerId, suit, w.mode == Mode::Explore ? -1 : gun);
+                            int suit = 0, gun = -1, hidden = 0;
+                            is >> suit >> gun >> hidden;
+                            w.setKit(r.conn.playerId, suit, w.mode == Mode::Explore ? -1 : gun, hidden);
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                             std::string text = cleanChat(line.substr(4));
                             double now = GetTime();
@@ -1912,7 +1913,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     if (!prof.guest) {  // what you bought in the shop (older hosts ignore it)
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
-        conn.out += "KIT " + std::to_string(suitNumber(prof.skin())) + " " + std::to_string(kitGunOf(prof.weapon())) + "\n";
+        conn.out += "KIT " + std::to_string(suitNumber(prof.skin())) + " " + std::to_string(kitGunOf(prof.weapon())) + " " +
+                    std::to_string(prof.hidden()) + "\n";
     }
 
     int myId = -1;
@@ -2230,25 +2232,47 @@ void importLocalStats(Profile& prof, std::string localName) {
 // playing. Bought items are part of the account, so they are saved where the
 // account is: on this computer, or on the online server.
 // ---------------------------------------------------------------------------
-// A little astronaut in a suit colour, for the shop's cards.
-void suitIcon(float cx, float cy, float s, Color suit, Color visor) {
+// A little astronaut in a suit (nullptr: the plain one), for the shop's cards.
+void suitIcon(float cx, float cy, float s, const ShopItem* it, int hidden = 0) {
     float k = K();
     auto circ = [&](float x, float y, float r, Color c) { DrawCircleV({(cx + x * s) * k, (cy + y * s) * k}, r * s * k, c); };
     auto box = [&](float x, float y, float w, float h, float r, Color c) {
         DrawRectangleRounded({(cx + x * s) * k, (cy + y * s) * k, w * s * k, h * s * k}, r, 8, c);
     };
+    auto on = [&](int part) { return !(hidden & part); };
+    Color suit = it ? Color{it->r, it->g, it->b, 255} : Color{236, 234, 228, 255};
+    Color acc = it && it->aa ? Color{it->ar, it->ag, it->ab, 255} : suit;
+    Color visor = !on(1) ? Color{26, 32, 44, 255} : it ? Color{it->vr, it->vg, it->vb, 255} : Color{214, 160, 60, 255};
+    int style = it && on(256) ? it->style : STYLE_PLAIN;
     Color shade{(unsigned char)(suit.r * 0.72f), (unsigned char)(suit.g * 0.72f), (unsigned char)(suit.b * 0.72f), 255};
+    Color team{230, 120, 50, 255};
+    if (style == STYLE_COMMANDER) box(-0.58f, -0.05f, 1.16f, 1.2f, 0.25f, fade(acc, 0.95f));  // cape behind
     box(-0.62f, -0.05f, 0.26f, 0.62f, 0.5f, shade);  // backpack edges
     box(0.36f, -0.05f, 0.26f, 0.62f, 0.5f, shade);
+    if (style == STYLE_HEAVY) box(-0.22f, -0.16f, 0.44f, 0.2f, 0.6f, acc);  // big tank top
     box(-0.44f, 0.05f, 0.88f, 0.78f, 0.35f, suit);   // body
     box(-0.40f, 0.74f, 0.34f, 0.5f, 0.4f, suit);     // legs
     box(0.06f, 0.74f, 0.34f, 0.5f, 0.4f, suit);
-    box(-0.42f, 1.12f, 0.38f, 0.16f, 0.5f, shade);   // boots
-    box(0.04f, 1.12f, 0.38f, 0.16f, 0.5f, shade);
+    box(-0.40f, 0.95f, 0.34f, 0.3f, 0.4f, acc);      // shins
+    box(0.06f, 0.95f, 0.34f, 0.3f, 0.4f, acc);
+    box(-0.42f, 1.12f, 0.38f, 0.16f, 0.5f, it && it->aa ? acc : shade);  // boots
+    box(0.04f, 1.12f, 0.38f, 0.16f, 0.5f, it && it->aa ? acc : shade);
+    if (on(8)) {  // shoulder pads
+        Color pad = style == STYLE_COMMANDER ? visor : style == STYLE_ARMOR || style == STYLE_HEAVY ? acc : team;
+        float r = style == STYLE_ARMOR || style == STYLE_HEAVY ? 0.2f : 0.14f;
+        circ(-0.44f, 0.12f, r, pad);
+        circ(0.44f, 0.12f, r, pad);
+    }
+    if (style == STYLE_ARMOR) box(-0.34f, 0.12f, 0.68f, 0.36f, 0.3f, acc);  // chest plate
+    if (style == STYLE_SCOUT) { box(-0.2f, 0.06f, 0.08f, 0.7f, 0.5f, acc); box(0.12f, 0.06f, 0.08f, 0.7f, 0.5f, acc); }
+    if (style == STYLE_COMMANDER) box(-0.42f, 0.2f, 0.84f, 0.08f, 0.5f, visor);  // sash
+    if (style == STYLE_SCOUT) box(-0.06f, -0.98f, 0.12f, 0.3f, 0.6f, acc);       // fin
+    if (style == STYLE_COMMANDER) box(-0.05f, -0.92f, 0.1f, 0.2f, 0.6f, visor);  // crest
     circ(0, -0.36f, 0.46f, suit);                    // helmet
     box(-0.30f, -0.56f, 0.60f, 0.34f, 0.6f, visor);  // visor
     box(-0.20f, -0.50f, 0.16f, 0.07f, 1.0f, {255, 255, 255, 120});
-    box(-0.16f, 0.22f, 0.32f, 0.2f, 0.3f, {230, 120, 50, 255});  // chest panel
+    if (on(16)) { box(0.22f, -1.02f, 0.04f, 0.3f, 0.5f, {120, 122, 128, 255}); circ(0.24f, -1.04f, 0.06f, team); }  // antenna
+    if (on(4) && style != STYLE_ARMOR) box(-0.16f, 0.22f, 0.32f, 0.2f, 0.3f, {70, 200, 235, 255});  // chest display
 }
 
 void shopMenu(Profile& prof) {
@@ -2258,21 +2282,28 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    int tab = 0, sel = 0;
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PARTS, TABS };
+    int tab = TAB_SUITS, sel = 0;
     std::string note;
     double noteAt = -10;
     EnableCursor();
     freshFrame();
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
+    const Color kGreen{120, 220, 120, 255}, kCoin{240, 196, 70, 255};
     while (!closing()) {
-        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab ^= 1; sel = 0; }
-        // the items on this tab: the default first, then the shop's
-        std::vector<int> items = {-1};
-        for (int i = 0; i < kShopCount; ++i) if ((kShop[i].kind == SHOP_SUIT) == (tab == 0)) items.push_back(i);
+        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab = (tab + 1) % TABS; sel = 0; }
+        // the cards on this tab: suits and weapons start with the default (-1)
+        std::vector<int> items;
+        if (tab == TAB_PARTS) {
+            for (int i = 0; i < kSuitPartCount; ++i) items.push_back(i);
+        } else {
+            items.push_back(-1);
+            for (int i = 0; i < kShopCount; ++i) if ((kShop[i].kind == SHOP_SUIT) == (tab == TAB_SUITS)) items.push_back(i);
+        }
         int n = int(items.size());
+        const int cols = tab == TAB_PARTS ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
-        const int cols = 3;
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
         if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) sel = std::min(n - 1, sel + 1);
@@ -2288,99 +2319,118 @@ void shopMenu(Profile& prof) {
         std::string coins = std::to_string(prof.coins());
         float cw = gfx.textWidth(coins, 40, true);
         float cx = RW() - 110 - cw;
-        DrawCircleV({(cx - 34) * K(), 148 * K()}, 18 * K(), {240, 196, 70, 255});
+        DrawCircleV({(cx - 34) * K(), 148 * K()}, 18 * K(), kCoin);
         DrawCircleV({(cx - 34) * K(), 148 * K()}, 11 * K(), {200, 150, 40, 255});
         gfx.text(coins, cx, 126, 40, kGold, true);
         gfx.text(tr("coins"), cx - 64 - gfx.textWidth(tr("coins"), 24), 138, 24, kDim);
         // tabs
-        const char* tabs[2] = {"Suits", "Weapons"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Parts"};
         float tx = 90;
-        for (int t = 0; t < 2; ++t) {
+        for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
             float w = gfx.textWidth(label, 30, true) + 60;
             bool on = t == tab;
-            bool hover = mouseIn(tx, 210, w, 54);
-            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
+            if (mouseIn(tx, 210, w, 54) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
             Hud::slant(tx, 210, w, 54, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
             gfx.text(label, tx + 30, 222, 30, on ? Color{20, 14, 10, 255} : kText, true);
             tx += w + 16;
         }
         gfx.text(tr("Tab: switch"), tx + 10, 228, 22, kDim);
 
-        // cards
-        const float x0 = 90, y0 = 300, cwd = 330, ch = 210, gap = 22;
-        std::string wearing = tab == 0 ? prof.skin() : prof.weapon();
+        const float x0 = 90, y0 = 300, gap = 18;
+        const float cwd = tab == TAB_PARTS ? 400 : 282, ch = tab == TAB_PARTS ? 150 : 200;
+        std::string wearing = tab == TAB_SUITS ? prof.skin() : prof.weapon();
+        std::string hint;
         for (int i = 0; i < n; ++i) {
             float x = x0 + (i % cols) * (cwd + gap), y = y0 + (i / cols) * (ch + gap);
-            if (y + ch > 1080 - 40) break;
-            const ShopItem* it = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
-            std::string id = it ? it->id : "";
-            bool owned = !it || prof.owns(id), worn = id == wearing;
             bool hover = mouseIn(x, y, cwd, ch);
             if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { sel = i; act = true; }
-            bool on = i == sel;
-            rect(x, y, cwd, ch, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
-            frame(x, y, cwd, ch, worn ? Color{120, 220, 120, 255} : on ? kGold : Color{70, 60, 70, 255}, on || worn ? 3 : 1.5f);
-            if (tab == 0) {
-                Color c = it ? Color{it->r, it->g, it->b, 255} : Color{236, 234, 228, 255};
-                suitIcon(x + 80, y + 92, 72, c, {30, 40, 60, 255});
-                if (it && it->shine > 0.5f)  // a glint for the shiny ones
-                    DrawCircleV({(x + 62) * K(), (y + 56) * K()}, 5 * K(), {255, 255, 255, 200});
+            bool onSel = i == sel;
+            rect(x, y, cwd, ch, onSel ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            if (tab == TAB_PARTS) {
+                const SuitPart& part = kSuitParts[items[size_t(i)]];
+                bool shown = !(prof.hidden() & part.bit);
+                frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                gfx.text(tr(part.name), x + 22, y + 20, fitSize(tr(part.name), 30, cwd - 150, true), kText, true);
+                if (part.note[0]) gfx.text(tr(part.note), x + 22, y + 66, fitSize(tr(part.note), 22, cwd - 44), kDim);
+                // a switch
+                float sx = x + cwd - 112, sy = y + 22;
+                DrawRectangleRounded({sx * K(), sy * K(), 86 * K(), 40 * K()}, 1, 12, shown ? Color{70, 160, 80, 255} : Color{60, 56, 64, 255});
+                DrawCircleV({(sx + (shown ? 66 : 20)) * K(), (sy + 20) * K()}, 16 * K(), {240, 240, 240, 255});
+                gfx.text(tr(shown ? "ON" : "OFF"), x + 22, y + ch - 44, 24, shown ? kGreen : kDim, true);
+                if (onSel) hint = tr(shown ? "Enter: switch it off" : "Enter: switch it on");
+                if (onSel && act) {
+                    prof.pending.hidden = prof.hidden() ^ part.bit;
+                    prof.save();
+                }
+                continue;
+            }
+            const ShopItem* it = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
+            std::string id = it ? it->id : "";
+            bool owned = !it || prof.owns(id), worn = id == wearing;
+            frame(x, y, cwd, ch, worn ? kGreen : onSel ? kGold : Color{70, 60, 70, 255}, onSel || worn ? 3 : 1.5f);
+            std::string name = it ? (tab == TAB_SUITS ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name)))
+                                  : std::string(tr(tab == TAB_SUITS ? "Plain suit" : "Bob Gun"));
+            gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
+            float tx2 = x + 150;
+            if (tab == TAB_SUITS) {
+                suitIcon(x + 74, y + 104, 58, it, prof.hidden());
+                if (it && it->style != STYLE_PLAIN) gfx.text(tr("DESIGN"), tx2, y + 150, 18, Color{150, 190, 255, 255}, true);
             } else {
                 int g = it ? it->gun : GUN_BOB;
                 Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255};
-                rect(x + 26, y + 70, 110, 30, gc);
-                rect(x + 26, y + 96, 30, 44, fade(gc, 0.8f));
-                rect(x + 136, y + 78, 40, 14, fade(gc, 0.7f));
-                gfx.text(std::to_string(kGuns[g].damage), x + 26, y + 150, 22, kDim);
-                gfx.text(tr("damage"), x + 26 + gfx.textWidth(std::to_string(kGuns[g].damage), 22) + 8, y + 150, 22, kDim);
+                rect(x + 20, y + 66, 96, 26, gc);
+                rect(x + 20, y + 88, 26, 40, fade(gc, 0.8f));
+                rect(x + 116, y + 72, 20, 12, fade(gc, 0.7f));
+                std::string dmg = std::to_string(kGuns[g].damage) + " " + tr("damage");
+                gfx.text(dmg, x + 20, y + 150, 20, kDim);
             }
-            float tx2 = tab == 0 ? x + 160 : x + 196;
-            std::string name = it ? (tab == 0 ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name)))
-                                  : std::string(tr(tab == 0 ? "Plain suit" : "Bob Gun"));
-            gfx.text(name, x + 20, y + 14, fitSize(name, 26, cwd - 40, true), kText, true);
-            std::string state = worn ? tr("EQUIPPED") : owned ? tr("OWNED") : "";
-            if (!state.empty()) gfx.text(state, tx2, y + 70, 22, worn ? Color{120, 220, 120, 255} : kDim, true);
+            if (worn) gfx.text(tr("EQUIPPED"), tx2, y + 70, 20, kGreen, true);
+            else if (owned) gfx.text(tr("OWNED"), tx2, y + 70, 20, kDim, true);
+            else {
+                DrawCircleV({(tx2 + 10) * K(), (y + 84) * K()}, 11 * K(), kCoin);
+                gfx.text(std::to_string(it->price), tx2 + 26, y + 70, 26, prof.coins() >= it->price ? kGold : Color{200, 90, 80, 255}, true);
+            }
+            if (!onSel) continue;
+            hint = worn ? "" : owned ? tr(tab == TAB_SUITS ? "Enter: wear it" : "Enter: start with it")
+                                     : trf("Enter: buy for {0} coins", {std::to_string(it->price)});
+            if (!act) continue;
+            std::string& choice = tab == TAB_SUITS ? prof.pending.skin : prof.pending.weapon;
             if (!owned) {
-                std::string price = std::to_string(it->price);
-                DrawCircleV({(tx2 + 10) * K(), (y + 84) * K()}, 11 * K(), {240, 196, 70, 255});
-                gfx.text(price, tx2 + 28, y + 70, 28, prof.coins() >= it->price ? kGold : Color{200, 90, 80, 255}, true);
-            }
-            if (!it && tab == 1) gfx.text(tr("no gun bought"), tx2, y + 110, 20, kDim);
-        }
-        // what Enter does
-        {
-            const ShopItem* it = items[size_t(sel)] >= 0 ? &kShop[items[size_t(sel)]] : nullptr;
-            std::string id = it ? it->id : "";
-            bool owned = !it || prof.owns(id);
-            std::string hint = id == wearing ? "" : owned ? tr(tab == 0 ? "Enter: wear it" : "Enter: start with it")
-                                                          : trf("Enter: buy for {0} coins", {std::to_string(it->price)});
-            gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 26), 230, 26, kText);
-            if (act) {
-                if (!owned) {
-                    if (prof.coins() < it->price) {
-                        note = trf("You need {0} more coins. Earn them by playing.", {std::to_string(it->price - prof.coins())});
-                    } else {
-                        prof.pending.spent += it->price;
-                        prof.pending.owned.insert(id);
-                        (tab == 0 ? prof.pending.skin : prof.pending.weapon) = id;
-                        prof.save();
-                        note = trf("Bought {0}!", {tab == 0 ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name))});
-                    }
-                    noteAt = GetTime();
-                } else if (id != wearing) {
-                    (tab == 0 ? prof.pending.skin : prof.pending.weapon) = id.empty() ? "-" : id;
+                if (prof.coins() < it->price) {
+                    note = trf("You need {0} more coins. Earn them by playing.", {std::to_string(it->price - prof.coins())});
+                } else {
+                    prof.pending.spent += it->price;
+                    prof.pending.owned.insert(id);
+                    choice = id;
                     prof.save();
+                    note = trf("Bought {0}!", {name});
                 }
+                noteAt = GetTime();
+            } else if (!worn) {
+                choice = id.empty() ? "-" : id;
+                prof.save();
             }
         }
+        if (tab == TAB_PARTS) {  // the suit you wear, as it looks now
+            const ShopItem* worn = shopItem(prof.skin());
+            float px = x0 + 3 * (cwd + gap) + 40, pw = RW() - 90 - px;
+            rect(px, y0, pw, 660, {14, 11, 16, 215});
+            frame(px, y0, pw, 660, {70, 60, 70, 255}, 1.5f);
+            suitIcon(px + pw / 2, y0 + 330, 210, worn, prof.hidden());
+            std::string wn = worn ? std::string(tr(worn->name)) : std::string(tr("Plain suit"));
+            gfx.text(wn, px + 24, y0 + 18, 28, kText, true);
+        }
+        if (!hint.empty()) gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 26), 230, 26, kText);
         if (GetTime() - noteAt < 3) {
             float w = gfx.textWidth(note, 30, true) + 60;
             rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
             gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 30, kGold, true);
         }
-        gfx.text(tr("Earn coins: 10 a knockout, 15 a match, 50 a win, 20 a discovery, 1 a minute"), 90, 1080 - 80, 22, kDim);
+        gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
+                                  : tr("Earn coins: 10 a knockout, 15 a match, 50 a win, 20 a discovery, 1 a minute"),
+                 90, 1080 - 80, 22, kDim);
         {  // a Back button, for the mouse and touch screens
             std::string b = tr("Back");
             float bw = gfx.textWidth(b, 28, true) + 60, bx = RW() - 90 - bw, by = 1080 - 100;
@@ -3213,6 +3263,7 @@ int runGame(const std::string& ownerAccount) {
             int sel = 0;
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
+            if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
             // For testing: MARTIAN_SEAS_START=mars|space|ffa|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
                 std::string a = st;

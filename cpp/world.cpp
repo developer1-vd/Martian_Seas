@@ -562,10 +562,11 @@ void World::armPlayer(Player& p) {
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
 }
 
-void World::setKit(int id, int suit, int gun) {
+void World::setKit(int id, int suit, int gun, int hidden) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
     p.suit = std::clamp(suit, 0, kSuitCount);
+    p.hidden = hidden & kAllSuitParts;
     int was = p.kitGun;
     p.kitGun = kitGunAllowed(gun) ? gun : -1;
     if (p.alive && p.kitGun >= 0 && p.kitGun != was && !p.has(p.kitGun)) {  // the new gun right away
@@ -1222,6 +1223,7 @@ int World::humanJoin(const std::string& name) {
         p.path.clear();
         p.suit = 0;  // their own, from a KIT line
         p.kitGun = -1;
+        p.hidden = 0;
         addFeed(trf("{0} joined", {name}));
         return p.id;
     }
@@ -1236,6 +1238,7 @@ void World::humanLeave(int id) {
     helpers.erase(std::remove_if(helpers.begin(), helpers.end(), [&](const Helper& h) { return h.owner == id; }), helpers.end());
     p.helperCool = 0;
     p.kitGun = -1;
+    p.hidden = 0;
     p.human = false;
     p.name = botNames_[size_t(id - 1) % botNames_.size()];
 }
@@ -1295,8 +1298,8 @@ std::string World::snapshot() const {
         s += buf;
     }
     for (auto& p : players)
-        if (p.suit) {
-            std::snprintf(buf, sizeof buf, "U %d %d\n", p.id, p.suit);
+        if (p.suit || p.hidden) {
+            std::snprintf(buf, sizeof buf, "U %d %d %d\n", p.id, p.suit, p.hidden);
             s += buf;
         }
     for (auto& g : grenades) {
@@ -1315,6 +1318,8 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     feed.clear();
     effects.clear();
     helpers.clear();
+    grenades.clear();
+    for (auto& p : players) p.suit = p.hidden = 0;  // a 'U' line below for each suit worn
     doomT = -1;
     doomDone = false;
     for (const auto& line : lines) {

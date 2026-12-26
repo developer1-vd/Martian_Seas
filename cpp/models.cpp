@@ -1,6 +1,7 @@
 // Models built in code. Each part is a unit cube / cylinder / sphere that is
 // scaled, rotated and moved into place, then lit by the scene shader.
 #include "models.hpp"
+#include "shop.hpp"
 #include "sculpt.hpp"
 
 #include <cmath>
@@ -502,9 +503,17 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     const AstroKit& K = kit[p.lod];
     float t = p.time;
     bool fine = p.fine;
-    Color tint = p.suit;
-    if (p.hurt > 0) tint = {(unsigned char)std::min(255, tint.r * 255 / 230), (unsigned char)(tint.g * 160 / 255), (unsigned char)(tint.b * 150 / 255), 255};
+    auto dye = [&](Color c) {  // reddened while hurt
+        if (p.hurt > 0) c = {(unsigned char)std::min(255, c.r * 255 / 230), (unsigned char)(c.g * 160 / 255), (unsigned char)(c.b * 150 / 255), 255};
+        c.a = 255;
+        return c;
+    };
+    Color tint = dye(p.suit);
+    Color acc = p.accent.a ? dye(p.accent) : tint;  // a design's second colour
     const float shine = p.suitShine;
+    auto on = [&](int part) { return !(p.hidden & part); };  // parts the player switched off are skipped
+    const bool design = on(256);
+    const int style = design ? p.style : 0;
 
     // ---- root: the whole body. Gliding lies it flat; dying topples it backwards ----
     Rig root{base};
@@ -540,37 +549,60 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         Rig thigh = hip.child({0, 0, 0.095f * s}, {0, -p.legYaw * (p.gliding || p.seated ? 0.0f : 1.0f), 0})
                         .child({0, 0, 0}, {-(L.abd + roll * 0.0f) * s, 0, L.h + lean});
         thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, shine);
-        if (fine) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
+        if (fine && on(64)) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
+        if (style == STYLE_SCOUT) thigh.soft({0.0f, -kThigh * 0.5f, 0.088f * s}, {0.024f, kThigh * 0.85f, 0.006f}, acc, {0, 0, 0}, 0, 0.5f);  // racing stripe
         Rig shin = thigh.child({0, -kThigh, 0}, {0, 0, L.k});
-        shin.mesh(K.shin, tint, shine);
+        shin.mesh(K.shin, acc, shine);
+        if (style == STYLE_ARMOR) shin.soft({0.052f, -kShin * 0.45f, 0}, {0.022f, kShin * 0.62f, 0.075f}, tint, {0, 0, 0}, 0, 0.6f);  // shin guard
+        if (style == STYLE_HEAVY) shin.ballHi({0.045f, -0.01f, 0}, {0.07f, 0.075f, 0.085f}, acc, 0, 0.5f);                          // knee pad
         Rig boot = shin.child({0, -kShin, 0}, {0, 0, L.a});
-        boot.mesh(K.boot, tint, shine);
-        boot.ring({0.02f, -0.008f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
-        if (fine) boot.soft({0.0f, -0.008f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
+        boot.mesh(K.boot, acc, shine);
+        if (on(64)) boot.ring({0.02f, -0.008f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
+        if (fine && on(128)) boot.soft({0.0f, -0.008f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
     }
 
     // ---- torso and backpack: one sculpted piece ----
     hip.mesh(K.torso, tint, shine);
-    hip.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);        // belt buckle
+    if (on(128)) hip.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);  // belt buckle
     hip.ring({0, 0.312f, 0}, {0.2f, 0.035f, 0.2f}, CHROME, {0, 0, 0}, 0, 0.9f);                 // helmet ring
-    hip.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);    // chest display
+    if (on(4)) hip.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);  // chest display
     hip.soft({-0.237f, 0.2f, 0}, {0.012f, 0.15f, 0.15f}, p.team);                             // backpack panel
-    if (fine) {
+    // ---- design pieces ----
+    if (style == STYLE_ARMOR) {
+        hip.soft({0.158f, 0.215f, 0}, {0.045f, 0.13f, 0.27f}, acc, {0, 0, -0.1f}, 0, 0.6f);   // chest plate
+        hip.soft({0.135f, 0.07f, 0}, {0.04f, 0.07f, 0.2f}, acc, {0, 0, 0.05f}, 0, 0.6f);      // belly plate
+        hip.soft({0.02f, 0.0f, 0}, {0.27f, 0.035f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);           // armoured belt
+    } else if (style == STYLE_SCOUT) {
+        for (int s = -1; s <= 1; s += 2)
+            hip.soft({0.155f, 0.13f, 0.055f * s}, {0.008f, 0.3f, 0.026f}, acc, {0, 0, -0.06f}, 0, 0.5f);  // racing stripes
+    } else if (style == STYLE_HEAVY) {
+        hip.cyl({-0.29f, 0.17f, 0}, {0.13f, 0.3f, 0.13f}, acc, {0, 0, 0}, 0, 0.6f);          // big centre tank
+        hip.ring({-0.29f, 0.3f, 0}, {0.14f, 0.02f, 0.14f}, CHROME, {0, 0, 0}, 0, 0.9f);
+        hip.ring({0, 0.29f, 0}, {0.3f, 0.05f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);               // armoured collar
+    } else if (style == STYLE_COMMANDER) {
+        float flap = -(0.1f + 0.35f * p.moving * (0.4f + p.run) + 0.45f * p.air + 0.04f * std::sin(t * 1.3f));
+        if (p.gliding || p.seated) flap = -0.05f;
+        hip.child({-0.3f, 0.29f, 0}, {0, 0, flap}).soft({0, -0.37f, 0}, {0.014f, 0.74f, 0.44f}, acc, {0, 0, 0}, 0, 0.15f);  // cape
+        hip.soft({0.152f, 0.2f, 0}, {0.012f, 0.03f, 0.24f}, p.visor, {0, 0, -0.1f}, 0, 0.9f);  // gold sash
+    }
+    if (fine && on(4)) {
         hip.cyl({0.158f, 0.122f, -0.05f}, {0.026f, 0.012f, 0.026f}, {210, 70, 55, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);  // dials
         hip.cyl({0.158f, 0.122f, 0.0f}, {0.022f, 0.012f, 0.022f}, CHROME, {0, 0, PI / 2 - 0.12f}, 0, 0.85f);
         hip.cyl({0.158f, 0.122f, 0.05f}, {0.026f, 0.012f, 0.026f}, {240, 190, 60, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);
         hip.box({0.118f, 0.245f, -0.06f}, {0.006f, 0.016f, 0.016f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
         hip.box({0.118f, 0.245f, -0.035f}, {0.006f, 0.016f, 0.016f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
-        hip.ballHi({0.105f, 0.21f, 0.085f}, {0.012f, 0.05f, 0.05f}, p.team, 0, 0.3f);  // mission patch
         for (int s = -1; s <= 1; s += 2) hip.mesh(hose(s), {58, 60, 66, 255}, 0.35f);
     }
+    if (fine && on(128)) hip.ballHi({0.105f, 0.21f, 0.085f}, {0.012f, 0.05f, 0.05f}, p.team, 0, 0.3f);  // mission patch
     for (int s = -1; s <= 1; s += 2) {
-        if (fine) {
+        if (fine && on(64)) {
             hip.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);  // tank bands
             hip.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
         }
-        hip.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
-        hip.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
+        if (on(2)) {
+            hip.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
+            hip.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
+        }
         if (p.thrusting) {
             hip.ball({-0.2f, -0.05f, 0.08f * s}, {0.06f, 0.02f, 0.06f}, {255, 210, 140, 255}, {0, 0, 0}, 1);  // glowing throat
             flame(hip, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
@@ -591,6 +623,15 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     }
 
     // ---- arms ----
+    auto shoulderPad = [&](const Rig& upper, int s) {
+        if (!on(8)) return;
+        if (style == STYLE_ARMOR || style == STYLE_HEAVY)
+            upper.ballHi({0, 0.03f, 0.02f * s}, {0.21f, 0.1f, 0.21f}, acc, 0, 0.6f);  // big armoured pads
+        else if (style == STYLE_COMMANDER)
+            upper.ballHi({0, 0.025f, 0.015f * s}, {0.18f, 0.075f, 0.18f}, p.visor, 0, 0.9f);  // gold epaulettes
+        else
+            upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);
+    };
     bool aiming = p.showGun && !p.gliding && p.dead < 0;
     if (aiming) {
         // The gun lives in an aim frame at the chest that follows only the aim (not the
@@ -609,10 +650,10 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             armIK(S, fist[s > 0 ? 1 : 0], Vector3Normalize({-0.25f, -1.0f, 0.6f * s}), um, fm);
             Rig upper{MatrixMultiply(um, root.base)};
             upper.mesh(K.upper, tint, shine);
-            upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
+            shoulderPad(upper, s);
             Rig lower{MatrixMultiply(fm, root.base)};
-            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, shine);
-            if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
+            lower.mesh(K.fore[s > 0 ? 1 : 0], acc, shine);
+            if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
         }
         drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t);
@@ -643,10 +684,10 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             if (p.gliding) rot = {-1.45f * s, 0, 0.1f + 0.04f * std::sin(t * 6 + s)};  // spread wide to hold the wing
             Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
             upper.mesh(K.upper, tint, shine);
-            upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
+            shoulderPad(upper, s);
             Rig lower = upper.child({0, -0.21f, 0}, {0, 0, p.gliding ? 0.0f : elbow});
-            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, shine);
-            if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
+            lower.mesh(K.fore[s > 0 ? 1 : 0], acc, shine);
+            if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, p.gliding || p.air > 0.5f || p.dead >= 0);
         }
     }
@@ -656,14 +697,23 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     if (p.dead >= 0) look = 0.35f;
     Rig head = hip.child({0.0f, 0.42f, 0}, {0, 0.3f * std::sin(t * 0.23f) * p.idle * (aiming ? 0.3f : 1.0f), look});
     head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
-    head.mesh(K.visor, VISOR_GOLD, 1.0f);                              // gold visor (mirror)
-    for (int s = -1; s <= 1; s += 2)
-        head.ball({0.1045f, 0.092f, 0.062f * s}, {0.005f, 0.019f, 0.019f}, LAMP, {0, 0, -0.35f}, 1);  // lamp lenses
+    if (on(1)) head.mesh(K.visor, p.visor.r == 214 && p.visor.g == 160 ? VISOR_GOLD : p.visor, 1.0f);  // visor (mirror)
+    else head.mesh(K.visor, {26, 32, 44, 255}, 0.95f);                 // clear glass
+    if (on(32))
+        for (int s = -1; s <= 1; s += 2)
+            head.ball({0.1045f, 0.092f, 0.062f * s}, {0.005f, 0.019f, 0.019f}, LAMP, {0, 0, -0.35f}, 1);  // lamp lenses
+    if (style == STYLE_SCOUT) head.soft({-0.03f, 0.175f, 0}, {0.22f, 0.05f, 0.014f}, acc, {0, 0, 0.15f}, 0, 0.6f);  // helmet fin
+    if (style == STYLE_COMMANDER) head.soft({-0.01f, 0.168f, 0}, {0.17f, 0.03f, 0.028f}, p.visor, {0, 0, 0.1f}, 0, 0.9f);  // crest
+    if (style == STYLE_ARMOR)
+        for (int s = -1; s <= 1; s += 2) head.soft({-0.02f, 0.02f, 0.15f * s}, {0.12f, 0.08f, 0.012f}, acc, {0, 0, 0}, 0, 0.6f);  // cheek guards
     if (fine) {
-        head.cyl({-0.035f, 0.045f, -0.155f}, {0.018f, 0.006f, 0.018f}, {20, 20, 24, 255}, {PI / 2, 0, 0}, 0, 0.95f);  // camera lens
-        head.cyl({-0.06f, 0.13f, 0.08f}, {0.01f, 0.12f, 0.01f}, JOINT);  // antenna
-        head.ball({-0.06f, 0.19f, 0.08f}, {0.022f, 0.022f, 0.022f}, p.team, {0, 0, 0}, 0.8f);
-        for (int s = -1; s <= 1; s += 2) head.ring({-0.01f, -0.01f, 0.147f * s}, {0.06f, 0.008f, 0.06f}, p.team, {PI / 2, 0, 0}, 0, 0.4f);  // ear rings
+        if (on(32)) head.cyl({-0.035f, 0.045f, -0.155f}, {0.018f, 0.006f, 0.018f}, {20, 20, 24, 255}, {PI / 2, 0, 0}, 0, 0.95f);  // camera lens
+        if (on(16)) {
+            head.cyl({-0.06f, 0.13f, 0.08f}, {0.01f, 0.12f, 0.01f}, JOINT);  // antenna
+            head.ball({-0.06f, 0.19f, 0.08f}, {0.022f, 0.022f, 0.022f}, p.team, {0, 0, 0}, 0.8f);
+        }
+        if (on(64))
+            for (int s = -1; s <= 1; s += 2) head.ring({-0.01f, -0.01f, 0.147f * s}, {0.06f, 0.008f, 0.06f}, p.team, {PI / 2, 0, 0}, 0, 0.4f);  // ear rings
     }
     if (p.shield > 0) {
         Color sh{120, 200, 255, 255};

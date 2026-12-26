@@ -63,7 +63,7 @@ std::string statsJson(const Stats& s) {
                   s.deaths, s.matches, s.wins, s.playSeconds);
     return std::string("{") + nums + ",\"landmarks\":" + list(s.landmarks) + ",\"planets\":" + list(s.planets) +
            ",\"coins\":" + std::to_string(s.coins) + ",\"spent\":" + std::to_string(s.spent) + ",\"owned\":" + list(s.owned) +
-           ",\"skin\":" + jsonQuote(s.skin) + ",\"weapon\":" + jsonQuote(s.weapon) + "}";
+           ",\"skin\":" + jsonQuote(s.skin) + ",\"weapon\":" + jsonQuote(s.weapon) + ",\"hidden\":" + std::to_string(s.hidden) + "}";
 }
 
 Stats statsFrom(const Json& j) {
@@ -80,6 +80,7 @@ Stats statsFrom(const Json& j) {
     for (auto& n : j["owned"].arr) if (n.type == Json::String) s.owned.insert(n.str);
     if (j["skin"].type == Json::String) s.skin = j["skin"].str;
     if (j["weapon"].type == Json::String) s.weapon = j["weapon"].str;
+    s.hidden = j["hidden"].type == Json::Number ? long(j["hidden"].number()) : -1;
     return s;
 }
 
@@ -109,11 +110,12 @@ void addStatsTo(Stats& a, const Stats& b) {
     // what you wear and carry: the newest choice wins ("-" is the default)
     if (!b.skin.empty()) a.skin = b.skin;
     if (!b.weapon.empty()) a.weapon = b.weapon;
+    if (b.hidden >= 0) a.hidden = b.hidden;
 }
 
 bool statsEmpty(const Stats& s) {
     return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty() &&
-           !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty();
+           !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty() && s.hidden < 0;
 }
 
 // ---------------------------------------------------------------------------
