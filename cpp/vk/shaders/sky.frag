@@ -39,8 +39,9 @@ void main() {
     float sd = max(dot(d, toSun), 0.0);
     vec3 col;
     if (space > 0.5) {
-        col = lin(nebula(d) * 0.7) + lin(stars(d)) * 2.0;
-        col += vec3(1.0, 0.9, 0.75) * (pow(sd, 900.0) * 60.0 + pow(sd, 40.0) * 0.12);
+        // skyTop: the system's nebula tint; skyHorizon: its star's glow
+        col = lin(nebula(d) * 0.7) * skyTop + lin(stars(d)) * 2.0;
+        col += skyHorizon * (pow(sd, 900.0) * 60.0 + pow(sd, 40.0) * 0.12);
     } else {
         float t = clamp(d.y * 2.2, 0.0, 1.0);
         col = lin(mix(skyHorizon, skyTop, pow(t, 0.7)));

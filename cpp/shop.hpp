@@ -29,7 +29,7 @@ struct ShopItem {
     int gems = 0;
 };
 
-inline const ShopItem kShop[] = {
+inline constexpr ShopItem kShop[] = {
     // suits: their number is their place among the suits plus one (0 is the plain white suit)
     {"suit_dune",    "Dune Tan",        120, SHOP_SUIT, 214, 186, 138, 0.3f, -1},
     {"suit_rust",    "Rust Red",        150, SHOP_SUIT, 200,  86,  64, 0.3f, -1},

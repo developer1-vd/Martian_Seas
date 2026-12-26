@@ -28,9 +28,107 @@ std::string distStr(float d) {
     return buf;
 }
 
-V3 Space::sunPos() { return kSunPos; }
+const char* StarSystem::blurb() const {
+    switch (kind) {
+        case STAR_RED_DWARF: return "a small, cool red dwarf";
+        case STAR_BLUE_GIANT: return "a huge, blazing blue giant";
+        case STAR_BINARY: return "two stars circling each other";
+        case STAR_WHITE_DWARF: return "a white dwarf inside the nebula it blew off";
+        case STAR_NEUTRON: return "a spinning neutron star sweeping beams";
+        default: return "our Sun: Mars, Phobos, Deimos and a black hole";
+    }
+}
 
-Space::Space(uint32_t planetSeed) : seed_(planetSeed) {
+std::vector<StarSystem> starSystems(uint32_t tripSeed) {
+    std::vector<StarSystem> out;
+    StarSystem sol;
+    sol.name = "Sol";
+    out.push_back(sol);
+    Rng r(tripSeed * 2654435761u + 99);
+    int kinds[5] = {STAR_RED_DWARF, STAR_BLUE_GIANT, STAR_BINARY, STAR_WHITE_DWARF, STAR_NEUTRON};
+    for (int i = 4; i > 0; --i) std::swap(kinds[i], kinds[r.range(0, i)]);  // a different order each trip
+    for (int k : kinds) {
+        StarSystem s;
+        s.kind = k;
+        s.seed = uint32_t(r.next()) | 1;
+        s.name = globeName(s.seed ^ 0x5a5a5a5au);
+        auto set = [](float* d, float a, float b, float c) { d[0] = a, d[1] = b, d[2] = c; };
+        switch (k) {
+            case STAR_RED_DWARF: set(s.star, 1.25f, 0.62f, 0.38f); set(s.sky, 1.35f, 0.55f, 0.5f); break;
+            case STAR_BLUE_GIANT: set(s.star, 0.8f, 0.95f, 1.45f); set(s.sky, 0.55f, 0.8f, 1.5f); break;
+            case STAR_BINARY: set(s.star, 1.25f, 1.0f, 0.7f); set(s.sky, 1.3f, 0.95f, 0.6f); break;
+            case STAR_WHITE_DWARF: set(s.star, 0.95f, 1.05f, 1.2f); set(s.sky, 0.55f, 1.25f, 1.15f); break;
+            case STAR_NEUTRON: set(s.star, 0.85f, 0.85f, 1.3f); set(s.sky, 1.1f, 0.55f, 1.45f); break;
+        }
+        out.push_back(s);
+    }
+    return out;
+}
+
+V3 Space::sunPos() const {
+    if (system_ == 0) return kSunPos;
+    for (auto& b : bodies_) if (b.kind == BODY_SUN) return b.c;
+    return {};
+}
+
+Space::Space(uint32_t planetSeed, int system) : seed_(planetSeed) {
+    auto all = starSystems(planetSeed);
+    system_ = std::clamp(system, 0, int(all.size()) - 1);
+    info_ = all[size_t(system_)];
+    if (system_ != 0) {  // another star: its own star(s), planets and a belt
+        Rng r(info_.seed);
+        auto star = [&](const char* suffix, float rad, float cr, float cg, float cb) {
+            Body s{info_.name + suffix, BODY_SUN, {0, 0, 0}, rad};
+            s.col[0] = cr, s.col[1] = cg, s.col[2] = cb;
+            s.star = info_.kind;
+            s.spin = 0.01f;
+            bodies_.push_back(s);
+            return &bodies_.back();
+        };
+        switch (info_.kind) {
+            case STAR_RED_DWARF: star("", 650, 1.0f, 0.42f, 0.22f); break;
+            case STAR_BLUE_GIANT: star("", 3200, 0.6f, 0.78f, 1.0f); break;
+            case STAR_WHITE_DWARF: star("", 160, 0.92f, 0.97f, 1.0f); break;
+            case STAR_NEUTRON: star("", 90, 0.75f, 0.82f, 1.0f); break;
+            case STAR_BINARY: {
+                Body* a = star(" A", 1300, 1.0f, 0.88f, 0.62f);
+                a->orbitR = 2600, a->orbitSpeed = 0.012f, a->phase = 0;
+                Body* b = star(" B", 800, 1.0f, 0.55f, 0.3f);
+                b->orbitR = 4200, b->orbitSpeed = 0.012f, b->phase = PI;
+                break;
+            }
+        }
+        float inner = info_.kind == STAR_BLUE_GIANT ? 16000 : info_.kind == STAR_BINARY ? 11000 : 7000;
+        int count = r.range(4, 7);
+        for (int i = 0; i < count; ++i) {
+            Body p;
+            p.kind = BODY_PLANET;
+            // what the light does to planets: cold round dim stars, scorched round hot ones
+            int st = r.range(0, STYLE_COUNT - 1);
+            if (info_.kind == STAR_RED_DWARF && st == STYLE_LAVA && r.range(0, 1)) st = STYLE_ICE;
+            if (info_.kind == STAR_BLUE_GIANT && st == STYLE_OCEAN && r.range(0, 1)) st = STYLE_LAVA;
+            p.style = st;
+            p.seed = uint32_t(r.next());
+            p.name = globeName(p.seed);
+            p.r = p.style == STYLE_GAS ? r.uni(700, 1500) : r.uni(120, 450);
+            p.ring = p.style == STYLE_GAS ? r.range(0, 1) == 1 : r.range(0, 4) == 0;
+            p.spin = r.uni(0.01f, 0.05f);
+            float ang = (i + r.uni(0.1f, 0.9f)) / count * 2 * PI, dist = inner + (i + r.uni(0.2f, 0.8f)) / count * 45000;
+            p.c = {std::cos(ang) * dist, r.uni(-3000, 3000), std::sin(ang) * dist};
+            bodies_.push_back(p);
+            if (start_ < 0 && p.style != STYLE_GAS) start_ = int(bodies_.size()) - 1;
+        }
+        if (start_ < 0) start_ = int(bodies_.size()) - 1;
+        float belt = inner * 0.6f;
+        for (int i = 0; i < 40; ++i) {
+            Body b{"Asteroid", BODY_ASTEROID, {}, r.uni(3, 16), r.uni(belt * 0.9f, belt * 1.1f), r.uni(0.002f, 0.006f), r.uni(0, 2 * PI),
+                   r.uni(-0.05f, 0.05f)};
+            b.seed = uint32_t(100 + i);
+            bodies_.push_back(b);
+        }
+        reset();
+        return;
+    }
     bodies_ = {
         {"Mars", BODY_MARS, {0, 0, 0}, 100},
         {"Phobos", BODY_MOON, {}, 7, 260, 0.05f, 0.3f, 0.05f},
@@ -72,6 +170,21 @@ Space::Space(uint32_t planetSeed) : seed_(planetSeed) {
 static float sunSideAngle() { return std::atan2(kSunPos.x, kSunPos.z); }
 
 void Space::reset() {
+    if (system_ != 0) {  // arrive by a rocky world, on its sunny side
+        vel_ = {};
+        landed = false;
+        landedOn = -1;
+        moveBodies();
+        const Body& b = bodies_[size_t(std::max(0, start_))];
+        // off to the side and a little behind, so the world and its star share the view
+        V3 out = norm(sunPos() - b.c);
+        V3 side = norm(V3{-out.z, 0, out.x});
+        pos_ = b.c + norm(side - out * 0.3f) * (b.r * 3.6f + 60);
+        V3 look = norm(norm(b.c - pos_) * 1.3f + norm(sunPos() - pos_));
+        yaw_ = std::atan2(look.x, look.z);
+        pitch_ = std::asin(std::clamp(look.y, -1.0f, 1.0f));
+        return;
+    }
     float a = sunSideAngle() + 0.9f;  // mostly day side, with the sunset line in view
     pos_ = {std::sin(a) * 330, 30, std::cos(a) * 330};
     vel_ = {};
@@ -171,6 +284,7 @@ void Space::shatterMars(float since) {
 }
 
 void Space::stepDoom(float dt) {
+    if (system_ != 0) return;  // Mars is in Sol
     if (!doomRolled_) {  // will it happen this time?
         doomRolled_ = true;
         Rng r(seed_ ^ uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()));

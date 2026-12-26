@@ -197,7 +197,7 @@ keys. You play as a guest until you log in from the **Log in** tile.
 | Singleplayer | You against 7 bots: Free For All, Team Deathmatch, Last Man Standing, Gun Game or King of the Hill |
 | Multiplayer | Host or join a game over the network. Bots fill every empty slot and step aside when people join |
 | Explore Mars | Find 8 landmarks on a big map while the sun rises and sets. At the lander, press U to launch into space |
-| Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars, a moon or a planet to land on it |
+| Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars, a moon or a planet to land on it. **J** opens the star map: warp to five other star systems |
 
 **Free For All:** first to 15 kills wins. **Team Deathmatch:** team Ares vs.
 team Olympus, first to 30. **Last Man Standing:** 3 lives each; the last one left
@@ -518,6 +518,21 @@ the server yet, or ports 80 and 443 aren't reaching it, so Caddy couldn't get
 a certificate: `docker compose logs caddy` says why. A server with a
 certificate from your own certificate authority works too: start the game with
 `MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
+
+## Other star systems
+
+In Explore Space, **J** (or the touch **Stars** button) opens the star map.
+Besides Sol, every trip has five other systems, each with its own planets,
+asteroid belt and sky colour, and its own kind of star:
+
+- a **red dwarf**, small and orange, with planets that run cold
+- a **blue giant**, huge and blazing, under a blue sky
+- a **binary**: two suns circling each other
+- a **white dwarf** inside the glowing shell of gas it blew off
+- a **neutron star** spinning fast and sweeping two beams round the system
+
+Pick one and the warp drive takes you there. You can land on their rocky
+worlds just as in Sol, and what you discover stays discovered.
 
 ## The shop, MarsCoin and MarsGems
 

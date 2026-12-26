@@ -1311,9 +1311,14 @@ void SpaceView::render(const Space& s, int camMode, float time, bool showShip, f
     SceneLight L;
     L.space = true;
     L.ambient = {0.035f, 0.035f, 0.05f};
-    L.sunColor = {1.15f, 1.08f, 0.98f};
+    const StarSystem& sys = s.info();
+    L.sunColor = {sys.star[0], sys.star[1], sys.star[2]};
     L.fogDensity = 0;
-    L.sunDir = Vector3Normalize(Vector3Subtract(cam, v3(Space::sunPos())));
+    L.sunDir = Vector3Normalize(Vector3Subtract(cam, v3(s.sunPos())));
+    // in space the sky shader takes the nebula's tint and the star's glow from these
+    L.skyTop = {sys.sky[0], sys.sky[1], sys.sky[2]};
+    L.skyHorizon = {sys.star[0] * 0.87f, sys.star[1] * 0.83f, sys.star[2] * 0.77f};
+    L.ambient = {0.035f * sys.sky[0], 0.035f * sys.sky[1], 0.05f * sys.sky[2]};
 
     gfx.beginScene(BLACK);
     rlSetClipPlanes(0.3, 30000);
@@ -1339,7 +1344,7 @@ void SpaceView::render(const Space& s, int camMode, float time, bool showShip, f
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         return Vector3Distance(v3(bodies[size_t(a)].c), cam) > Vector3Distance(v3(bodies[size_t(b)].c), cam);
     });
-    Vector3 sun = v3(Space::sunPos());
+    Vector3 sun = v3(s.sunPos());
     for (int i : order) {
         const Body& b = bodies[size_t(i)];
         Vector3 c;
@@ -1351,11 +1356,59 @@ void SpaceView::render(const Space& s, int camMode, float time, bool showShip, f
         float spin = time * b.spin;
         switch (b.kind) {
             case BODY_SUN: {
-                gfx.draw(gfx.sphere, TRS(c, {0, 0, 0}, {r, r, r}), {255, 244, 214, 255}, 1);
+                auto tint = [&](float k, float lift, unsigned char a) {  // the star's colour, lifted toward white
+                    return Color{(unsigned char)std::min(255.0f, 255 * (b.col[0] * k + lift)), (unsigned char)std::min(255.0f, 255 * (b.col[1] * k + lift)),
+                                 (unsigned char)std::min(255.0f, 255 * (b.col[2] * k + lift)), a};
+                };
+                if (b.star == STAR_SOL) {
+                    gfx.draw(gfx.sphere, TRS(c, {0, 0, 0}, {r, r, r}), {255, 244, 214, 255}, 1);
+                } else {
+                    gfx.draw(gfx.sphere, TRS(c, {0, spin, 0}, {r, r, r}), tint(0.95f, 0.08f, 255), 1);
+                }
                 BeginBlendMode(BLEND_ADDITIVE);
                 rlDisableDepthMask();
-                DrawBillboard(camera, gfx.glow, c, r * 7, {255, 150, 60, 200});
-                DrawBillboard(camera, gfx.glow, c, r * 3.2f, {255, 230, 180, 255});
+                switch (b.star) {
+                    case STAR_SOL:
+                        DrawBillboard(camera, gfx.glow, c, r * 7, {255, 150, 60, 200});
+                        DrawBillboard(camera, gfx.glow, c, r * 3.2f, {255, 230, 180, 255});
+                        break;
+                    case STAR_RED_DWARF: {  // flickers, with flares now and then
+                        float flare = std::pow(std::max(0.0f, std::sin(time * 0.7f + b.c.x)), 12.0f);
+                        DrawBillboard(camera, gfx.glow, c, r * (8 + 3 * flare), tint(0.9f, 0, 200));
+                        DrawBillboard(camera, gfx.glow, c, r * 3.0f, tint(1, 0.15f, 255));
+                        break;
+                    }
+                    case STAR_BLUE_GIANT:
+                        DrawBillboard(camera, gfx.glow, c, r * 12, {40, 90, 255, 150});
+                        DrawBillboard(camera, gfx.glow, c, r * 5, {90, 150, 255, 220});
+                        DrawBillboard(camera, gfx.glow, c, r * 2.7f, {170, 210, 255, 255});
+                        break;
+                    case STAR_WHITE_DWARF:  // a tiny hot star inside the shell of gas it blew off
+                        for (int k = 0; k < 14; ++k) {  // a lumpy shell: overlapping glows round a ring
+                            float a = k * 2 * PI / 14 + time * 0.01f;
+                            Vector3 off = Vector3Add(Vector3Scale(Vector3Normalize(Vector3CrossProduct(Vector3Subtract(cam, c), {0, 1, 0})), std::cos(a) * r * 30),
+                                                     {0, std::sin(a) * r * 30, 0});
+                            DrawBillboard(camera, gfx.glow, Vector3Add(c, off), r * (26 + 8 * std::sin(k * 2.3f)), k % 2 ? Color{60, 220, 200, 120} : Color{240, 80, 160, 110});
+                        }
+                        DrawBillboard(camera, gfx.glow, c, r * 40, {90, 160, 255, 90});
+                        DrawBillboard(camera, gfx.glow, c, r * 6, tint(0.7f, 0.35f, 255));
+                        break;
+                    case STAR_NEUTRON: {  // spins fast, sweeping two beams round the system
+                        DrawBillboard(camera, gfx.glow, c, r * 9, tint(0.7f, 0.2f, 230));
+                        float a = time * 2.5f;
+                        Vector3 axis = Vector3Normalize({std::cos(a), 0.45f, std::sin(a)});
+                        for (int sgn = -1; sgn <= 1; sgn += 2)
+                            for (int k = 1; k <= 60; ++k) {  // overlapping glows make a beam that widens and fades
+                                Vector3 q = Vector3Add(c, Vector3Scale(axis, sgn * r * (2.0f + k * k * 0.35f)));
+                                DrawBillboard(camera, gfx.glow, q, r * (2.5f + k * 0.8f), {140, 170, 255, (unsigned char)(230 - k * 3.5f)});
+                            }
+                        break;
+                    }
+                    default:
+                        DrawBillboard(camera, gfx.glow, c, r * 7, tint(0.8f, 0, 200));
+                        DrawBillboard(camera, gfx.glow, c, r * 3.2f, tint(1, 0.2f, 255));
+                }
+                rlDrawRenderBatchActive();
                 rlEnableDepthMask();
                 EndBlendMode();
                 break;

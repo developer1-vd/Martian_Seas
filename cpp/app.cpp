@@ -1633,7 +1633,8 @@ struct Where {
 // One trip through a solar system: you keep the same system while you hop
 // between Explore Space and the worlds you land on.
 struct Trip {
-    uint32_t seed = 0;        // the solar system (0: make a new one)
+    uint32_t seed = 0;        // the galaxy: Sol and the other systems (0: make a new one)
+    int system = 0;           // which star system you are in (0: Sol)
     Globe from;               // the world you last took off from
     Where landing;            // where the ship came down
     std::vector<std::string> found;
@@ -2158,8 +2159,9 @@ Next runSpace(Profile& prof, bool fresh = false) {
     if (fresh || gTrip.seed == 0) {
         gTrip = Trip{};
         gTrip.seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff) | 1;
+        if (const char* e = std::getenv("MARTIAN_SEAS_SYSTEM")) gTrip.system = std::clamp(std::atoi(e), 0, 5);  // for testing
     }
-    Space s(gTrip.seed);
+    Space s(gTrip.seed, gTrip.system);
     s.marsGone = gTrip.marsGone;
     s.doomRate = settings.doom;
     s.markFound(gTrip.found);
@@ -2170,6 +2172,10 @@ Next runSpace(Profile& prof, bool fresh = false) {
         s.message = tr("Your lander blasted off just in time. Mars is gone...");
         s.messageT = 7;
     }
+    if (s.system() != 0 && s.messageT <= 0) {
+        s.message = trf("{0}: {1}", {s.info().name, tr(s.info().blurb())});
+        s.messageT = 6;
+    }
     SpaceView view;
     view.build(s);
     Hud hud;
@@ -2178,6 +2184,17 @@ Next runSpace(Profile& prof, bool fresh = false) {
     Next result = Next::Menu;
     float time = 0;
     hud.say(opt("Camera", spaceCamName(settings.spaceCam)));
+    // The star map (J): pick another system and warp there.
+    const std::vector<StarSystem> systems = starSystems(gTrip.seed);
+    bool mapOpen = false;
+    int mapSel = s.system();
+    float warpT = -1;  // warping: 0 .. kWarp, the jump happens halfway
+    int warpTo = 0;
+    const float kWarp = 2.4f;
+    auto keepFound = [&]() {  // what you found here stays found
+        for (auto& n : s.foundNames())
+            if (std::find(gTrip.found.begin(), gTrip.found.end(), n) == gTrip.found.end()) gTrip.found.push_back(n);
+    };
     while (true) {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
@@ -2187,8 +2204,55 @@ Next runSpace(Profile& prof, bool fresh = false) {
             touch::gameFrame(ts);
         }
         if (!commonKeys(hud, captured, true)) break;
+        if (warpT < 0 && (IsKeyPressed(KEY_J) || touch::pressed(touch::STARMAP))) {
+            mapOpen = !mapOpen;
+            mapSel = s.system();
+            if (mapOpen) EnableCursor(); else if (captured) DisableCursor();
+        }
+        if (warpT >= 0) {
+            float before = warpT;
+            warpT += dt;
+            if (before < kWarp / 2 && warpT >= kWarp / 2) {  // the jump itself, under the flash
+                keepFound();
+                gTrip.system = warpTo;
+                gTrip.from = Globe{};
+                s = Space(gTrip.seed, warpTo);
+                s.marsGone = gTrip.marsGone;
+                s.doomRate = settings.doom;
+                s.markFound(gTrip.found);
+                view.build(s);
+                const StarSystem& sys = s.info();
+                s.message = trf("{0}: {1}", {sys.name, tr(sys.blurb())});
+                s.messageT = 6;
+            }
+            if (warpT >= kWarp) warpT = -1;
+        }
         SpaceInput in;
-        if (captured) {
+        if (mapOpen) {
+            int n = int(systems.size());
+            if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) mapSel = (mapSel + 1) % n;
+            if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) mapSel = (mapSel + n - 1) % n;
+            bool go = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+            // cards: the same layout the drawing below uses
+            Vector2 m = GetMousePosition();
+            m = {m.x / K(), m.y / K()};
+            bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);  // a tap is a click too
+            for (int i = 0; i < n; ++i) {
+                Rectangle r{RW() / 2 - 430, 250.0f + i * 112, 860, 100};
+                if (m.x >= r.x && m.x <= r.x + r.width && m.y >= r.y && m.y <= r.y + r.height) {
+                    if (GetMouseDelta().x != 0 || GetMouseDelta().y != 0 || clicked) mapSel = i;
+                    if (clicked) go = true;
+                }
+            }
+            if (go) {
+                mapOpen = false;
+                if (captured) DisableCursor();
+                if (mapSel != s.system()) { warpT = 0; warpTo = mapSel; }
+            }
+        }
+        if (mapOpen || warpT >= 0) {
+            // no flying while the map is up or the warp drive runs
+        } else if (captured) {
             Vector2 d = GetMouseDelta();
             s.steer(-d.x * settings.sensitivity, -d.y * settings.sensitivity * (settings.invertY ? -1 : 1));
         }
@@ -2204,6 +2268,7 @@ Next runSpace(Profile& prof, bool fresh = false) {
         in.pitch = float(IsKeyDown(KEY_UP) - IsKeyDown(KEY_DOWN));
         in.brake = IsKeyDown(KEY_SPACE) || touch::held(touch::BRAKE);
         in.assist = !IsKeyDown(KEY_LEFT_ALT);
+        if (mapOpen || warpT >= 0) in = SpaceInput{};
         s.update(dt, in);
         if (s.marsGone) gTrip.marsGone = true;
         prof.played(dt);
@@ -2216,7 +2281,7 @@ Next runSpace(Profile& prof, bool fresh = false) {
             if (b.kind == BODY_MOON) wh.globe = Globe{GLOBE_MOON, b.seed, b.name};
             else if (b.kind == BODY_PLANET) wh.globe = Globe{b.style, b.seed, b.name};
             gTrip.landing = wh;
-            gTrip.found = s.foundNames();
+            keepFound();
             result = Next::ToMars;
             break;
         }
@@ -2242,7 +2307,7 @@ Next runSpace(Profile& prof, bool fresh = false) {
         }
         (void)fwd;
         {  // top: where you are; bottom left: how fast you go
-            std::string head = std::string(tr("Explore Space")) + "   |   " + trf("Nearest {0}", {s.nearestInfo()});
+            std::string head = std::string(tr("Explore Space")) + " - " + s.info().name + "   |   " + trf("Nearest {0}", {s.nearestInfo()});
             float tw = gfx.textWidth(head, 24, true);
             Hud::slant(RW() / 2 - tw / 2 - 24, 20, tw + 48, 40, Hud::kPanel, 10);
             Hud::slantEdge(RW() / 2 - tw / 2 - 24, 20, tw + 48, 40, fade(Hud::kCopper, 0.85f), 10, 1.5f);
@@ -2256,8 +2321,78 @@ Next runSpace(Profile& prof, bool fresh = false) {
             float cx = RW() / 2;
             DrawCircleLinesV({cx * K(), 540 * K()}, 18 * K(), {255, 255, 255, 160});
         }
+        if (!mapOpen && warpT < 0) {  // the way to other stars
+            std::string t = tr("J  Star map");
+            float tw = gfx.textWidth(t, 18, true);
+            Hud::slant(RW() - 44 - tw - 30, 200, tw + 30, 30, Hud::kPanel, 7);
+            gfx.text(t, RW() - 44 - tw - 15, 205, 18, kSky, true);
+        }
+        if (warpT >= 0) {  // the warp: stars stretch into lines, a flash, and a new sky
+            float k = warpT / kWarp;
+            float streak = k < 0.5f ? k * 2 : (1 - k) * 2;  // grows, then shrinks after the jump
+            Rng wr(1234);
+            float cx = RW() / 2, cy = 540;
+            for (int i = 0; i < 260; ++i) {
+                float a = wr.uni(0, 2 * PI), d0 = wr.uni(30, 900);
+                float d1 = d0 + streak * streak * wr.uni(200, 900);
+                Color c = i % 3 ? Color{200, 220, 255, 255} : Color{255, 220, 180, 255};
+                c.a = (unsigned char)(255 * std::min(1.0f, streak * 1.5f));
+                DrawLineEx({(cx + std::cos(a) * d0) * K(), (cy + std::sin(a) * d0) * K()}, {(cx + std::cos(a) * d1) * K(), (cy + std::sin(a) * d1) * K()},
+                           (1 + streak * 2.5f) * K(), c);
+            }
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {40, 60, 140, (unsigned char)(90 * streak)});
+            float flash = std::max(0.0f, 1 - std::fabs(k - 0.5f) * 7);
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {255, 255, 255, (unsigned char)(255 * flash)});
+            if (k < 0.5f) gfx.textCentered(trf("Warping to {0}...", {systems[size_t(warpTo)].name}), RW() / 2, 760, 34, fade(kText, streak), true);
+        }
+        if (mapOpen) {  // the star map
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {4, 6, 16, 200});
+            gfx.text(tr("STAR MAP"), RW() / 2 - 430, 150, 54, kGold, true);
+            gfx.text(tr("Pick a star and warp there. Up/Down and Enter, or click. J closes the map."), RW() / 2 - 430, 212, 20, kDim, true);
+            for (size_t i = 0; i < systems.size(); ++i) {
+                const StarSystem& sys = systems[i];
+                float x = RW() / 2 - 430, y = 250.0f + float(i) * 112;
+                bool sel = int(i) == mapSel, here = int(i) == s.system();
+                Hud::slant(x, y, 860, 100, sel ? Color{40, 44, 64, 235} : Hud::kPanel, 12);
+                if (sel) Hud::slantEdge(x, y, 860, 100, kGold, 12, 2);
+                // the star: a glowing disc in its colour (two for a binary)
+                auto disc = [&](float px, float py, float rr, const float* c) {
+                    Color cc{(unsigned char)std::min(255.0f, 220 * c[0] + 30), (unsigned char)std::min(255.0f, 220 * c[1] + 30),
+                             (unsigned char)std::min(255.0f, 220 * c[2] + 30), 255};
+                    for (int g = 4; g >= 1; --g) DrawCircleV({px * K(), py * K()}, rr * (1 + g * 0.3f) * K(), {cc.r, cc.g, cc.b, (unsigned char)(28 + 10 * (4 - g))});
+                    DrawCircleV({px * K(), py * K()}, rr * K(), cc);
+                    DrawCircleV({(px - rr * 0.25f) * K(), (py - rr * 0.25f) * K()}, rr * 0.45f * K(), {255, 255, 255, 120});
+                };
+                float sr = sys.kind == STAR_BLUE_GIANT ? 30 : sys.kind == STAR_RED_DWARF ? 16 : sys.kind == STAR_WHITE_DWARF ? 9
+                           : sys.kind == STAR_NEUTRON ? 7 : 22;
+                if (sys.kind == STAR_BINARY) {
+                    float b2[3] = {1.0f, 0.55f, 0.3f};
+                    disc(x + 52, y + 42, 18, sys.star);
+                    disc(x + 82, y + 64, 12, b2);
+                } else {
+                    disc(x + 66, y + 50, sr, sys.star);
+                }
+                if (sys.kind == STAR_NEUTRON) {  // its beams
+                    float a = float(GetTime()) * 2.5f;
+                    for (int sg = -1; sg <= 1; sg += 2)
+                        DrawLineEx({(x + 66) * K(), (y + 50) * K()}, {(x + 66 + sg * std::cos(a) * 44) * K(), (y + 50 + sg * std::sin(a) * 44 * 0.6f) * K()},
+                                   3 * K(), {150, 170, 255, 200});
+                }
+                if (sys.kind == STAR_WHITE_DWARF) DrawRing({(x + 66) * K(), (y + 50) * K()}, 26 * K(), 34 * K(), 0, 360, 40, {90, 220, 200, 110});
+                gfx.text(sys.name, x + 140, y + 16, 30, sel ? kGold : kText, true);
+                gfx.text(tr(sys.blurb()), x + 140, y + 58, 20, kDim, true);
+                if (here) {
+                    std::string t = tr("YOU ARE HERE");
+                    gfx.text(t, x + 860 - 30 - gfx.textWidth(t, 18, true), y + 40, 18, kGood, true);
+                }
+                // a strip of its sky colour along the right edge
+                Color sk{(unsigned char)std::min(255.0f, 120 * sys.sky[0]), (unsigned char)std::min(255.0f, 120 * sys.sky[1]),
+                         (unsigned char)std::min(255.0f, 120 * sys.sky[2]), 200};
+                rect(x + 860 - 12, y + 10, 4, 80, sk);
+            }
+        }
         if (touch::active()) touch::draw();
-        if (time < 12) gfx.textCentered(tr("Fly into a planet or moon to land"), RW() / 2, 1080 - 150, 24, fade(kGold, std::min(1.0f, 12 - time)), true);
+        if (time < 12 && !mapOpen) gfx.textCentered(tr("Fly into a planet or moon to land"), RW() / 2, 1080 - 150, 24, fade(kGold, std::min(1.0f, 12 - time)), true);
         hud.camToastDraw(dt);
         fpsCorner();
         EndDrawing();
@@ -2394,14 +2529,92 @@ void dailyReward(Profile& prof) {
     prof.pending.coins += coins;
     prof.pending.gems += gems;
     prof.save();
-    std::vector<std::string> lines = {trf("Daily reward: day {0} of your streak", {std::to_string(streak)}),
-                                      trf("+{0} MarsCoin", {std::to_string(coins)})};
-    if (gems) lines.push_back(trf("+{0} MarsGem", {std::to_string(gems)}));
-    if (used) lines.push_back(trf("You missed {0} day(s): streak shields kept your streak going.", {std::to_string(used)}));
-    if (lost) lines.push_back(tr("You missed a day with no streak shield left: the streak starts over."));
-    lines.push_back(trf("Streak shields: {0} of {1}   (more in the shop: 50 MarsCoin each)", {std::to_string(shields), std::to_string(Profile::kMaxShields)}));
-    if (streak % 7) lines.push_back(trf("A MarsGem in {0} more day(s)", {std::to_string(7 - streak % 7)}));
-    Menu::show(lines);
+    // The reward screen: this week's seven days, today's glowing, the MarsCoin counting up.
+    const Color kCoinC{240, 196, 70, 255}, kGemC{110, 220, 255, 255};
+    auto coinAt = [](float x, float y, float r, unsigned char a) {
+        DrawCircleV({x * K(), y * K()}, r * K(), {240, 196, 70, a});
+        DrawCircleV({x * K(), y * K()}, r * 0.62f * K(), {200, 150, 40, a});
+        DrawCircleV({(x - r * 0.3f) * K(), (y - r * 0.3f) * K()}, r * 0.22f * K(), {255, 245, 200, (unsigned char)(a * 0.8f)});
+    };
+    auto gemAt = [](float x, float y, float r, unsigned char a) {
+        Hud::poly({x * K(), y * K()}, 4, r * K(), 0, {110, 220, 255, a});
+        Hud::poly({(x - r * 0.15f) * K(), (y - r * 0.2f) * K()}, 4, r * 0.4f * K(), 0, {220, 250, 255, a});
+    };
+    auto shieldAt = [](float x, float y, float r, bool full) {  // a little heater shield
+        Color c = full ? Color{110, 200, 255, 255} : Color{90, 90, 100, 160};
+        DrawRectangleRec({(x - r) * K(), (y - r) * K(), 2 * r * K(), r * K()}, c);
+        DrawTriangle({(x - r) * K(), y * K()}, {x * K(), (y + r * 1.3f) * K()}, {(x + r) * K(), y * K()}, c);
+        if (full) DrawRectangleRec({(x - r * 0.12f) * K(), (y - r * 0.8f) * K(), r * 0.24f * K(), r * 1.7f * K()}, {230, 245, 255, 200});
+    };
+    long week = (streak - 1) / 7;
+    EnableCursor();
+    freshFrame();
+    double t0 = GetTime();
+    while (!closing()) {
+        float t = float(GetTime() - t0);
+        if (t > 0.6f && (GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) break;
+        gBack->draw();
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {0, 0, 0, 110});
+        float in = std::min(1.0f, t * 3);  // slides in
+        float W = 1180, X = RW() / 2 - W / 2, Y = 200 + (1 - in) * 40;
+        Hud::slant(X, Y, W, 640, {12, 14, 24, (unsigned char)(235 * in)}, 18);
+        Hud::slantEdge(X, Y, W, 640, fade(kCoinC, 0.7f * in), 18, 2);
+        gfx.text(tr("DAILY REWARD"), X + 50, Y + 34, 52, kGold, true);
+        std::string day = trf("Day {0} of your streak", {std::to_string(streak)});
+        gfx.text(day, X + W - 50 - gfx.textWidth(day, 28, true), Y + 50, 28, kText, true);
+        // seven days
+        for (int i = 0; i < 7; ++i) {
+            long d = week * 7 + i + 1;
+            float tx = X + 50 + i * 156, ty = Y + 130, tw = 140, th = 190;
+            bool today = d == streak, past = d < streak;
+            float pop = today ? 1 + 0.06f * std::sin(t * 5) : 1;
+            Color bg = today ? Color{60, 48, 20, 255} : past ? Color{24, 26, 34, 255} : Color{32, 34, 46, 255};
+            if (today) {
+                for (int g = 3; g >= 1; --g)
+                    rect(tx - g * 5, ty - g * 5, tw + g * 10, th + g * 10, {255, 200, 80, (unsigned char)(26 + 8 * std::sin(t * 4))});
+            }
+            rect(tx, ty, tw, th, bg);
+            rect(tx, ty, tw, 4, today ? kCoinC : past ? Color{80, 170, 110, 255} : Color{70, 72, 90, 255});
+            std::string dn = trf("Day {0}", {std::to_string(d)});
+            gfx.textCentered(dn, tx + tw / 2, ty + 16, 20, today ? kGold : kDim, true);
+            long dc = 25 + 5 * std::min(d - 1, 10L);
+            unsigned char a = past ? 110 : 255;
+            if (d % 7 == 0) {
+                gemAt(tx + tw / 2, ty + 88, 26 * pop, a);
+                coinAt(tx + tw / 2 + 36, ty + 112, 12, a);
+            } else {
+                coinAt(tx + tw / 2, ty + 88, 26 * pop, a);
+            }
+            gfx.textCentered("+" + std::to_string(dc), tx + tw / 2, ty + 138, 24, past ? kDim : today ? kGold : kText, true);
+            if (past) {  // a tick
+                float bx = tx + tw - 30, by = ty + th - 30;
+                DrawLineEx({bx * K(), (by + 6) * K()}, {(bx + 7) * K(), (by + 13) * K()}, 4 * K(), {80, 200, 120, 255});
+                DrawLineEx({(bx + 7) * K(), (by + 13) * K()}, {(bx + 20) * K(), (by - 4) * K()}, 4 * K(), {80, 200, 120, 255});
+            }
+        }
+        // what you got today, counting up
+        float k = std::clamp((t - 0.5f) / 1.2f, 0.0f, 1.0f);
+        long shown = long(std::round(coins * (1 - (1 - k) * (1 - k))));
+        float ry = Y + 360;
+        coinAt(X + 80, ry + 28, 22, 255);
+        gfx.text("+" + std::to_string(shown) + " MarsCoin", X + 118, ry + 8, 40, kGold, true);
+        if (gems) {
+            gemAt(X + 520, ry + 28, 22, 255);
+            gfx.text("+" + std::to_string(gems) + " MarsGem", X + 556, ry + 8, 40, kGemC, true);
+        } else {
+            gfx.text(trf("A MarsGem in {0} more day(s)", {std::to_string(7 - streak % 7)}), X + 520, ry + 16, 24, kDim, true);
+        }
+        // shields
+        float sy = Y + 450;
+        gfx.text(tr("Streak shields"), X + 50, sy + 6, 24, kText, true);
+        for (int i = 0; i < Profile::kMaxShields; ++i) shieldAt(X + 280 + i * 50, sy + 16, 15, i < shields);
+        gfx.text(tr("they save your streak when you miss a day: 50 MarsCoin each"), X + 450, sy + 8, 20, kDim, true);
+        std::string note = used ? trf("You missed {0} day(s): streak shields kept your streak going.", {std::to_string(used)})
+                           : lost ? std::string(tr("You missed a day with no streak shield left: the streak starts over.")) : std::string();
+        if (!note.empty()) gfx.text(note, X + 50, sy + 60, 22, used ? Color{110, 200, 255, 255} : kBad, true);
+        gfx.textCentered(tr("Press any key"), X + W / 2, Y + 590, 22, fade(kDim, 0.6f + 0.4f * std::sin(t * 3)), true);
+        EndDrawing();
+    }
 }
 
 // Account settings: for now the owner's unlimited MarsCoin and MarsGems.
@@ -3364,7 +3577,7 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
         {tr("EXPLORE"),
          {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
-          {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}},
+          {tr("Explore Space"), tr("other stars, planets, a black hole"), Start::Space, {150, 120, 240, 255}},
           {tr("Shop"), prof.guest ? std::string(tr("suits and guns: log in first")) : std::string(tr("suits, guns and skins for MarsCoin")), Start::Shop,
            {240, 196, 70, 255}}}},
         {"",
