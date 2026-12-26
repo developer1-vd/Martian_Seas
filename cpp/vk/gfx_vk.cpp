@@ -82,6 +82,8 @@ bool Gfx::init() {
 
 void Gfx::unload() {
     vkr::destroyTexture(int(target.id));
+    vkr::destroyTexture(int(sceneCopy.id));
+    vkr::destroyTexture(int(sceneCopy.depth.id));
     for (int i = 0; i < bloomLevels; ++i) vkr::destroyTexture(int(bloom[i].id));
     vkr::destroyTexture(int(shadowRT.id));
     for (Material* m : {&mat, &skyMat, &planetMat, &depthMat}) MemFree(m->maps), m->maps = nullptr;
@@ -99,8 +101,11 @@ void Gfx::ensureTarget() {
     h = int(h * cap);
     if (w == targetW && h == targetH && target.id) return;
     if (target.id) vkr::destroyTexture(int(target.id));
+    if (sceneCopy.id) vkr::destroyTexture(int(sceneCopy.id)), vkr::destroyTexture(int(sceneCopy.depth.id));
     for (int i = 0; i < bloomLevels; ++i) vkr::destroyTexture(int(bloom[i].id));
     target = hdrTarget(w, h, true);
+    sceneCopy = hdrTarget(w, h, false);
+    sceneCopy.depth = {unsigned(vkr::createTarget(w, h, false, true)), w, h, 1, 0};
     targetW = w;
     targetH = h;
     // Bloom chain: half the window, then halving again down to a few pixels.
@@ -160,18 +165,43 @@ void Gfx::beginScene(Color clear) {
 }
 
 void Gfx::endScene() {
+    // The effects read depth from the copy: save it unless clearDepth() already did.
+    if (fancy && !depthSaved_ && sceneCopy.id) vkr::copyTarget(int(target.id), 0, int(sceneCopy.depth.id));
+    depthSaved_ = false;
     vkr::setTarget(0);
     vkr::set2D();
 }
 
-void Gfx::clearDepth() { vkr::clearDepth(); }
+void Gfx::clearDepth() {
+    if (fancy && sceneCopy.id) {  // the first-person gun clears depth: keep the scene's
+        vkr::copyTarget(int(target.id), 0, int(sceneCopy.depth.id));
+        depthSaved_ = true;
+    }
+    vkr::clearDepth();
+}
 
-// The screen-space effects live in the OpenGL renderer; here reflective
-// surfaces are drawn as glossy ones.
-void Gfx::setPostView(const Camera3D&, Vector3, Vector3, float, float, bool) {}
-void Gfx::copyScene() {}
-void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float, float) {
-    if (mode == 0) draw(m, t, base, 0.02f, 0.9f);
+// Screen-space effects: a copy of the frame and its depth feed reflections,
+// and the depth feeds light shafts and ambient occlusion in present().
+void Gfx::copyScene() {
+    if (!fancy || !sceneCopy.id) return;
+    vkr::copyTarget(int(target.id), int(sceneCopy.id), int(sceneCopy.depth.id));
+}
+
+void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float strength, float time) {
+    if (shadowPass) return;
+    if (!fancy || !sceneCopy.id) {
+        if (mode == 0) draw(m, t, base, 0.02f, 0.9f);
+        return;
+    }
+    vkr::Push p = push(t, base);
+    p.p0[0] = float(mode);
+    p.p0[1] = time;
+    p.p0[2] = strength;
+    p.p1[0] = nearFar_.x;
+    p.p1[1] = nearFar_.y;
+    vkr::setAux(int(sceneCopy.depth.id), 0);
+    vkr::drawMesh(vkr::PROG_REFLECT, int(m.vaoId), p, int(sceneCopy.id));
+    vkr::setAux(shadowAux, groundTex);
 }
 
 void Gfx::present() {
@@ -196,8 +226,23 @@ void Gfx::present() {
     }
     vkr::setTarget(0);
     vkr::set2D();
-    float p[4] = {(postFx && bloomLevels > 0) ? 0.075f : 0.0f, exposure, float(GetTime()), 0};
-    vkr::fullscreen(vkr::PROG_POST, int(target.id), bloomLevels > 0 ? int(bloom[0].id) : 0, p, vkr::BLEND_NONE);
+    bool fx = fancy && sceneCopy.id;
+    vkr::Push pp{};
+    pp.p0[0] = (postFx && bloomLevels > 0) ? 0.075f : 0.0f;
+    pp.p0[1] = exposure;
+    pp.p0[2] = float(GetTime());
+    pp.p0[3] = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+    pp.p1[0] = sunUV_.x;
+    pp.p1[1] = sunUV_.y;
+    pp.p1[2] = fx ? sunOn_ : 0.0f;
+    pp.p1[3] = fx ? aoOn_ : 0.0f;
+    pp.p2[0] = nearFar_.x;
+    pp.p2[1] = nearFar_.y;
+    pp.p2[2] = tanHalf_.x;
+    pp.p2[3] = tanHalf_.y;
+    v3(pp.color, rayColor_);
+    vkr::fullscreenEx(vkr::PROG_POST, int(target.id), bloomLevels > 0 ? int(bloom[0].id) : 0, fx ? int(sceneCopy.depth.id) : 0, pp, vkr::BLEND_NONE);
+    sunOn_ = aoOn_ = 0;  // a scene that does not call setPostView gets neither
 }
 
 void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {

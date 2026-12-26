@@ -285,9 +285,11 @@ vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59
 void main() {
     vec3 c = texture(texture0, uv).rgb;
     vec2 px = vec2(abs(dFdx(uv.x)), abs(dFdy(uv.y)));                // one screen pixel
-    vec3 nb = texture(texture0, uv + vec2(px.x, 0.0)).rgb + texture(texture0, uv - vec2(px.x, 0.0)).rgb
-            + texture(texture0, uv + vec2(0.0, px.y)).rgb + texture(texture0, uv - vec2(0.0, px.y)).rgb;
-    c = max(c + (c - nb * 0.25) * 0.35, vec3(0.0));                  // crisp edges and fine detail
+    vec3 n1 = texture(texture0, uv + vec2(px.x, 0.0)).rgb, n2 = texture(texture0, uv - vec2(px.x, 0.0)).rgb;
+    vec3 n3 = texture(texture0, uv + vec2(0.0, px.y)).rgb, n4 = texture(texture0, uv - vec2(0.0, px.y)).rgb;
+    vec3 lo = min(c, min(min(n1, n2), min(n3, n4))), hi = max(c, max(max(n1, n2), max(n3, n4)));
+    // crisp edges and fine detail, kept within the neighbours so edges get no halos
+    c = clamp(c + (c - (n1 + n2 + n3 + n4) * 0.25) * 0.35, lo, hi);
     // Ambient occlusion from the depth buffer: corners, creases and the ground
     // under things get the soft shadow that bounced light would leave.
     if (aoOn > 0.5) {
@@ -295,6 +297,7 @@ void main() {
         if (d0 < 0.9999) {
             vec3 P = viewAt(uv);
             vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+            if (dot(N, P) > 0.0) N = -N;  // facing the camera
             float R = 0.55, occ = 0.0;
             float rad = R / (-P.z * tanHalf.y * 2.0);               // the radius on screen (0..1 units)
             float rot = hash12(gl_FragCoord.xy) * 6.2831853;
@@ -709,23 +712,6 @@ void Gfx::clearDepth() {
     glClear(0x00000100);  // GL_DEPTH_BUFFER_BIT
 }
 
-void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao) {
-    nearFar_ = {nearPlane, farPlane};
-    float sw = float(std::max(1, GetScreenWidth())), sh = float(std::max(1, GetScreenHeight()));
-    float th = std::tan(cam.fovy * DEG2RAD * 0.5f);
-    tanHalf_ = {th * sw / sh, th};
-    aoOn_ = ao && fancy ? 1.0f : 0.0f;
-    rayColor_ = rayColor;
-    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
-    float facing = Vector3DotProduct(fwd, toSun);
-    sunOn_ = 0;
-    if (fancy && facing > 0.05f && Vector3Length(rayColor) > 0.001f) {
-        Vector2 sp = GetWorldToScreen(Vector3Add(cam.position, Vector3Scale(toSun, 100)), cam);
-        sunUV_ = {sp.x / sw, 1 - sp.y / sh};
-        sunOn_ = std::min(1.0f, (facing - 0.05f) * 3);
-    }
-}
-
 void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float strength, float time) {
     if (shadowPass) return;
     if (!fancy || !sceneCopy.id) {
@@ -793,7 +779,8 @@ void Gfx::present() {
     float sOn = fx ? sunOn_ : 0.0f, aOn = fx ? aoOn_ : 0.0f, asp = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
     SetShaderValue(post, postSunOn, &sOn, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postAO, &aOn, SHADER_UNIFORM_FLOAT);
-    SetShaderValue(post, postSunUV, &sunUV_, SHADER_UNIFORM_VEC2);
+    Vector2 sunGL{sunUV_.x, 1 - sunUV_.y};  // OpenGL textures count rows from the bottom
+    SetShaderValue(post, postSunUV, &sunGL, SHADER_UNIFORM_VEC2);
     SetShaderValue(post, postRayColor, &rayColor_, SHADER_UNIFORM_VEC3);
     SetShaderValue(post, postNearFar, &nearFar_, SHADER_UNIFORM_VEC2);
     SetShaderValue(post, postTanHalf, &tanHalf_, SHADER_UNIFORM_VEC2);

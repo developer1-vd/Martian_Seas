@@ -215,7 +215,7 @@ if(MARTIAN_SEAS_VULKAN)
     set(VK_SHADER_OUT ${CMAKE_BINARY_DIR}/vk_shaders)
     file(MAKE_DIRECTORY ${VK_SHADER_OUT})
     set(VK_SHADER_HEADERS "")
-    foreach(shader mesh.vert depth.vert batch.vert quad.vert batch.frag lit.frag sky.frag planet.frag down.frag up.frag post.frag)
+    foreach(shader mesh.vert depth.vert batch.vert quad.vert batch.frag lit.frag sky.frag planet.frag down.frag up.frag post.frag reflect.frag)
       string(REPLACE "." "_" stem ${shader})
       add_custom_command(
         OUTPUT ${VK_SHADER_OUT}/${stem}.h

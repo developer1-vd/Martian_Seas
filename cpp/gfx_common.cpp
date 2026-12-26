@@ -400,6 +400,23 @@ void Gfx::unloadCommon() {
     UnloadFont(font); UnloadFont(bold);
 }
 
+void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao) {
+    nearFar_ = {nearPlane, farPlane};
+    float sw = float(std::max(1, GetScreenWidth())), sh = float(std::max(1, GetScreenHeight()));
+    float th = std::tan(cam.fovy * DEG2RAD * 0.5f);
+    tanHalf_ = {th * sw / sh, th};
+    aoOn_ = ao && fancy ? 1.0f : 0.0f;
+    rayColor_ = rayColor;
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    float facing = Vector3DotProduct(fwd, toSun);
+    sunOn_ = 0;
+    if (fancy && facing > 0.05f && Vector3Length(rayColor) > 0.001f) {
+        Vector2 sp = GetWorldToScreenEx(Vector3Add(cam.position, Vector3Scale(toSun, 100)), cam, int(sw), int(sh));
+        sunUV_ = {sp.x / sw, sp.y / sh};  // from the top left
+        sunOn_ = std::min(1.0f, (facing - 0.05f) * 3);
+    }
+}
+
 void Gfx::adaptQuality(float dt) {
     // If frames take too long for a few seconds, draw fewer pixels.
     if (dt > 1.0f / 40) slowTime += dt;

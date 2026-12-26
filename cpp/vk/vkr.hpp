@@ -15,7 +15,7 @@ struct GLFWwindow;
 
 namespace vkr {
 
-enum Prog : int { PROG_BATCH = 1, PROG_LIT, PROG_SKY, PROG_PLANET, PROG_DEPTH, PROG_DOWN, PROG_UP, PROG_POST, PROG_COUNT };
+enum Prog : int { PROG_BATCH = 1, PROG_LIT, PROG_SKY, PROG_PLANET, PROG_DEPTH, PROG_DOWN, PROG_UP, PROG_POST, PROG_REFLECT, PROG_COUNT };
 enum TexFmt { FMT_RGBA8, FMT_R16F };
 constexpr int BLEND_NONE = 100;  // next to raylib's BLEND_* modes
 
@@ -72,6 +72,12 @@ void clear(Color c);
 void clearDepth();
 void drawMesh(Prog p, int meshId, const Push& push, int tex);
 void fullscreen(Prog p, int tex, int aux0, const float p0[4], int blend);
+// The same with every per-draw value and both extra textures.
+void fullscreenEx(Prog p, int tex, int aux0, int aux1, const Push& push, int blend);
+// Copy the frame so far out of a colour target with depth: its colour into
+// dstColor (a colour target of the same size, or 0 for none) and its depth into
+// dstDepth (a depth-only target of the same size, or 0), which can then be sampled.
+void copyTarget(int src, int dstColor, int dstDepth);
 
 struct Vtx {
     float x, y, z, u, v;

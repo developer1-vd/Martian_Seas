@@ -154,8 +154,8 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
   - *Ambient occlusion:* corners, creases and the ground under and around
     things get the soft darkening that bounced light leaves.
 
-  These run in the OpenGL version (and the browser demo); *Auto quality*
-  lowers the resolution first and turns them off only as a last resort.
+  These run in the OpenGL and Vulkan versions and the browser demo; *Auto
+  quality* lowers the resolution first and turns them off only as a last resort.
 - **Astronauts** are sculpted, not stacked from boxes: each body part is a
   smooth distance-field shape (torso, chest, shoulders and backpack with its
   oxygen tanks blended into one piece; tapered arms and legs with cloth folds

@@ -25,6 +25,7 @@
 #include "mesh_vert.h"
 #include "planet_frag.h"
 #include "post_frag.h"
+#include "reflect_frag.h"
 #include "quad_vert.h"
 #include "sky_frag.h"
 #include "up_frag.h"
@@ -501,7 +502,7 @@ VkShaderModule module(const uint32_t* code, size_t bytes) {
     return m;
 }
 
-enum { M_MESH_V, M_DEPTH_V, M_BATCH_V, M_QUAD_V, M_BATCH_F, M_LIT_F, M_SKY_F, M_PLANET_F, M_DOWN_F, M_UP_F, M_POST_F };
+enum { M_MESH_V, M_DEPTH_V, M_BATCH_V, M_QUAD_V, M_BATCH_F, M_LIT_F, M_SKY_F, M_PLANET_F, M_DOWN_F, M_UP_F, M_POST_F, M_REFLECT_F };
 
 void makeModules() {
 #define MOD(i, arr) S.modules[i] = module(arr, sizeof(arr))
@@ -516,6 +517,7 @@ void makeModules() {
     MOD(M_DOWN_F, spv_down_frag);
     MOD(M_UP_F, spv_up_frag);
     MOD(M_POST_F, spv_post_frag);
+    MOD(M_REFLECT_F, spv_reflect_frag);
 #undef MOD
 }
 
@@ -557,6 +559,7 @@ VkPipeline pipeline(int prog, int blend, VkFormat color, VkFormat depth) {
         case PROG_DOWN: vs = M_QUAD_V; fs = M_DOWN_F; break;
         case PROG_UP: vs = M_QUAD_V; fs = M_UP_F; break;
         case PROG_POST: vs = M_QUAD_V; fs = M_POST_F; break;
+        case PROG_REFLECT: fs = M_REFLECT_F; break;
         default: break;
     }
     VkPipelineShaderStageCreateInfo stages[2]{};
@@ -1193,19 +1196,20 @@ int createTarget(int w, int h, bool color, bool depth) {
     VkCommandBuffer cmd = beginOnce();
     if (color) {
         t.format = kHdr;
-        makeImage(w, h, 1, kHdr, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, t.image, t.mem);
+        makeImage(w, h, 1, kHdr, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                  t.image, t.mem);
         t.view = makeView(t.image, kHdr, VK_IMAGE_ASPECT_COLOR_BIT, 1);
         transition(cmd, t.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (depth) {
-            makeImage(w, h, 1, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, t.dimage, t.dmem);
+            makeImage(w, h, 1, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, t.dimage, t.dmem);
             t.dview = makeView(t.dimage, kDepth, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
         }
     } else {
         t.isDepth = true;
         t.format = kDepth;
         t.filter = TEXTURE_FILTER_POINT;
-        makeImage(w, h, 1, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, t.image, t.mem);
+        makeImage(w, h, 1, kDepth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, t.image, t.mem);
         t.view = makeView(t.image, kDepth, VK_IMAGE_ASPECT_DEPTH_BIT, 1);
         transition(cmd, t.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1453,6 +1457,52 @@ void fullscreen(Prog p, int texId, int a0, const float p0[4], int blend) {
     vkCmdPushConstants(cmd, S.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push), &push);
     dynState(false, false, false);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+
+void fullscreenEx(Prog p, int texId, int a0, int a1, const Push& push, int blend) {
+    flush();
+    if (!ensureRendering()) return;
+    VkFormat cf = activeColor();
+    if (cf == VK_FORMAT_UNDEFINED) return;
+    bindPipe(pipeline(p, blend, cf, activeDepth()));
+    bindTex(texId);
+    bindAux(a0, a1);
+    VkCommandBuffer cmd = F().cmd;
+    vkCmdPushConstants(cmd, S.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push), &push);
+    dynState(false, false, false);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+
+void copyTarget(int src, int dstColor, int dstDepth) {
+    flush();
+    auto ok = [](int id) { return id > 0 && id < int(S.texs.size()) && S.texs[size_t(id)].live; };
+    if (!ok(src)) return;
+    ensureFrame();
+    int resume = S.active;
+    endActive();  // copies happen outside rendering
+    VkCommandBuffer cmd = F().cmd;
+    Tex& s = S.texs[size_t(src)];
+    VkImageCopy region{};
+    region.extent = {uint32_t(s.w), uint32_t(s.h), 1};
+    auto copy = [&](VkImage from, VkImageLayout& fromLay, Tex& d, VkImageAspectFlags aspect, VkImageLayout back) {
+        region.srcSubresource = region.dstSubresource = {aspect, 0, 0, 1};
+        transition(cmd, from, aspect, fromLay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cmd, d.image, aspect, d.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        transition(cmd, from, aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, back);
+        fromLay = back;
+        transition(cmd, d.image, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        d.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    };
+    if (ok(dstColor) && s.image && !s.isDepth) {
+        Tex& d = S.texs[size_t(dstColor)];
+        if (d.w == s.w && d.h == s.h && d.format == s.format) copy(s.image, s.layout, d, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (ok(dstDepth) && s.dimage) {
+        Tex& d = S.texs[size_t(dstDepth)];
+        if (d.isDepth && d.w == s.w && d.h == s.h) copy(s.dimage, s.dlayout, d, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    }
+    if (resume >= 0) ensureRendering();
 }
 
 Vtx* triangles(int texId, int count) {

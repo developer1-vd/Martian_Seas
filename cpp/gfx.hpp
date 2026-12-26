@@ -50,7 +50,7 @@ struct Gfx {
     bool postFx = true;   // bloom + filmic tone mapping (off = plain clamp)
     bool shadows = true;  // sun shadows on the Martian surface
 
-    // Screen-space effects (OpenGL renderer): light shafts, ambient occlusion and
+    // Screen-space effects: light shafts, ambient occlusion and
     // ray-marched reflections, which give much of the look of ray tracing.
     bool fancy = true;
     // Before present(): the camera and sun of the frame (toSun: unit vector toward the sun).
