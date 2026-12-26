@@ -89,6 +89,7 @@ void Animator::update(const Player& p, float ground, float dt) {
     if (p.flash > lastFlash_ + 0.01f) { recoil_ = 1; sinceShot_ = 0; }
     lastFlash_ = p.flash;
     recoil_ *= std::exp(-dt * 11);
+    melee_ = p.meleeT > 0 ? std::clamp(1 - p.meleeT / 0.35f, 0.0f, 1.0f) : 0.0f;
     sinceShot_ += dt;
     float readyT = (sinceShot_ < 1.2f || run_ < 0.5f || air_ > 0.5f) ? 1.0f : 0.0f;  // gun lowered while running, up to shoot
     ready_ = approach(ready_, readyT, dt, readyT > ready_ ? 0.05f : 0.35f);
@@ -111,6 +112,7 @@ void Animator::apply(AstroPose& q) const {
     q.rise = vz_;
     q.land = land_;
     q.recoil = recoil_;
+    q.melee = melee_;
     q.ready = ready_;
     q.flinch = flinch_;
     q.idle = idle_;

@@ -355,6 +355,20 @@ set to `developer1xd`; the name is matched without regard to capitals. Set it
 to `""` and nobody has it. In multiplayer the host's game decides who
 gets the Owner Gun: you have it in games you host, not in games you join.
 
+
+### Melee and grenades
+
+- **Melee** (X or right click): a quick strike with your gun at whoever is
+  right in front of you, for 55 damage and a knock-back. It also ends your
+  spawn protection.
+- **Grenades** (Z): everyone respawns with 2 and can carry 3; medkits
+  give one back. A grenade arcs (thrown a little above where you aim),
+  bounces off walls and the ground, blinks faster as its fuse runs down and
+  goes off after 2.6 seconds, hurting enemies within about 3 m (and throwing
+  them back) and damaging enemy vehicles and rover bots.
+- Bots use both: they strike when you get too close and lob grenades from
+  mid range.
+
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a
@@ -532,6 +546,8 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | G | wingsuit | | |
 | F | get in a vehicle | get out | |
 | B | deploy a rover bot | deploy a rover bot | |
+| X or right click | melee: strike with your gun | | |
+| Z | throw a grenade | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |

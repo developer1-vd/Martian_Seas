@@ -77,6 +77,8 @@ struct Input {
     bool glide = false;    // pressed: open or close the wingsuit
     bool use = false;      // pressed: get in or out of a vehicle
     bool helper = false;   // pressed: deploy a rover bot
+    bool melee = false;    // pressed: punch with the gun butt
+    bool grenade = false;  // pressed: throw a grenade
 };
 
 struct Player {
@@ -100,6 +102,9 @@ struct Player {
     bool thrusting = false;
     int vehicle = -1, seat = -1;
     float helperCool = 0;  // seconds until another rover bot can be deployed
+    float meleeT = 0;      // > 0 while a melee swing plays
+    float meleeCool = 0, throwCool = 0;
+    int grenades = 0;      // grenades carried
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
@@ -136,6 +141,8 @@ struct Vehicle {
     int driver() const { return seats[0]; }
 };
 struct FeedItem { std::string text; float ttl; };
+// A thrown grenade: it arcs, bounces off the ground and walls, then goes off.
+struct Grenade { float x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, fuse = 0; int owner = -1; };
 
 // A small robot rover that follows its owner and shoots the owner's enemies.
 struct Helper {
@@ -164,6 +171,11 @@ public:
     std::vector<Landmark> landmarks;
     std::vector<Vehicle> vehicles;
     std::vector<Helper> helpers;
+    std::vector<Grenade> grenades;
+    static constexpr int kMaxGrenades = 3, kStartGrenades = 2;
+    static constexpr float kGrenadeFuse = 2.6f, kGrenadeRadius = 3.2f, kGrenadeSpeed = 9.0f;
+    static constexpr int kGrenadeDamage = 90, kMeleeDamage = 55;
+    static constexpr float kMeleeRange = 1.6f;
     static constexpr int kMaxHelpers = 2;          // rover bots per player at once
     static constexpr float kHelperCooldown = 20;   // seconds between deployments
     static constexpr float kHelperHp = 70;
@@ -259,6 +271,10 @@ private:
     void destroyHelper(Helper& h, Player* by);
     int nextHelperId_ = 0;
     void fire(Player& p);
+    void melee(Player& p);
+    void throwGrenade(Player& p);
+    void stepGrenades(float dt);
+    void explodeGrenade(const Grenade& g);
     void damage(Player& victim, int amount, Player& attacker, int gun);
     void kill(Player& victim, Player* killer, int gun);
     void armPlayer(Player& p);

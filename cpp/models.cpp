@@ -594,11 +594,12 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     if (aiming) {
         // The gun lives in an aim frame at the chest that follows only the aim (not the
         // body's lean), so it stays on target while the legs run. Both fists hold it.
-        float aimP = p.aimPitch - (1 - p.ready) * 0.6f + p.recoil * 0.22f;
+        float jab = p.melee > 0 ? std::sin(PI * p.melee) : 0.0f;  // the gun thrust forward and back
+        float aimP = p.aimPitch - (1 - p.ready) * 0.6f + p.recoil * 0.22f - 0.25f * jab;
         Vector3 chest = Vector3Transform({0, 0.27f, 0}, hipL.base);
         float bobY = (0.012f * std::sin(2 * p.gait) * (0.4f + p.run) * mv) * (1 - p.air) + 0.003f * std::sin(t * 1.7f);
         float swayZ = 0.012f * std::sin(p.gait) * mv + 0.006f * std::sin(t * 0.45f) * p.idle;
-        Matrix gunM = MatrixMultiply(MatrixTranslate(0.23f - 0.06f * p.recoil - 0.04f * (1 - p.ready), -0.005f + bobY, 0.07f + swayZ),
+        Matrix gunM = MatrixMultiply(MatrixTranslate(0.23f - 0.06f * p.recoil - 0.04f * (1 - p.ready) + 0.2f * jab, -0.005f + bobY + 0.05f * jab, 0.07f + swayZ),
                                      MatrixMultiply(MatrixRotateZ(aimP), MatrixTranslate(chest.x, chest.y, chest.z)));
         Vector3 fist[2] = {Vector3Transform({0.115f, 0.012f, -0.03f}, gunM), Vector3Transform({0, 0, 0}, gunM)};
         for (int s = -1; s <= 1; s += 2) {

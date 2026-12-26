@@ -928,12 +928,14 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     Vector3 up = Vector3CrossProduct(right, fwd);
     float bob = std::sin(p.walk * 3) * 0.012f, sway = std::cos(p.walk * 1.5f) * 0.01f;
     float recoil = p.flash > 0 ? p.flash * 0.6f : 0;
+    float jab = p.meleeT > 0 ? std::sin(PI * std::clamp(1 - p.meleeT / 0.35f, 0.0f, 1.0f)) : 0.0f;  // melee: thrust the gun
     Vector3 at = camera.position;
-    at = Vector3Add(at, Vector3Scale(fwd, 0.3f - recoil * 0.5f));
+    at = Vector3Add(at, Vector3Scale(fwd, 0.3f - recoil * 0.5f + 0.18f * jab));
+    at = Vector3Add(at, Vector3Scale(right, -0.08f * jab));
     at = Vector3Add(at, Vector3Scale(right, 0.19f + sway));
     at = Vector3Add(at, Vector3Scale(up, -0.17f + bob + recoil * 0.1f));
     Matrix m = MatrixMultiply(MatrixScale(0.48f, 0.48f, 0.48f), basisMatrix(at, fwd, up, right));
-    Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f), m);
+    Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f - 0.5f * jab), MatrixMultiply(MatrixRotateY(0.6f * jab), m));
     drawGunModel(p.gun, gunM, time, p.flash);
     // gloved hand on the grip, sleeve going back
     Color tc = teamColor(w, p);
@@ -956,6 +958,18 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
     for (const auto& l : w.landmarks) drawLandmark(l.kind, place(l.x, l.y, w.terrain(l.x, l.y), hash2(int(l.x), int(l.y)) * 6.28f), time);
     for (const auto& pk : w.pickups)
         if (pk.timer <= 0) drawPickup(pk.gun, place(pk.x, pk.y, w.terrain(pk.x, pk.y), 0), time);
+    for (const auto& g : w.grenades) {  // a dark shell with a light that blinks faster as the fuse runs down
+        Vector3 c{g.x, g.z, g.y};
+        float spin = time * 9;
+        gfx.draw(gfx.sphere, TRS(c, {spin, spin * 0.7f, 0}, {0.11f, 0.13f, 0.11f}), {70, 78, 62, 255}, 0, 0.35f);
+        gfx.draw(gfx.cylinder, TRS(Vector3Add(c, {0, 0.12f, 0}), {0, 0, 0}, {0.04f, 0.05f, 0.04f}), {150, 150, 140, 255}, 0, 0.5f);
+        if (!shadow) {
+            float rate = g.fuse < 0.8f ? 14.0f : 5.0f;
+            bool on = std::sin(time * rate) > 0;
+            gfx.draw(gfx.sphere, TRS(Vector3Add(c, {0, 0.16f, 0}), {0, 0, 0}, {0.03f, 0.03f, 0.03f}), on ? Color{255, 60, 40, 255} : Color{90, 30, 25, 255},
+                     on ? 1.0f : 0.0f);
+        }
+    }
     const Player& viewer = w.players[size_t(viewId)];
     for (const auto& v : w.vehicles) {
         if (!v.alive && v.respawn <= 12) continue;

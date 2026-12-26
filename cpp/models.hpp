@@ -17,6 +17,7 @@ struct AstroPose {
     float rise = 0;        // vertical speed while in the air (m/s, + up)
     float land = 0;        // landing squash 0..1
     float recoil = 0;      // 0..1 right after a shot
+    float melee = 0;       // 0..1 through a melee jab or a throw (0: none)
     float ready = 1;       // 1 gun up and aimed .. 0 lowered while running
     float flinch = 0;      // 0..1 right after being hit
     float idle = 0;        // 0..1 standing still for a while

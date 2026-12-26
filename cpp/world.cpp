@@ -437,6 +437,7 @@ void World::newMatch() {
     feed.clear();
     effects.clear();
     helpers.clear();
+    grenades.clear();
     for (auto& pk : pickups) pk.timer = 0;
     for (auto& p : players) {
         p.kills = p.deaths = 0;
@@ -495,6 +496,8 @@ void World::spawn(Player& p) {
     p.respawn = 0;
     p.hurt = p.flash = 0;
     p.shield = 1.5f;  // a moment of spawn protection
+    p.grenades = kStartGrenades;
+    p.meleeT = p.meleeCool = p.throwCool = 0;
     p.enemy = -1;
     p.hasGoal = false;
     p.path.clear();
@@ -675,6 +678,122 @@ void World::fire(Player& p) {
     }
 }
 
+void World::melee(Player& p) {
+    p.meleeT = 0.35f;
+    p.meleeCool = 0.6f;
+    p.shield = 0;
+    float best = 1e9f;
+    Player* hit = nullptr;
+    Helper* hitBot = nullptr;
+    auto inFront = [&](float x, float y, float z, float& d) {
+        d = std::hypot(x - p.x, y - p.y);
+        if (d > kMeleeRange || std::fabs(z - p.z) > 1.1f) return false;
+        float off = std::fabs(wrapAngle(std::atan2(y - p.y, x - p.x) - p.a));
+        return off < 0.9f || d < 0.5f;
+    };
+    for (auto& q : players) {
+        float d;
+        if (!q.alive || !enemies(p, q) || q.vehicle >= 0 || !inFront(q.x, q.y, q.z, d)) continue;
+        if (d < best) { best = d; hit = &q; hitBot = nullptr; }
+    }
+    for (auto& hb : helpers) {
+        float d;
+        if (hb.hp <= 0 || hb.owner == p.id || !enemies(p, players[size_t(hb.owner)]) || !inFront(hb.x, hb.y, hb.z, d)) continue;
+        if (d < best) { best = d; hitBot = &hb; hit = nullptr; }
+    }
+    if (hit) {
+        damage(*hit, kMeleeDamage, p, GUN_MELEE);
+        if (hit->alive) {  // knocked back a step
+            float k = 0.45f / std::max(best, 0.1f);
+            movePlayer(*hit, (hit->x - p.x) * k, (hit->y - p.y) * k);
+        }
+    } else if (hitBot) {
+        hitBot->hp -= kMeleeDamage;
+        p.hitMark = 0.15f;
+        if (hitBot->hp <= 0) destroyHelper(*hitBot, &p);
+    }
+}
+
+void World::throwGrenade(Player& p) {
+    p.grenades--;
+    p.throwCool = 0.8f;
+    p.meleeT = 0.3f;  // the throwing arm uses the same swing
+    p.shield = 0;
+    float pitch = std::clamp(p.pitch + (p.human ? 0.18f : 0.0f), -0.6f, 1.3f);
+    Grenade g;
+    float cp = std::cos(pitch);
+    g.vx = std::cos(p.a) * cp * kGrenadeSpeed + p.vx * 0.5f;
+    g.vy = std::sin(p.a) * cp * kGrenadeSpeed + p.vy * 0.5f;
+    g.vz = std::sin(pitch) * kGrenadeSpeed + p.vz * 0.5f;
+    g.x = p.x + std::cos(p.a) * 0.35f;
+    g.y = p.y + std::sin(p.a) * 0.35f;
+    g.z = p.z + kEye;
+    g.fuse = kGrenadeFuse;
+    g.owner = p.id;
+    if (solid(g.x, g.y)) { g.x = p.x; g.y = p.y; }
+    grenades.push_back(g);
+}
+
+void World::stepGrenades(float dt) {
+    for (auto& g : grenades) {
+        g.fuse -= dt;
+        for (int sub = 0; sub < 3; ++sub) {
+            float h = dt / 3;
+            g.vz -= gravity * h;
+            float nx = g.x + g.vx * h, ny = g.y + g.vy * h, nz = g.z + g.vz * h;
+            // walls: bounce off whatever stands taller than the grenade
+            if (topAt(int(std::floor(nx)), int(std::floor(g.y))) > nz) { g.vx = -g.vx * 0.5f; nx = g.x; }
+            if (topAt(int(std::floor(g.x)), int(std::floor(ny))) > nz) { g.vy = -g.vy * 0.5f; ny = g.y; }
+            float ground = groundAt(nx, ny, 0.05f);
+            if (nz < ground + 0.08f) {  // the ground: bounce, losing most of the speed
+                nz = ground + 0.08f;
+                if (g.vz < 0) g.vz = -g.vz * 0.35f;
+                g.vx *= 0.6f;
+                g.vy *= 0.6f;
+            }
+            g.x = nx; g.y = ny; g.z = nz;
+        }
+    }
+    for (size_t i = 0; i < grenades.size();) {
+        if (grenades[i].fuse > 0) { ++i; continue; }
+        Grenade g = grenades[i];
+        grenades.erase(grenades.begin() + long(i));
+        explodeGrenade(g);
+    }
+}
+
+void World::explodeGrenade(const Grenade& g) {
+    effects.push_back({FX_BLAST, g.x, g.y, g.x, g.y, 0.7f, GUN_REGOLITH, g.z, g.z});
+    if (g.owner < 0 || size_t(g.owner) >= players.size()) return;
+    Player& by = players[size_t(g.owner)];
+    for (auto& q : players) {
+        if (!q.alive) continue;
+        float d = std::sqrt((q.x - g.x) * (q.x - g.x) + (q.y - g.y) * (q.y - g.y) + (q.z + 0.5f - g.z) * (q.z + 0.5f - g.z));
+        if (d > kGrenadeRadius || !los3(g.x, g.y, g.z + 0.2f, q.x, q.y, q.z + 0.5f)) continue;
+        if (q.vehicle < 0 && d > 0.05f) {  // the blast throws people
+            float k = 0.6f * (1 - d / kGrenadeRadius) / d;
+            movePlayer(q, (q.x - g.x) * k, (q.y - g.y) * k);
+            q.vz = std::max(q.vz, 2.5f * (1 - d / kGrenadeRadius));
+        }
+        if (q.vehicle >= 0 && kVehicles[vehicles[size_t(q.vehicle)].kind].armored) continue;
+        damage(q, int(kGrenadeDamage * (1 - 0.6f * d / kGrenadeRadius)), by, GUN_GRENADE);
+    }
+    for (auto& v : vehicles) {
+        if (!v.alive || std::hypot(v.x - g.x, v.y - g.y) > kGrenadeRadius + kVehicles[v.kind].radius) continue;
+        bool foe = false;
+        for (int sIdx : v.seats) if (sIdx >= 0 && enemies(by, players[size_t(sIdx)])) foe = true;
+        if (!foe) continue;
+        v.hp -= kGrenadeDamage * 0.6f;
+        if (v.hp <= 0) destroyVehicle(v, &by);
+    }
+    for (auto& hb : helpers) {
+        if (hb.hp <= 0 || hb.owner == by.id || !enemies(by, players[size_t(hb.owner)])) continue;
+        if (std::hypot(hb.x - g.x, hb.y - g.y) > kGrenadeRadius + 0.4f) continue;
+        hb.hp -= kGrenadeDamage;
+        if (hb.hp <= 0) destroyHelper(hb, &by);
+    }
+}
+
 void World::kill(Player& v, Player* k, int gun) {
     static const char* verbs[] = {"{0} vaporized {1}", "{0} zapped {1}", "{0} blasted {1}", "{0} dusted {1}", "{0} fried {1}", "{0} melted {1}"};
     v.alive = false;
@@ -690,6 +809,10 @@ void World::kill(Player& v, Player* k, int gun) {
         if (mode == Mode::TDM) teamScore[k->team]++;
         if (gun == GUN_HELPER) {
             addFeed(trf("{0}'s rover bot got {1}", {k->name, v.name}));
+        } else if (gun == GUN_MELEE) {
+            addFeed(trf("{0} knocked out {1}", {k->name, v.name}) + " [" + tr("Melee") + "]");
+        } else if (gun == GUN_GRENADE) {
+            addFeed(trf("{0} blew up {1}", {k->name, v.name}) + " [" + tr("Grenade") + "]");
         } else {
             const char* how = gun >= 0 ? kGuns[gun].name : kVehicles[std::clamp(-1 - gun, 0, VEH_COUNT - 1)].name;
             if (gun < 0) addFeed(trf("{0} ran over {1}", {k->name, v.name}) + " [" + how + "]");
@@ -839,6 +962,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (pk.timer <= 0 && pk.gun >= 0) pk.gun = rollCrate();  // crates come back with a new gun
     }
     for (auto& e : effects) e.ttl -= dt;
+    stepGrenades(dt);
     effects.erase(std::remove_if(effects.begin(), effects.end(), [](const Effect& e) { return e.ttl <= 0; }), effects.end());
     inputs.resize(players.size());
 
@@ -850,6 +974,9 @@ void World::step(float dt, std::vector<Input>& inputs) {
         p.hitMark = std::max(0.0f, p.hitMark - dt);
         p.shield = std::max(0.0f, p.shield - dt);
         p.helperCool = std::max(0.0f, p.helperCool - dt);
+        p.meleeT = std::max(0.0f, p.meleeT - dt);
+        p.meleeCool = std::max(0.0f, p.meleeCool - dt);
+        p.throwCool = std::max(0.0f, p.throwCool - dt);
         if (!p.alive) {
             if (mode == Mode::LMS && p.lives <= 0) continue;
             p.respawn -= dt;
@@ -868,12 +995,15 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (!p.alive) continue;  // a hard landing can kill
         if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.owner)) p.gun = in.gun;
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
+        if (in.melee && p.meleeCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) melee(p);
+        if (in.grenade && p.grenades > 0 && p.throwCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) throwGrenade(p);
 
         for (auto& pk : pickups) {
             if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.7f || p.z > terrain(pk.x, pk.y) + 0.9f) continue;
             if (pk.gun < 0) {
-                if (p.hp >= 100) continue;
+                if (p.hp >= 100 && p.grenades >= kMaxGrenades) continue;
                 p.hp = std::min(100, p.hp + 50);
+                p.grenades = std::min(kMaxGrenades, p.grenades + 1);  // medkits carry a grenade too
                 pk.timer = 15;
             } else {
                 bool fresh = !p.has(pk.gun);
@@ -983,6 +1113,13 @@ void World::botThink(Player& p, Input& in, float dt) {
         in.gun = p.bestGun();
         if (d > kGuns[in.gun].range * 0.8f) in.gun = GUN_BOB;  // too far for this gun
         if (p.react <= 0 && std::fabs(wrapAngle(trueA - na)) < 0.1f) in.fire = true;
+        if (d < kMeleeRange * 0.9f && std::fabs(q.z - p.z) < 1.0f && p.react <= 0) in.melee = true;  // up close: punch
+        if (p.grenades > 0 && d > 6 && d < 16 && p.react <= 0 && rng_.uni(0, 1) < dt * 0.15f) {
+            // lob it: the angle that carries a throw this far
+            float th = 0.5f * std::asin(std::min(1.0f, gravity * d / (kGrenadeSpeed * kGrenadeSpeed)));
+            in.pitch = th;
+            in.grenade = true;
+        }
         return;
     }
 
@@ -1132,6 +1269,14 @@ std::string World::snapshot() const {
             std::snprintf(buf, sizeof buf, "C %d %.1f\n", p.id, p.helperCool);
             s += buf;
         }
+    for (auto& p : players) {
+        std::snprintf(buf, sizeof buf, "M %d %.2f %d\n", p.id, p.meleeT, p.grenades);
+        s += buf;
+    }
+    for (auto& g : grenades) {
+        std::snprintf(buf, sizeof buf, "G %.2f %.2f %.2f %.2f %d\n", g.x, g.y, g.z, g.fuse, g.owner);
+        s += buf;
+    }
     for (auto& f : feed) {
         std::snprintf(buf, sizeof buf, "F %.2f ", f.ttl);
         s += buf + f.text + "\n";
@@ -1224,6 +1369,22 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 float cool = 0;
                 in >> id >> cool;
                 if (id >= 0 && size_t(id) < players.size()) players[size_t(id)].helperCool = cool;
+                break;
+            }
+            case 'M': {
+                int id = -1, n = 0;
+                float t = 0;
+                in >> id >> t >> n;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size()) {
+                    players[size_t(id)].meleeT = t;
+                    players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);
+                }
+                break;
+            }
+            case 'G': {
+                Grenade g;
+                in >> g.x >> g.y >> g.z >> g.fuse >> g.owner;
+                if (!in.fail() && grenades.size() < 64) grenades.push_back(g);
                 break;
             }
             case 'F': {

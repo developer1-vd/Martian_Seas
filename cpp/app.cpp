@@ -525,6 +525,8 @@ Input readInput(Look& look, bool captured) {
     in.glide = IsKeyPressed(KEY_G) || touch::pressed(touch::WING);
     in.use = IsKeyPressed(KEY_F) || touch::pressed(touch::USE);
     in.helper = IsKeyPressed(KEY_B) || touch::pressed(touch::ROVER);
+    in.melee = (captured && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) || IsKeyPressed(KEY_X) || touch::pressed(touch::MELEE);
+    in.grenade = IsKeyPressed(KEY_Z) || touch::pressed(touch::GRENADE);
     return in;
 }
 
@@ -821,6 +823,15 @@ struct Hud {
             gfx.text(nm, x + 12, y + 34, ns, on ? kText : fade(kText, 0.7f), true);
             std::string ammo = me.ammo[g] < 0 ? "\xE2\x88\x9E" : std::to_string(me.ammo[g]);  // U+221E infinity
             gfx.text(ammo, x + sw - 12 - gfx.textWidth(ammo, 24, true), y + sh - 30, 24, on ? gc : kDim, true);
+        }
+        // grenades: a dot for each one carried, above the gun bar
+        float gx = RW() - 44 - 190, gy = y0 - 54;
+        slant(gx, gy, 190, 34, kPanel, 8);
+        gfx.text(tr("GRENADES"), gx + 14, gy + 8, 16, kDim, true);
+        for (int i = 0; i < World::kMaxGrenades; ++i) {
+            Vector2 c{(gx + 128 + i * 20) * K(), (gy + 17) * K()};
+            if (i < me.grenades) DrawCircleV(c, 7 * K(), Color{150, 190, 90, 255});
+            else DrawCircleLinesV(c, 7 * K(), fade(kDim, 0.6f));
         }
     }
 
@@ -1678,9 +1689,12 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                           std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
-                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0;
+                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
+                            is >> mel >> gren;  // older clients send neither
+                            if (mel == 1) r.input.melee = true;
+                            if (gren == 1) r.input.grenade = true;
                             r.input.fire = f != 0;
                             r.input.pitch = pitch;
                             r.input.up = up;
@@ -1748,7 +1762,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                 if (r.conn.playerId >= 0) {
                     inputs[size_t(r.conn.playerId)] = r.input;
                     r.input.gun = -1;
-                    r.input.glide = r.input.use = r.input.helper = false;
+                    r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = false;
                 }
             w.step(dt, inputs);
 
@@ -1932,9 +1946,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             if (!look.set || (me->alive && !wasAlive)) { look.yaw = me->a; look.pitch = 0; look.set = true; }
             wasAlive = me->alive;
         }
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
-                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper));
+        char buf[176];
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade));
         conn.out += buf;
         netPump(conn);
         return true;

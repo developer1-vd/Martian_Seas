@@ -568,6 +568,11 @@ const Row kTable[] = {
     {"SHIELD", "ESCUDO", "BOUCLIER", "SCHILD", "ESCUDO", "ЩИТ"},
     {"SPEED", "VELOCIDAD", "VITESSE", "TEMPO", "VELOCIDADE", "СКОРОСТЬ"},
     {"M  close the map", "M  cerrar el mapa", "M  fermer la carte", "M  Karte schließen", "M  fechar o mapa", "M  закрыть карту"},
+    {"Melee", "Cuerpo a cuerpo", "Mêlée", "Nahkampf", "Corpo a corpo", "Ближний бой"},
+    {"Grenade", "Granada", "Grenade", "Granate", "Granada", "Граната"},
+    {"GRENADES", "GRANADAS", "GRENADES", "GRANATEN", "GRANADAS", "ГРАНАТЫ"},
+    {"{0} knocked out {1}", "{0} noqueó a {1}", "{0} a assommé {1}", "{0} hat {1} umgehauen", "{0} nocauteou {1}", "{0} вырубил {1}"},
+    {"{0} blew up {1}", "{0} hizo volar a {1}", "{0} a fait sauter {1}", "{0} hat {1} gesprengt", "{0} explodiu {1}", "{0} подорвал {1}"},
     {"often", "a menudo", "souvent", "oft", "frequentemente", "часто"},
 };
 

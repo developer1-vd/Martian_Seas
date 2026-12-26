@@ -27,4 +27,5 @@ private:
     float lastFlash_ = 0, lastHurt_ = 0;
     float deadT_ = -1;
     float glide_ = 0;
+    float melee_ = 0;
 };

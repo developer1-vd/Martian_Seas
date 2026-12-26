@@ -92,6 +92,8 @@ Spot spot(Button b) {
         case LAUNCH: return {W / 2, 760, 70, "Launch", !s.space && s.lander};
         case BRAKE: return {W - 420, 905, 72, "Brake", s.space};
         case BOOST: return {W - 230, 800, 100, "Boost", s.space};
+        case MELEE: return {W - 90, 950, 52, "Melee", !s.space && !s.explore};
+        case GRENADE: return {W - 560, 800, 52, "Grenade", !s.space && !s.explore};
         default: return {0, 0, 0, "", false};
     }
 }

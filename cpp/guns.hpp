@@ -23,8 +23,10 @@ enum Gun : int {
     GUN_OWNER,      // owner only
     GUN_COUNT
 };
-// Not a gun: what kill() is told when a rover bot made the kill.
+// Not guns: what kill() is told when a rover bot, a melee hit or a grenade made the kill.
 constexpr int GUN_HELPER = 100;
+constexpr int GUN_MELEE = 101;
+constexpr int GUN_GRENADE = 102;
 
 
 struct GunInfo {

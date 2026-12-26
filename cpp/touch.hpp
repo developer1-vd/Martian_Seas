@@ -33,7 +33,7 @@ struct Scene {
 void gameFrame(const Scene& s);
 
 enum Button {
-    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, BUTTON_COUNT
+    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, MELEE, GRENADE, BUTTON_COUNT
 };
 bool held(Button b);
 bool pressed(Button b);   // went down this frame
