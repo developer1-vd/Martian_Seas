@@ -30,6 +30,8 @@ struct AstroPose {
     bool seated = false;
     bool driving = false;  // hands on the controls
     Color team{230, 120, 50, 255};
+    Color suit{255, 255, 255, 255};  // multiplies the white suit (shop suits)
+    float suitShine = 0.3f;
     int gun = GUN_BOB;
     bool showGun = true;
     float time = 0;

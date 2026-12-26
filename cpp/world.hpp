@@ -105,6 +105,8 @@ struct Player {
     float meleeT = 0;      // > 0 while a melee swing plays
     float meleeCool = 0, throwCool = 0;
     int grenades = 0;      // grenades carried
+    int suit = 0;          // the suit worn (shop.hpp: 0 plain)
+    int kitGun = -1;       // a gun bought in the shop: every life starts with it
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
@@ -235,6 +237,9 @@ public:
     bool over() const { return overTimer > 0; }
     int foundCount() const;
     void addFeed(const std::string& s, float ttl = 5) { feed.push_back({s, ttl}); while (feed.size() > 4) feed.pop_front(); }
+
+    // What a player bought in the shop: their suit and the gun every life starts with.
+    void setKit(int id, int suit, int gun);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);

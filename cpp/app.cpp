@@ -32,6 +32,7 @@
 #include "scene.hpp"
 #include "space.hpp"
 #include "world.hpp"
+#include "shop.hpp"
 
 namespace {
 
@@ -410,6 +411,8 @@ struct Profile {
         guest = true;
         onlineAcct = false;
         pending = Stats();
+        wallet = Stats();
+        walletFor.clear();
     }
 
     // Only the owner's account, logged in on this computer or online, gets the Owner Gun.
@@ -427,17 +430,59 @@ struct Profile {
     }
     Stats pending;  // earned since the last save
 
+    // The account's saved stats as last read (for the shop: coins, what you own and
+    // wear), not counting pending. Read again whenever the account changes.
+    Stats wallet;
+    std::string walletFor;  // the account it was read for ("" = not read)
+    std::string who() const { return (onlineAcct ? "online:" : "local:") + name; }
+    bool loadWallet(std::string& err) {
+        if (guest) return false;
+        save();
+        Stats s;
+        if (onlineAcct) {
+            if (!online.fetchStats(s, err)) return false;
+        } else {
+            const Account* a = store.get(name);
+            if (!a) { err = tr("Could not read your account."); return false; }
+            s = a->stats;
+        }
+        wallet = s;
+        walletFor = who();
+        return true;
+    }
+    bool walletReady() const { return !guest && walletFor == who(); }
+    long coins() const { return wallet.balance() + pending.coins - pending.spent; }
+    bool owns(const std::string& id) const { return wallet.owned.count(id) || pending.owned.count(id); }
+    std::string skin() const { std::string s = pending.skin.empty() ? wallet.skin : pending.skin; return s == "-" ? "" : s; }
+    std::string weapon() const { std::string s = pending.weapon.empty() ? wallet.weapon : pending.weapon; return s == "-" ? "" : s; }
+
     void save() {
         if (guest) { pending = Stats(); return; }
         if (onlineAcct) {  // sent in the background
+            if (walletReady()) addStatsTo(wallet, pending);
             online.queueStats(pending);
             pending = Stats();
             return;
         }
-        bool any = pending.kills || pending.deaths || pending.matches || pending.wins || pending.playSeconds > 0 ||
-                   !pending.landmarks.empty() || !pending.planets.empty();
         std::string err;
-        if (any && store.addStats(name, pending, err)) pending = Stats();
+        if (!statsEmpty(pending) && store.addStats(name, pending, err)) {
+            if (walletReady()) addStatsTo(wallet, pending);
+            pending = Stats();
+        }
+    }
+
+    // Coins for the shop, earned by playing (guests earn none: nothing is kept).
+    static constexpr long kCoinsKill = 10, kCoinsMatch = 15, kCoinsWin = 50, kCoinsFind = 20, kCoinsMinute = 1;
+    float coinClock = 0;
+    std::set<std::string> rewarded;  // discoveries already paid for this session
+    void earn(long c) { if (!guest) pending.coins += c; }
+    void played(float dt) {
+        pending.playSeconds += dt;
+        coinClock += dt;
+        while (coinClock >= 60) { coinClock -= 60; earn(kCoinsMinute); }
+    }
+    void discovered(const std::string& what) {
+        if (rewarded.insert(what).second) earn(kCoinsFind);
     }
 };
 
@@ -450,13 +495,15 @@ struct MatchTracker {
         const Player& me = w.players[size_t(myId)];
         if (me.kills < lastKills || me.deaths < lastDeaths) lastKills = lastDeaths = 0;  // new match
         prof.pending.kills += me.kills - lastKills;
+        prof.earn(Profile::kCoinsKill * (me.kills - lastKills));
         prof.pending.deaths += me.deaths - lastDeaths;
         lastKills = me.kills;
         lastDeaths = me.deaths;
         bool over = w.over();
         if (over && !wasOver) {
             prof.pending.matches++;
-            if (w.winnerId == myId || (w.mode == Mode::TDM && w.winnerTeam == me.team)) prof.pending.wins++;
+            prof.earn(Profile::kCoinsMatch);
+            if (w.winnerId == myId || (w.mode == Mode::TDM && w.winnerTeam == me.team)) prof.pending.wins++, prof.earn(Profile::kCoinsWin);
             prof.save();
         }
         wasOver = over;
@@ -1580,6 +1627,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     }
     w.doomRate = settings.doom;
     w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
+    if (!prof.guest) {  // the suit you bought, and the gun you start with
+        std::string err;
+        if (!prof.walletReady()) prof.loadWallet(err);
+        w.setKit(0, suitNumber(prof.skin()), mode == Mode::Explore ? -1 : kitGunOf(prof.weapon()));
+    }
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
@@ -1704,6 +1756,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             if (helper) r.input.helper = true;
                             if (g >= 0) r.input.gun = g;
                             r.input.useAngle = true;
+                        } else if (line.rfind("KIT ", 0) == 0 && r.conn.playerId >= 0) {  // shop suit and gun
+                            std::istringstream is(line.substr(4));
+                            int suit = 0, gun = -1;
+                            is >> suit >> gun;
+                            w.setKit(r.conn.playerId, suit, w.mode == Mode::Explore ? -1 : gun);
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                             std::string text = cleanChat(line.substr(4));
                             double now = GetTime();
@@ -1767,9 +1824,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             w.step(dt, inputs);
 
             // --- account stats
-            prof.pending.playSeconds += dt;
+            prof.played(dt);
             if (mode == Mode::Explore) {
-                for (auto& l : w.landmarks) if (l.found) prof.pending.landmarks.insert(l.name);
+                for (auto& l : w.landmarks) if (l.found) prof.pending.landmarks.insert(l.name), prof.discovered("l:" + l.name);
             } else {
                 tracker.update(w, 0, prof);
             }
@@ -1852,6 +1909,11 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     conn.fd = netConnect(host, port, err);
     if (conn.fd < 0) { Menu::tell(trf("Could not connect: {0}", {err})); return Next::Menu; }
     conn.out = "JOIN " + sanitizeName(prof.name) + "\n";
+    if (!prof.guest) {  // what you bought in the shop (older hosts ignore it)
+        std::string err;
+        if (!prof.walletReady()) prof.loadWallet(err);
+        conn.out += "KIT " + std::to_string(suitNumber(prof.skin())) + " " + std::to_string(kitGunOf(prof.weapon())) + "\n";
+    }
 
     int myId = -1;
     uint32_t seed = 0;
@@ -1940,7 +2002,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             keep.pitch = in.pitch;
             in = keep;
         }
-        prof.pending.playSeconds += dt;
+        prof.played(dt);
         if (haveSnap) tracker.update(w, myId, prof);
         if (me && haveSnap) {
             if (!look.set || (me->alive && !wasAlive)) { look.yaw = me->a; look.pitch = 0; look.set = true; }
@@ -2053,8 +2115,8 @@ Next runSpace(Profile& prof, bool fresh = false) {
         in.assist = !IsKeyDown(KEY_LEFT_ALT);
         s.update(dt, in);
         if (s.marsGone) gTrip.marsGone = true;
-        prof.pending.playSeconds += dt;
-        for (auto& n : s.foundNames()) prof.pending.planets.insert(n);
+        prof.played(dt);
+        for (auto& n : s.foundNames()) prof.pending.planets.insert(n), prof.discovered("p:" + n);
         if (s.landed) {
             const Body& b = s.bodies()[size_t(std::max(0, s.landedOn))];
             Where wh;
@@ -2132,7 +2194,8 @@ void showStats(const std::string& who, const Stats& s) {
     Menu::show({trf("Stats for {0}", {who}), row("Matches played", std::to_string(s.matches)), row("Matches won", std::to_string(s.wins)),
                 row("Kills", std::to_string(s.kills)), row("Deaths", std::to_string(s.deaths)), row("Kill/death ratio", kd),
                 row("Landmarks found", std::to_string(s.landmarks.size()) + " / 8"),
-                row("Worlds visited", std::to_string(s.planets.size())), row("Time played", playTime(s.playSeconds))});
+                row("Worlds visited", std::to_string(s.planets.size())), row("Time played", playTime(s.playSeconds)),
+                row("Coins", std::to_string(s.balance()) + "   (" + std::to_string(s.owned.size()) + " " + tr("items owned") + ")")});
 }
 
 // Adds the stats of an account on this computer to the online account, once.
@@ -2160,6 +2223,176 @@ void importLocalStats(Profile& prof, std::string localName) {
     makeDirs(dataDir());
     std::ofstream(importedPath(), std::ios::app) << mark << "\n";
     Menu::tell(trf("Added the stats of {0} to your online account.", {a->name}));
+}
+
+// ---------------------------------------------------------------------------
+// The shop: suits and a gun to start every life with, for coins earned by
+// playing. Bought items are part of the account, so they are saved where the
+// account is: on this computer, or on the online server.
+// ---------------------------------------------------------------------------
+// A little astronaut in a suit colour, for the shop's cards.
+void suitIcon(float cx, float cy, float s, Color suit, Color visor) {
+    float k = K();
+    auto circ = [&](float x, float y, float r, Color c) { DrawCircleV({(cx + x * s) * k, (cy + y * s) * k}, r * s * k, c); };
+    auto box = [&](float x, float y, float w, float h, float r, Color c) {
+        DrawRectangleRounded({(cx + x * s) * k, (cy + y * s) * k, w * s * k, h * s * k}, r, 8, c);
+    };
+    Color shade{(unsigned char)(suit.r * 0.72f), (unsigned char)(suit.g * 0.72f), (unsigned char)(suit.b * 0.72f), 255};
+    box(-0.62f, -0.05f, 0.26f, 0.62f, 0.5f, shade);  // backpack edges
+    box(0.36f, -0.05f, 0.26f, 0.62f, 0.5f, shade);
+    box(-0.44f, 0.05f, 0.88f, 0.78f, 0.35f, suit);   // body
+    box(-0.40f, 0.74f, 0.34f, 0.5f, 0.4f, suit);     // legs
+    box(0.06f, 0.74f, 0.34f, 0.5f, 0.4f, suit);
+    box(-0.42f, 1.12f, 0.38f, 0.16f, 0.5f, shade);   // boots
+    box(0.04f, 1.12f, 0.38f, 0.16f, 0.5f, shade);
+    circ(0, -0.36f, 0.46f, suit);                    // helmet
+    box(-0.30f, -0.56f, 0.60f, 0.34f, 0.6f, visor);  // visor
+    box(-0.20f, -0.50f, 0.16f, 0.07f, 1.0f, {255, 255, 255, 120});
+    box(-0.16f, 0.22f, 0.32f, 0.2f, 0.3f, {230, 120, 50, 255});  // chest panel
+}
+
+void shopMenu(Profile& prof) {
+    if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
+    if (!prof.walletReady()) {
+        Menu::busy(tr("Loading your coins..."));
+        std::string err;
+        if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
+    }
+    int tab = 0, sel = 0;
+    std::string note;
+    double noteAt = -10;
+    EnableCursor();
+    freshFrame();
+    gBack->start = true;  // no big logo behind the shop
+    struct Restore { ~Restore() { gBack->start = false; } } restore;
+    while (!closing()) {
+        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab ^= 1; sel = 0; }
+        // the items on this tab: the default first, then the shop's
+        std::vector<int> items = {-1};
+        for (int i = 0; i < kShopCount; ++i) if ((kShop[i].kind == SHOP_SUIT) == (tab == 0)) items.push_back(i);
+        int n = int(items.size());
+        sel = std::clamp(sel, 0, n - 1);
+        const int cols = 3;
+        bool act = false;
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) sel = std::min(n - 1, sel + 1);
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) sel = std::max(0, sel - 1);
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(n - 1, sel + cols);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - cols);
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE)) act = true;
+
+        gBack->draw();
+        rect(0, 0, RW(), 1080, {5, 3, 8, 150});
+        gfx.text(tr("SHOP"), 90, 120, 56, kGold, true);
+        // coins
+        std::string coins = std::to_string(prof.coins());
+        float cw = gfx.textWidth(coins, 40, true);
+        float cx = RW() - 110 - cw;
+        DrawCircleV({(cx - 34) * K(), 148 * K()}, 18 * K(), {240, 196, 70, 255});
+        DrawCircleV({(cx - 34) * K(), 148 * K()}, 11 * K(), {200, 150, 40, 255});
+        gfx.text(coins, cx, 126, 40, kGold, true);
+        gfx.text(tr("coins"), cx - 64 - gfx.textWidth(tr("coins"), 24), 138, 24, kDim);
+        // tabs
+        const char* tabs[2] = {"Suits", "Weapons"};
+        float tx = 90;
+        for (int t = 0; t < 2; ++t) {
+            std::string label = tr(tabs[t]);
+            float w = gfx.textWidth(label, 30, true) + 60;
+            bool on = t == tab;
+            bool hover = mouseIn(tx, 210, w, 54);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
+            Hud::slant(tx, 210, w, 54, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
+            gfx.text(label, tx + 30, 222, 30, on ? Color{20, 14, 10, 255} : kText, true);
+            tx += w + 16;
+        }
+        gfx.text(tr("Tab: switch"), tx + 10, 228, 22, kDim);
+
+        // cards
+        const float x0 = 90, y0 = 300, cwd = 330, ch = 210, gap = 22;
+        std::string wearing = tab == 0 ? prof.skin() : prof.weapon();
+        for (int i = 0; i < n; ++i) {
+            float x = x0 + (i % cols) * (cwd + gap), y = y0 + (i / cols) * (ch + gap);
+            if (y + ch > 1080 - 40) break;
+            const ShopItem* it = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
+            std::string id = it ? it->id : "";
+            bool owned = !it || prof.owns(id), worn = id == wearing;
+            bool hover = mouseIn(x, y, cwd, ch);
+            if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { sel = i; act = true; }
+            bool on = i == sel;
+            rect(x, y, cwd, ch, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(x, y, cwd, ch, worn ? Color{120, 220, 120, 255} : on ? kGold : Color{70, 60, 70, 255}, on || worn ? 3 : 1.5f);
+            if (tab == 0) {
+                Color c = it ? Color{it->r, it->g, it->b, 255} : Color{236, 234, 228, 255};
+                suitIcon(x + 80, y + 92, 72, c, {30, 40, 60, 255});
+                if (it && it->shine > 0.5f)  // a glint for the shiny ones
+                    DrawCircleV({(x + 62) * K(), (y + 56) * K()}, 5 * K(), {255, 255, 255, 200});
+            } else {
+                int g = it ? it->gun : GUN_BOB;
+                Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255};
+                rect(x + 26, y + 70, 110, 30, gc);
+                rect(x + 26, y + 96, 30, 44, fade(gc, 0.8f));
+                rect(x + 136, y + 78, 40, 14, fade(gc, 0.7f));
+                gfx.text(std::to_string(kGuns[g].damage), x + 26, y + 150, 22, kDim);
+                gfx.text(tr("damage"), x + 26 + gfx.textWidth(std::to_string(kGuns[g].damage), 22) + 8, y + 150, 22, kDim);
+            }
+            float tx2 = tab == 0 ? x + 160 : x + 196;
+            std::string name = it ? (tab == 0 ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name)))
+                                  : std::string(tr(tab == 0 ? "Plain suit" : "Bob Gun"));
+            gfx.text(name, x + 20, y + 14, fitSize(name, 26, cwd - 40, true), kText, true);
+            std::string state = worn ? tr("EQUIPPED") : owned ? tr("OWNED") : "";
+            if (!state.empty()) gfx.text(state, tx2, y + 70, 22, worn ? Color{120, 220, 120, 255} : kDim, true);
+            if (!owned) {
+                std::string price = std::to_string(it->price);
+                DrawCircleV({(tx2 + 10) * K(), (y + 84) * K()}, 11 * K(), {240, 196, 70, 255});
+                gfx.text(price, tx2 + 28, y + 70, 28, prof.coins() >= it->price ? kGold : Color{200, 90, 80, 255}, true);
+            }
+            if (!it && tab == 1) gfx.text(tr("no gun bought"), tx2, y + 110, 20, kDim);
+        }
+        // what Enter does
+        {
+            const ShopItem* it = items[size_t(sel)] >= 0 ? &kShop[items[size_t(sel)]] : nullptr;
+            std::string id = it ? it->id : "";
+            bool owned = !it || prof.owns(id);
+            std::string hint = id == wearing ? "" : owned ? tr(tab == 0 ? "Enter: wear it" : "Enter: start with it")
+                                                          : trf("Enter: buy for {0} coins", {std::to_string(it->price)});
+            gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 26), 230, 26, kText);
+            if (act) {
+                if (!owned) {
+                    if (prof.coins() < it->price) {
+                        note = trf("You need {0} more coins. Earn them by playing.", {std::to_string(it->price - prof.coins())});
+                    } else {
+                        prof.pending.spent += it->price;
+                        prof.pending.owned.insert(id);
+                        (tab == 0 ? prof.pending.skin : prof.pending.weapon) = id;
+                        prof.save();
+                        note = trf("Bought {0}!", {tab == 0 ? std::string(tr(it->name)) : std::string(tr(kGuns[it->gun].name))});
+                    }
+                    noteAt = GetTime();
+                } else if (id != wearing) {
+                    (tab == 0 ? prof.pending.skin : prof.pending.weapon) = id.empty() ? "-" : id;
+                    prof.save();
+                }
+            }
+        }
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 30, true) + 60;
+            rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
+            gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 30, kGold, true);
+        }
+        gfx.text(tr("Earn coins: 10 a knockout, 15 a match, 50 a win, 20 a discovery, 1 a minute"), 90, 1080 - 80, 22, kDim);
+        {  // a Back button, for the mouse and touch screens
+            std::string b = tr("Back");
+            float bw = gfx.textWidth(b, 28, true) + 60, bx = RW() - 90 - bw, by = 1080 - 100;
+            bool hover = mouseIn(bx, by, bw, 56);
+            rect(bx, by, bw, 56, hover ? Color{60, 44, 30, 230} : Color{14, 11, 16, 215});
+            frame(bx, by, bw, 56, hover ? kGold : Color{70, 60, 70, 255});
+            gfx.text(b, bx + 30, by + 12, 28, hover ? kGold : kText, true);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { EndDrawing(); break; }
+        }
+        EndDrawing();
+    }
+    prof.save();
 }
 
 // ---------------------------------------------------------------------------
@@ -2619,6 +2852,88 @@ bool onlineAccountMenu(Profile& prof) {
     }
 }
 
+// Moves the account on this computer to the online server: makes (or logs in
+// to) an online account, adds everything the local one has (stats, coins, what
+// was bought in the shop), then switches to it. Returns true once switched.
+bool moveToCloud(Profile& prof) {
+    OnlineServer server = loadOnlineServer();
+    if (!server.on()) {
+        Menu::show({tr("No online server is set"), tr("Settings -> Online server: enter the address of a Nakama server first.")});
+        return false;
+    }
+    std::string localName = prof.name, err;
+    int how = Menu::choose(trf("Move {0} to {1}", {localName, server.label()}),
+                           {trf("Make an online account called {0}", {localName}), tr("Add it to an online account I already have"), tr("Back")}, 0,
+                           {tr("everything moves: stats, coins, suits and guns"), tr("its stats and coins are added to that account"), ""});
+    if (how < 0 || how == 2) return false;
+    std::string pw;
+    if (!Menu::ask(trf("Password of {0} on this computer", {localName}), pw, true)) return false;
+    if (!prof.store.login(localName, pw, err)) { Menu::tell(err); return false; }
+    prof.save();
+    const Account* a = prof.store.get(localName);
+    if (!a) { Menu::tell(tr("Could not read your account.")); return false; }
+    Stats carry = a->stats;
+
+    std::string onName = localName, onPw;
+    if (how == 0) {
+        std::string again;
+        if (Menu::choose(tr("Use the same password online?"), {tr("Yes"), tr("No, pick a new one")}) == 0) onPw = pw;
+        else {
+            if (!Menu::ask(tr("Password (at least 8 characters)"), onPw, true) || !Menu::ask(tr("Type the password again"), again, true)) return false;
+            if (onPw != again) { Menu::tell(tr("The passwords did not match.")); return false; }
+        }
+    } else {
+        if (!Menu::ask(tr("Online account name"), onName) || !Menu::ask(tr("Password"), onPw, true)) return false;
+    }
+    Menu::busy(trf("Connecting to {0}...", {server.label()}));
+    Online::Result r = how == 0 ? prof.online.create(server, onName, onPw, err) : prof.online.login(server, onName, onPw, err);
+    if (r != Online::OK) {
+        if (how == 0 && onPw.size() < 8 && r == Online::REFUSED)
+            err += "  " + std::string(tr("Online passwords need at least 8 characters: pick a new one."));
+        Menu::tell(err);
+        prof.online.logout();
+        return false;
+    }
+    // add the local account to it, once
+    std::string lname = a->name;
+    for (auto& ch : lname) ch = char(std::tolower((unsigned char)ch));
+    std::string mark = prof.online.serverLabel() + "\t" + prof.online.username() + "\t" + lname;
+    bool already = false;
+    {
+        std::ifstream in(importedPath());
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == mark) already = true;
+        }
+    }
+    if (!already) {
+        prof.online.queueStats(carry);
+        makeDirs(dataDir());
+        std::ofstream(importedPath(), std::ios::app) << mark << "\n";
+    }
+    bool stay = loginRemembered(prof);
+    prof.name = prof.online.displayName();
+    prof.guest = false;
+    prof.onlineAcct = true;
+    prof.pending = Stats();
+    prof.walletFor.clear();
+    if (stay) rememberLogin(prof);
+    Menu::busy(tr("Saving..."));
+    std::string werr;
+    prof.loadWallet(werr);  // waits for the stats just sent to be counted
+    int keep = Menu::choose(trf("{0} is now online. Keep the copy on this computer?", {prof.name}),
+                            {tr("Delete it from this computer"), tr("Keep it")}, 0,
+                            {tr("it lives on the server now"), tr("as a backup; it won't be added twice")});
+    if (keep == 0) {
+        if (prof.store.remove(localName, pw, err)) Menu::tell(trf("Moved {0} to {1}.", {localName, prof.online.serverLabel()}));
+        else Menu::tell(err);
+    } else {
+        Menu::tell(trf("Moved {0} to {1}.", {localName, prof.online.serverLabel()}));
+    }
+    return true;
+}
+
 // Returns false when the player logged out (or deleted the account).
 bool accountMenu(Profile& prof) {
     if (prof.guest) {
@@ -2629,10 +2944,16 @@ bool accountMenu(Profile& prof) {
     for (;;) {
         bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"),
-                                                               opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Back")});
-        if (c < 0 || c == 6) return true;
+                                                               opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"),
+                                                               tr("Move to the cloud"), tr("Back")},
+                             0, {"", "", "", "", "", "", tr("keep it on the online server, for every computer"), ""});
+        if (c < 0 || c == 7) return true;
         if (c == 4) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
         if (c == 5) { exportLocalAccount(prof); continue; }
+        if (c == 6) {
+            if (moveToCloud(prof)) return true;
+            continue;
+        }
         std::string err;
         if (c == 0) {
             prof.save();
@@ -2736,7 +3057,7 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Account, Settings, Language, Quit };
+enum class Start { FFA, TDM, LMS, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
 
 struct StartTile {
     std::string title, sub;
@@ -2755,7 +3076,9 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
         {tr("EXPLORE"),
          {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
-          {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}}}},
+          {tr("Explore Space"), tr("planets, moons, a black hole"), Start::Space, {150, 120, 240, 255}},
+          {tr("Shop"), prof.guest ? std::string(tr("suits and guns: log in first")) : std::string(tr("suits and guns for coins")), Start::Shop,
+           {240, 196, 70, 255}}}},
         {"",
          {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.name}),
            Start::Account, {100, 225, 120, 255}},
@@ -2942,6 +3265,10 @@ int runGame(const std::string& ownerAccount) {
                         if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
                         break;
                     case Start::Space: next = runSpace(prof, true); break;
+                    case Start::Shop:
+                        if (prof.guest) welcome(prof);
+                        if (!prof.guest) shopMenu(prof);
+                        break;
                     case Start::Account:
                         if (prof.guest) welcome(prof);
                         else if (!accountMenu(prof)) prof.becomeGuest();

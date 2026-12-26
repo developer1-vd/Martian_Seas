@@ -55,7 +55,9 @@ services:
     depends_on:
       - nakama
     environment:
-      MARTIAN_SEAS_DOMAIN: ${MARTIAN_SEAS_DOMAIN:?set MARTIAN_SEAS_DOMAIN in .env (see public.env.example)}
+      # set in .env (see public.env.example). Not required here, or the home
+      # server (without --profile public) would not start either.
+      MARTIAN_SEAS_DOMAIN: ${MARTIAN_SEAS_DOMAIN:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data

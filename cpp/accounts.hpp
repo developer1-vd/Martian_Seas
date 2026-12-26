@@ -10,6 +10,12 @@ struct Stats {
     double playSeconds = 0;
     std::set<std::string> landmarks;  // Explore Mars discoveries
     std::set<std::string> planets;    // Explore Space discoveries
+    // The shop: coins earned by playing and spent on items (the balance is
+    // coins - spent), what you own, and what you wear and carry ("" = default).
+    long coins = 0, spent = 0;
+    std::set<std::string> owned;
+    std::string skin, weapon;  // in a stats change: set when chosen, else empty
+    long balance() const { return coins - spent; }
 };
 
 struct Account {

@@ -398,6 +398,15 @@ session token (with the server in `server/` it lasts 30 days; after that
 you type the password once more). Turn it off with Account → *Stay logged in*, or log
 out. The saved login is `autologin.txt` in the accounts folder.
 
+### Moving an account to the cloud
+
+An account kept on this computer can move to the online server, so it works
+on every computer: **Account -> Move to the cloud** (set **Settings -> Online
+server** first). Make a new online account with the same name, or add it to
+an online account you already have. Everything moves with it: stats,
+discoveries, coins, and the suits and guns bought in the shop. Then keep the
+copy on this computer as a backup (it is never added twice) or delete it.
+
 ### Moving an account to another computer
 
 Account → **Export to a file** saves `MartianSeas-<name>.msacct` in your
@@ -505,6 +514,25 @@ the server yet, or ports 80 and 443 aren't reaching it, so Caddy couldn't get
 a certificate: `docker compose logs caddy` says why. A server with a
 certificate from your own certificate authority works too: start the game with
 `MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
+
+## The shop
+
+**Shop** on the start screen sells suits and a gun to start every life with,
+for coins you earn by playing: 10 a knockout, 15 a match, 50 more for a win,
+20 for each landmark or world you discover and 1 a minute. There is no real
+money in it. Coins and what you own and wear are part of your account, so
+they are saved where the account is: on this computer, or on the online
+(Nakama) server (in the account's `stats/profile` storage object). Guests
+earn nothing, since nothing of theirs is kept.
+
+- **Suits**: eight colours and finishes, from Dune Tan to Chrome. Others see
+  your suit in multiplayer, and bots wear them too.
+- **Weapons**: the gun you start each life with (and a crate's worth of its
+  ammo), from the Dust Pistol to the Phobos Railgun. Not in Explore.
+
+The online server stores what the game sends, so a player who changes the
+game could give themselves coins. Shop items only change looks and the
+starting gun, which anyone can also find in crates.
 
 ## Languages
 

@@ -502,8 +502,9 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
     const AstroKit& K = kit[p.lod];
     float t = p.time;
     bool fine = p.fine;
-    Color tint = WHITE;
-    if (p.hurt > 0) tint = {255, 160, 150, 255};
+    Color tint = p.suit;
+    if (p.hurt > 0) tint = {(unsigned char)std::min(255, tint.r * 255 / 230), (unsigned char)(tint.g * 160 / 255), (unsigned char)(tint.b * 150 / 255), 255};
+    const float shine = p.suitShine;
 
     // ---- root: the whole body. Gliding lies it flat; dying topples it backwards ----
     Rig root{base};
@@ -538,18 +539,18 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
         const LegAngles& L = leg[s > 0 ? 1 : 0];
         Rig thigh = hip.child({0, 0, 0.095f * s}, {0, -p.legYaw * (p.gliding || p.seated ? 0.0f : 1.0f), 0})
                         .child({0, 0, 0}, {-(L.abd + roll * 0.0f) * s, 0, L.h + lean});
-        thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, 0.3f);
+        thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, shine);
         if (fine) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
         Rig shin = thigh.child({0, -kThigh, 0}, {0, 0, L.k});
-        shin.mesh(K.shin, tint, 0.3f);
+        shin.mesh(K.shin, tint, shine);
         Rig boot = shin.child({0, -kShin, 0}, {0, 0, L.a});
-        boot.mesh(K.boot, tint, 0.3f);
+        boot.mesh(K.boot, tint, shine);
         boot.ring({0.02f, -0.008f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
         if (fine) boot.soft({0.0f, -0.008f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
     }
 
     // ---- torso and backpack: one sculpted piece ----
-    hip.mesh(K.torso, tint, 0.3f);
+    hip.mesh(K.torso, tint, shine);
     hip.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);        // belt buckle
     hip.ring({0, 0.312f, 0}, {0.2f, 0.035f, 0.2f}, CHROME, {0, 0, 0}, 0, 0.9f);                 // helmet ring
     hip.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);    // chest display
@@ -607,10 +608,10 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             Matrix um, fm;
             armIK(S, fist[s > 0 ? 1 : 0], Vector3Normalize({-0.25f, -1.0f, 0.6f * s}), um, fm);
             Rig upper{MatrixMultiply(um, root.base)};
-            upper.mesh(K.upper, tint, 0.3f);
+            upper.mesh(K.upper, tint, shine);
             upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
             Rig lower{MatrixMultiply(fm, root.base)};
-            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
+            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, shine);
             if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
         }
@@ -641,10 +642,10 @@ void drawAstronaut(const AstroPose& p, Matrix base) {
             Vector3 rot = {-abd * s, 0, flex + lean};
             if (p.gliding) rot = {-1.45f * s, 0, 0.1f + 0.04f * std::sin(t * 6 + s)};  // spread wide to hold the wing
             Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
-            upper.mesh(K.upper, tint, 0.3f);
+            upper.mesh(K.upper, tint, shine);
             upper.ballHi({0, 0.02f, 0.012f * s}, {0.16f, 0.07f, 0.16f}, p.team, 0, 0.35f);  // shoulder pad
             Rig lower = upper.child({0, -0.21f, 0}, {0, 0, p.gliding ? 0.0f : elbow});
-            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, 0.3f);
+            lower.mesh(K.fore[s > 0 ? 1 : 0], tint, shine);
             if (fine && s < 0) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, p.gliding || p.air > 0.5f || p.dead >= 0);
         }

@@ -61,7 +61,9 @@ std::string statsJson(const Stats& s) {
     char nums[200];
     std::snprintf(nums, sizeof nums, "\"kills\":%ld,\"deaths\":%ld,\"matches\":%ld,\"wins\":%ld,\"play_seconds\":%.0f", s.kills,
                   s.deaths, s.matches, s.wins, s.playSeconds);
-    return std::string("{") + nums + ",\"landmarks\":" + list(s.landmarks) + ",\"planets\":" + list(s.planets) + "}";
+    return std::string("{") + nums + ",\"landmarks\":" + list(s.landmarks) + ",\"planets\":" + list(s.planets) +
+           ",\"coins\":" + std::to_string(s.coins) + ",\"spent\":" + std::to_string(s.spent) + ",\"owned\":" + list(s.owned) +
+           ",\"skin\":" + jsonQuote(s.skin) + ",\"weapon\":" + jsonQuote(s.weapon) + "}";
 }
 
 Stats statsFrom(const Json& j) {
@@ -73,6 +75,11 @@ Stats statsFrom(const Json& j) {
     s.playSeconds = j["play_seconds"].number();
     for (auto& n : j["landmarks"].arr) if (n.type == Json::String) s.landmarks.insert(n.str);
     for (auto& n : j["planets"].arr) if (n.type == Json::String) s.planets.insert(n.str);
+    s.coins = long(j["coins"].number());
+    s.spent = long(j["spent"].number());
+    for (auto& n : j["owned"].arr) if (n.type == Json::String) s.owned.insert(n.str);
+    if (j["skin"].type == Json::String) s.skin = j["skin"].str;
+    if (j["weapon"].type == Json::String) s.weapon = j["weapon"].str;
     return s;
 }
 
@@ -96,10 +103,17 @@ void addStatsTo(Stats& a, const Stats& b) {
     a.playSeconds += b.playSeconds;
     a.landmarks.insert(b.landmarks.begin(), b.landmarks.end());
     a.planets.insert(b.planets.begin(), b.planets.end());
+    a.coins += b.coins;
+    a.spent += b.spent;
+    a.owned.insert(b.owned.begin(), b.owned.end());
+    // what you wear and carry: the newest choice wins ("-" is the default)
+    if (!b.skin.empty()) a.skin = b.skin;
+    if (!b.weapon.empty()) a.weapon = b.weapon;
 }
 
 bool statsEmpty(const Stats& s) {
-    return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty();
+    return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty() &&
+           !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty();
 }
 
 // ---------------------------------------------------------------------------

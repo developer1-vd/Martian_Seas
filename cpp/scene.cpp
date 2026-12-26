@@ -1,6 +1,7 @@
 // The 3D scenes: the surface of Mars and Explore Space.
 #include "i18n.hpp"
 #include "scene.hpp"
+#include "shop.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -773,6 +774,11 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.gliding = p.gliding && p.alive;
         pose.thrusting = p.thrusting && p.alive;
         pose.team = teamColor(w, p);
+        if (p.suit > 0 && p.suit <= kSuitCount) {
+            const ShopItem& it = kShop[p.suit - 1];
+            pose.suit = {it.r, it.g, it.b, 255};
+            pose.suitShine = it.shine;
+        }
         pose.gun = p.gun;
         pose.hurt = p.hurt;
         pose.shield = p.shield;

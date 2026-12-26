@@ -1,5 +1,6 @@
 #include "i18n.hpp"
 #include "world.hpp"
+#include "shop.hpp"
 
 #include <algorithm>
 #include <array>
@@ -422,6 +423,7 @@ void World::setupPlayers(const std::string& humanName, bool ownerHere) {
         p.name = i == 0 ? humanName : botNames_[size_t(i - 1)];
         p.team = mode == Mode::TDM ? i % 2 : 0;
         p.owner = i == 0 && ownerHere;
+        if (i > 0 && r.range(0, 2) > 0) p.suit = r.range(1, kSuitCount);  // bots show off the shop's suits
         players.push_back(p);
     }
     newMatch();
@@ -553,7 +555,23 @@ void World::armPlayer(Player& p) {
     for (int g = 0; g < GUN_COUNT; ++g) p.ammo[g] = 0;
     p.ammo[GUN_BOB] = -1;
     p.gun = GUN_BOB;
+    if (p.kitGun >= 0 && p.kitGun < GUN_COUNT && kitGunAllowed(p.kitGun)) {  // bought in the shop
+        p.ammo[p.kitGun] = kGuns[p.kitGun].ammo;
+        p.gun = p.kitGun;
+    }
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
+}
+
+void World::setKit(int id, int suit, int gun) {
+    if (id < 0 || size_t(id) >= players.size()) return;
+    Player& p = players[size_t(id)];
+    p.suit = std::clamp(suit, 0, kSuitCount);
+    int was = p.kitGun;
+    p.kitGun = kitGunAllowed(gun) ? gun : -1;
+    if (p.alive && p.kitGun >= 0 && p.kitGun != was && !p.has(p.kitGun)) {  // the new gun right away
+        p.ammo[p.kitGun] = kGuns[p.kitGun].ammo;
+        if (!p.owner) p.gun = p.kitGun;
+    }
 }
 
 int World::rollCrate() {
@@ -1202,6 +1220,8 @@ int World::humanJoin(const std::string& name) {
         p.kills = p.deaths = 0;
         p.enemy = -1;
         p.path.clear();
+        p.suit = 0;  // their own, from a KIT line
+        p.kitGun = -1;
         addFeed(trf("{0} joined", {name}));
         return p.id;
     }
@@ -1215,6 +1235,7 @@ void World::humanLeave(int id) {
     leaveVehicle(p);
     helpers.erase(std::remove_if(helpers.begin(), helpers.end(), [&](const Helper& h) { return h.owner == id; }), helpers.end());
     p.helperCool = 0;
+    p.kitGun = -1;
     p.human = false;
     p.name = botNames_[size_t(id - 1) % botNames_.size()];
 }
@@ -1273,6 +1294,11 @@ std::string World::snapshot() const {
         std::snprintf(buf, sizeof buf, "M %d %.2f %d\n", p.id, p.meleeT, p.grenades);
         s += buf;
     }
+    for (auto& p : players)
+        if (p.suit) {
+            std::snprintf(buf, sizeof buf, "U %d %d\n", p.id, p.suit);
+            s += buf;
+        }
     for (auto& g : grenades) {
         std::snprintf(buf, sizeof buf, "G %.2f %.2f %.2f %.2f %d\n", g.x, g.y, g.z, g.fuse, g.owner);
         s += buf;
@@ -1379,6 +1405,12 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                     players[size_t(id)].meleeT = t;
                     players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);
                 }
+                break;
+            }
+            case 'U': {
+                int id = -1, suit = 0;
+                in >> id >> suit;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].suit = std::clamp(suit, 0, kSuitCount);
                 break;
             }
             case 'G': {

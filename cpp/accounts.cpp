@@ -218,6 +218,11 @@ void mergeStatsMax(Stats& into, const Stats& from) {
     into.playSeconds = std::max(into.playSeconds, from.playSeconds);
     into.landmarks.insert(from.landmarks.begin(), from.landmarks.end());
     into.planets.insert(from.planets.begin(), from.planets.end());
+    into.coins = std::max(into.coins, from.coins);
+    into.spent = std::max(into.spent, from.spent);
+    into.owned.insert(from.owned.begin(), from.owned.end());
+    if (into.skin.empty()) into.skin = from.skin;
+    if (into.weapon.empty()) into.weapon = from.weapon;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +247,8 @@ std::string writeAccountFile(const AccountFile& f) {
     out += std::string("stats\t") + nums + "\n";
     out += "landmarks\t" + joinSet(a.stats.landmarks) + "\n";
     out += "planets\t" + joinSet(a.stats.planets) + "\n";
+    out += "shop\t" + std::to_string(a.stats.coins) + "\t" + std::to_string(a.stats.spent) + "\t" + a.stats.skin + "\t" + a.stats.weapon + "\n";
+    out += "owned\t" + joinSet(a.stats.owned) + "\n";
     return out;
 }
 
@@ -278,6 +285,12 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
             haveStats = true;
         } else if (f[0] == "landmarks") a.stats.landmarks = splitSet(f[1]);
         else if (f[0] == "planets") a.stats.planets = splitSet(f[1]);
+        else if (f[0] == "shop") {
+            a.stats.coins = std::max(0L, std::atol(f[1].c_str()));
+            a.stats.spent = std::clamp(std::atol(f[2].c_str()), 0L, a.stats.coins);
+            a.stats.skin = f[3];
+            a.stats.weapon = f[4];
+        } else if (f[0] == "owned") a.stats.owned = splitSet(f[1]);
     }
     std::string nameErr;
     if (!magic || !haveStats || out.id.empty() || !validAccountName(out.account.name, nameErr) ||
@@ -312,6 +325,7 @@ Account* AccountStore::find(const std::string& name) {
 
 // One account per line, tab separated:
 // name salt hash kills deaths matches wins playSeconds landmarks planets
+//   coins spent owned skin weapon   (the shop: older files end before these)
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -324,7 +338,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(10);
+        f.resize(15);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -336,6 +350,11 @@ bool AccountStore::load(std::string& err) {
         a.stats.playSeconds = std::atof(f[7].c_str());
         a.stats.landmarks = splitSet(f[8]);
         a.stats.planets = splitSet(f[9]);
+        a.stats.coins = std::atol(f[10].c_str());
+        a.stats.spent = std::atol(f[11].c_str());
+        a.stats.owned = splitSet(f[12]);
+        a.stats.skin = f[13];
+        a.stats.weapon = f[14];
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -354,7 +373,8 @@ bool AccountStore::save(std::string& err) const {
             std::snprintf(nums, sizeof nums, "%ld\t%ld\t%ld\t%ld\t%.0f", a.stats.kills, a.stats.deaths, a.stats.matches,
                           a.stats.wins, a.stats.playSeconds);
             out << a.name << '\t' << a.salt << '\t' << a.hash << '\t' << nums << '\t' << joinSet(a.stats.landmarks) << '\t'
-                << joinSet(a.stats.planets) << '\n';
+                << joinSet(a.stats.planets) << '\t' << a.stats.coins << '\t' << a.stats.spent << '\t' << joinSet(a.stats.owned) << '\t'
+                << a.stats.skin << '\t' << a.stats.weapon << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -433,6 +453,11 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     a->stats.playSeconds += d.playSeconds;
     a->stats.landmarks.insert(d.landmarks.begin(), d.landmarks.end());
     a->stats.planets.insert(d.planets.begin(), d.planets.end());
+    a->stats.coins += d.coins;
+    a->stats.spent += d.spent;
+    a->stats.owned.insert(d.owned.begin(), d.owned.end());
+    if (!d.skin.empty()) a->stats.skin = d.skin;  // "-": back to the default
+    if (!d.weapon.empty()) a->stats.weapon = d.weapon;
     return save(err);
 }
 
