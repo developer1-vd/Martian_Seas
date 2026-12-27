@@ -578,6 +578,11 @@ is kept.
   you also start with; **Q** swaps to your best pistol and back. Pistols
   (Rover Sidearm, Dust Devil, Olympus Revolver, Flare Pistol) also turn up in
   crates. **Weapon skins** recolour every gun you hold.
+- **Early access** guns: seven new main guns (Deimos Burst Rifle, Cryo Beam,
+  Arc Thrower, Hellas Minigun, Valles Sniper, Olympus Rocket Launcher,
+  Graviton Mortar) and two pistols (Spark Pistol, Tharsis Hand Cannon). Until
+  they are released they cost 1 MarsGem a day, are not in weapon crates and
+  are not in Gun Game.
 - **Parts** (free): switch parts of your suit off and on: the gold visor,
   thrusters, chest gear, shoulder pads, antenna, helmet lamps, trim, badges
   and a design's own pieces.

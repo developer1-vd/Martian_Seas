@@ -17,6 +17,8 @@ inline bool battleMode(int m) { return m == 0 || m == 1 || m == 2 || m == 4 || m
 // Gun Game: every knockout moves you to the next gun; a knockout with the last one wins.
 inline constexpr int kGunLadder[] = {GUN_SIDEARM, GUN_DUST, GUN_SOL, GUN_SCATTER, GUN_REGOLITH, GUN_AUTOPISTOL, GUN_CUTTER,
                                      GUN_PLASMA, GUN_REVOLVER, GUN_ION, GUN_RAIL, GUN_PULSAR, GUN_FLARE, GUN_BLACKHOLE};
+// When the early-access guns are released, add them here, e.g. GUN_SPARK, GUN_BURST, GUN_CRYO, GUN_ARC,
+// GUN_MINIGUN, GUN_SNIPER, GUN_ROCKET, GUN_HANDCANNON, GUN_GRAVITON (by strength).
 constexpr int kGunLadderSize = int(sizeof(kGunLadder) / sizeof(kGunLadder[0]));
 
 // Where on Mars a match takes place. Each place shapes the ground differently.

@@ -740,7 +740,7 @@ void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
     float len = 0.35f + std::fmin(g.range, 60.0f) / 60.0f * 0.35f;  // longer reach, longer gun
     if (gun == GUN_SCATTER) len = 0.42f;
     if (small) {  // pistols: short, with a chunky grip
-        len = gun == GUN_REVOLVER ? 0.34f : 0.26f;
+        len = gun == GUN_REVOLVER ? 0.34f : gun == GUN_HANDCANNON ? 0.4f : 0.26f;
         r.box({0.0f, -0.08f, 0}, {0.065f, 0.16f, 0.05f}, dark, {0, 0, -0.3f});
         r.box({len * 0.4f, 0.02f, 0}, {len * 0.95f, 0.085f, 0.06f}, mid);
         r.box({len * 0.35f, 0.07f, 0}, {len * 0.7f, 0.016f, 0.04f}, col, {0, 0, 0}, glow);
@@ -748,6 +748,15 @@ void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
         if (gun == GUN_FLARE) r.cyl({len * 0.95f, 0.02f, 0}, {0.07f, 0.1f, 0.07f}, col, {0, 0, -PI / 2}, 0.5f);     // wide muzzle
         else r.cyl({len * 0.95f, 0.025f, 0}, {0.03f, 0.12f, 0.03f}, dark, {0, 0, -PI / 2});
         if (gun == GUN_AUTOPISTOL) r.box({0.02f, -0.2f, 0}, {0.04f, 0.12f, 0.035f}, dark, {0, 0, -0.3f});            // long magazine
+        if (gun == GUN_HANDCANNON) {  // a heavy barrel with a vented top
+            r.cyl({len * 0.7f, 0.03f, 0}, {0.07f, len * 0.75f, 0.07f}, dark, {0, 0, -PI / 2}, 0, 0.6f);
+            for (int i = 0; i < 4; ++i) r.box({len * (0.45f + i * 0.12f), 0.075f, 0}, {0.03f, 0.02f, 0.05f}, col, {0, 0, 0}, glow);
+        }
+        if (gun == GUN_SPARK) {  // glowing coils round the emitter
+            for (int i = 0; i < 3; ++i)
+                r.cyl({len * (0.55f + i * 0.14f), 0.025f, 0}, {0.07f, 0.014f, 0.07f}, col, {0, 0, -PI / 2}, 0.9f);
+            r.ball({len * 1.0f, 0.025f, 0}, {0.04f, 0.04f, 0.04f}, {255, 250, 220, 255}, {0, 0, 0}, 1);
+        }
         if (flash > 0) {
             r.ball({len * 1.15f, 0.03f, 0}, {0.1f, 0.1f, 0.1f}, {g.r, g.g, g.b, 255}, {0, 0, 0}, 1);
             r.ball({len * 1.15f, 0.03f, 0}, {0.05f, 0.05f, 0.05f}, WHITE, {0, 0, 0}, 1);
@@ -764,6 +773,41 @@ void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
         r.ballHi({len * 0.85f, 0.03f, 0}, {0.16f, 0.16f, 0.16f}, {30, 10, 50, 255});
         float k = 0.5f + 0.5f * std::sin(t * 4);
         r.ball({len * 0.85f, 0.03f, 0}, {0.19f, 0.03f, 0.19f}, {160, 80, 255, 255}, {0, t * 3, 0}, 0.7f + 0.3f * k);
+    } else if (gun == GUN_MINIGUN) {  // six barrels round a hub, spinning while it fires
+        float spin = t * (flash > 0 ? 30.0f : 1.5f);
+        for (int i = 0; i < 6; ++i) {
+            float a = spin + i * PI / 3;
+            r.cyl({len * 0.75f, 0.03f + 0.035f * std::cos(a), 0.035f * std::sin(a)}, {0.022f, len * 0.75f, 0.022f}, dark, {0, 0, -PI / 2}, 0, 0.7f);
+        }
+        r.cyl({len * 0.5f, 0.03f, 0}, {0.1f, 0.03f, 0.1f}, mid, {0, 0, -PI / 2}, 0, 0.6f);
+        r.cyl({len * 1.05f, 0.03f, 0}, {0.1f, 0.03f, 0.1f}, mid, {0, 0, -PI / 2}, 0, 0.6f);
+        r.soft({len * 0.15f, -0.1f, 0.05f}, {0.14f, 0.1f, 0.08f}, col);  // ammo drum
+    } else if (gun == GUN_ROCKET) {  // a fat tube with a warhead peeking out
+        r.cyl({len * 0.55f, 0.06f, 0}, {0.13f, len * 1.15f, 0.13f}, col, {0, 0, -PI / 2}, 0, 0.4f);
+        r.cyl({len * 1.12f, 0.06f, 0}, {0.15f, 0.05f, 0.15f}, dark, {0, 0, -PI / 2});
+        r.cyl({-len * 0.02f, 0.06f, 0}, {0.15f, 0.05f, 0.15f}, dark, {0, 0, -PI / 2});
+        r.ballHi({len * 1.08f, 0.06f, 0}, {0.1f, 0.08f, 0.08f}, {200, 200, 205, 255}, 0, 0.6f);
+        r.box({len * 0.4f, 0.16f, 0}, {0.1f, 0.05f, 0.03f}, dark);  // sight
+    } else if (gun == GUN_SNIPER) {  // a long thin barrel, a big scope and a folded bipod
+        r.cyl({len * 0.95f, 0.03f, 0}, {0.03f, len * 1.0f, 0.03f}, dark, {0, 0, -PI / 2}, 0, 0.6f);
+        r.cyl({len * 1.42f, 0.03f, 0}, {0.05f, 0.08f, 0.05f}, dark, {0, 0, -PI / 2});  // muzzle brake
+        r.cyl({len * 0.3f, 0.12f, 0}, {0.06f, 0.3f, 0.06f}, dark, {0, 0, -PI / 2}, 0, 0.7f);
+        r.cyl({len * 0.46f, 0.12f, 0}, {0.05f, 0.005f, 0.05f}, {120, 200, 255, 255}, {0, 0, -PI / 2}, 0.8f);  // lens
+        for (int sd = -1; sd <= 1; sd += 2) r.box({len * 0.8f, -0.04f, 0.025f * sd}, {0.18f, 0.015f, 0.015f}, dark, {0, 0, 0.15f});
+        r.box({-len * 0.2f, -0.01f, 0}, {0.16f, 0.07f, 0.05f}, mid);  // stock
+    } else if (gun == GUN_GRAVITON) {  // a glowing core in a cage, and a short wide mouth
+        float k = 0.5f + 0.5f * std::sin(t * 5);
+        r.ballHi({len * 0.55f, 0.05f, 0}, {0.12f, 0.12f, 0.12f}, col, 0.5f + 0.5f * k);
+        for (int i = 0; i < 4; ++i)
+            r.box({len * 0.55f, 0.05f, 0}, {0.02f, 0.18f, 0.02f}, dark, {i * PI / 4, 0, 0});
+        r.cyl({len * 0.95f, 0.04f, 0}, {0.11f, len * 0.35f, 0.11f}, dark, {0, 0, -PI / 2});
+        r.cyl({len * 1.12f, 0.04f, 0}, {0.08f, 0.02f, 0.08f}, col, {0, 0, -PI / 2}, 0.9f);
+    } else if (gun == GUN_ARC) {  // a forked emitter between two glowing coils
+        for (int sd = -1; sd <= 1; sd += 2)
+            r.box({len * 0.95f, 0.03f + 0.04f * sd, 0}, {len * 0.4f, 0.02f, 0.02f}, dark, {0, 0, 0.12f * sd});
+        for (int i = 0; i < 4; ++i)
+            r.cyl({len * (0.5f + i * 0.1f), 0.03f, 0}, {0.1f, 0.018f, 0.1f}, col, {0, 0, -PI / 2}, 0.6f + 0.4f * std::sin(t * 9 + i));
+        r.ball({len * 1.12f, 0.03f, 0}, {0.05f, 0.05f, 0.05f}, {230, 220, 255, 255}, {0, 0, 0}, 1);
     } else if (gun == GUN_OWNER) {
         r.cyl({len * 0.85f, 0.03f, 0}, {0.06f, len * 0.7f, 0.06f}, {255, 215, 40, 255}, {0, 0, -PI / 2}, 0.4f, 1.0f);
         for (int i = 0; i < 3; ++i)
@@ -775,8 +819,16 @@ void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
     } else {
         r.cyl({len * 0.8f, 0.03f, 0}, {0.035f, len * 0.6f, 0.035f}, dark, {0, 0, -PI / 2});
     }
-    if (gun == GUN_RAIL || gun == GUN_ION || gun == GUN_REGOLITH)
+    if (gun == GUN_RAIL || gun == GUN_ION || gun == GUN_REGOLITH || gun == GUN_BURST)
         r.cyl({len * 0.3f, 0.1f, 0}, {0.04f, 0.16f, 0.04f}, dark, {0, 0, -PI / 2});  // scope
+    if (gun == GUN_BURST) {  // a long curved magazine and a muzzle brake
+        r.box({len * 0.3f, -0.1f, 0}, {0.06f, 0.16f, 0.045f}, dark, {0, 0, 0.25f});
+        r.cyl({len * 1.15f, 0.03f, 0}, {0.05f, 0.06f, 0.05f}, col, {0, 0, -PI / 2}, 0.2f);
+    }
+    if (gun == GUN_CRYO) {  // two frosty tanks on the sides
+        for (int sd = -1; sd <= 1; sd += 2)
+            r.ballHi({len * 0.3f, 0.02f, 0.07f * sd}, {0.2f, 0.07f, 0.07f}, {200, 240, 255, 255}, 0.35f, 0.9f);
+    }
     if (flash > 0) {
         Color fc = col;
         r.ball({len * 1.2f, 0.03f, 0}, {0.12f, 0.12f, 0.12f}, fc, {0, 0, 0}, 1);

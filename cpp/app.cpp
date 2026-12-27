@@ -564,6 +564,7 @@ std::vector<int> carried(const Player& me) {
     std::vector<int> out;
     for (int g = 0; g < GUN_COUNT; ++g)
         if (me.has(g) && (g != GUN_OWNER || me.mayOwnerGun())) out.push_back(g);
+    std::stable_sort(out.begin(), out.end(), [](int a, int b) { return gunRank(a) < gunRank(b); });  // weakest first
     return out;
 }
 
@@ -2830,7 +2831,9 @@ void shopMenu(Profile& prof) {
                     gfx.text(tr("Q swaps to a pistol"), x + 20, y + 150, 18, kDim);
                 }
             }
-            if (limited) gfx.text(tr(it->limited == LIMIT_OWNER ? "OWNER ONLY" : "UNRELEASED"), x + 18, y + ch - 28, 16, kLimit, true);
+            if (limited)
+                gfx.text(tr(it->limited == LIMIT_OWNER ? "OWNER ONLY" : it->limited == LIMIT_EARLY ? "EARLY ACCESS" : "UNRELEASED"), x + 18, y + ch - 28, 16,
+                         it->limited == LIMIT_EARLY ? Color{120, 220, 255, 255} : kLimit, true);
             long left = it ? prof.rentLeft(id) : 0;
             if (worn) gfx.text(tr("EQUIPPED"), tx2, y + 70, 20, kGreen, true);
             else if (owned) gfx.text(tr("OWNED"), tx2, y + 70, 20, kDim, true);

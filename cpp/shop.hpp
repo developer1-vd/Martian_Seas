@@ -12,7 +12,7 @@
 enum ShopKind { SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN };
 // Suit designs: more than a colour. Each adds its own pieces to the astronaut.
 enum SuitStyle { STYLE_PLAIN, STYLE_ARMOR, STYLE_SCOUT, STYLE_HEAVY, STYLE_COMMANDER };
-enum Limited { LIMIT_NONE, LIMIT_UNRELEASED, LIMIT_OWNER };
+enum Limited { LIMIT_NONE, LIMIT_UNRELEASED, LIMIT_OWNER, LIMIT_EARLY };  // early access: new, a MarsGem a day until released
 
 struct ShopItem {
     const char* id;    // saved in the account (never change one)
@@ -59,12 +59,21 @@ inline constexpr ShopItem kShop[] = {
     {"gun_plasma",   "Plasma Repeater",   800, SHOP_WEAPON, 0, 0, 0, 0, GUN_PLASMA},
     {"gun_cutter",   "Canyon Cutter",     950, SHOP_WEAPON, 0, 0, 0, 0, GUN_CUTTER},
     {"gun_rail",     "Phobos Railgun",   1500, SHOP_WEAPON, 0, 0, 0, 0, GUN_RAIL},
+    {"gun_burst", "Deimos Burst Rifle", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_BURST, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_cryo", "Cryo Beam", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_CRYO, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_arc", "Arc Thrower", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_ARC, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_minigun", "Hellas Minigun", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_MINIGUN, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_sniper", "Valles Sniper", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_SNIPER, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_rocket", "Olympus Rocket Launcher", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_ROCKET, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"gun_graviton", "Graviton Mortar", 0, SHOP_WEAPON, 0, 0, 0, 0, GUN_GRAVITON, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
     {"gun_blackhole","Black Hole Gun",      0, SHOP_WEAPON, 0, 0, 0, 0, GUN_BLACKHOLE, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_UNRELEASED, 2},
     {"gun_owner",    "Owner Gun",           0, SHOP_WEAPON, 0, 0, 0, 0, GUN_OWNER, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_OWNER, 5},
     // secondaries: every life starts with it too; Q swaps to it
     {"sec_sidearm",  "Rover Sidearm",     150, SHOP_SECONDARY, 0, 0, 0, 0, GUN_SIDEARM},
     {"sec_devil",    "Dust Devil",        350, SHOP_SECONDARY, 0, 0, 0, 0, GUN_AUTOPISTOL},
     {"sec_revolver", "Olympus Revolver",  500, SHOP_SECONDARY, 0, 0, 0, 0, GUN_REVOLVER},
+    {"sec_spark", "Spark Pistol", 0, SHOP_SECONDARY, 0, 0, 0, 0, GUN_SPARK, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
+    {"sec_cannon", "Tharsis Hand Cannon", 0, SHOP_SECONDARY, 0, 0, 0, 0, GUN_HANDCANNON, 0, 0, 0, 0, 0, 0, 0, 0, LIMIT_EARLY, 1},
     {"sec_flare",    "Flare Pistol",      700, SHOP_SECONDARY, 0, 0, 0, 0, GUN_FLARE},
     // weapon skins: every gun you hold wears it (colour, second colour, glow)
     {"skin_desert",  "Desert Camo",       150, SHOP_GUNSKIN, 196, 170, 120, 0, -1, 0, 120, 96, 60, 255},

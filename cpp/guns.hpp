@@ -26,6 +26,17 @@ enum Gun : int {
     GUN_REVOLVER,   // Olympus Revolver
     GUN_AUTOPISTOL, // Dust Devil machine pistol
     GUN_FLARE,      // Flare Pistol: a small blast
+    // early access (shop.hpp: a MarsGem a day, no crates, not in Gun Game yet);
+    // kept at the end so older gun numbers stay the same
+    GUN_BURST,      // Deimos Burst Rifle: three rounds at once
+    GUN_CRYO,       // Cryo Beam: a short, fast freezing laser
+    GUN_ARC,        // Arc Thrower: a fan of lightning that goes through people
+    GUN_MINIGUN,    // Hellas Minigun: a storm of small rounds
+    GUN_SNIPER,     // Valles Sniper: one huge shot from far away
+    GUN_ROCKET,     // Olympus Rocket Launcher: a big blast
+    GUN_GRAVITON,   // Graviton Mortar: a blast that drags people in
+    GUN_SPARK,      // Spark Pistol: a laser pistol (secondary)
+    GUN_HANDCANNON, // Tharsis Hand Cannon: a heavy pistol (secondary)
     GUN_COUNT
 };
 // Not guns: what kill() is told when a rover bot, a melee hit or a grenade made the kill.
@@ -70,9 +81,50 @@ inline const GunInfo kGuns[GUN_COUNT] = {
     {"Olympus Revolver",    42, 0.60f, 1, 0.010f, 42, false, false, 0,    0,   0,    18, 14,  205, 170,  90},
     {"Dust Devil",           9, 0.07f, 1, 0.060f, 22, false, false, 0,    0,   0,    90, 16,  120, 205, 160},
     {"Flare Pistol",        20, 0.90f, 1, 0.020f, 30, false, false, 1.4f, 35,  0,    10,  8,  255,  90,  60},
+    {"Deimos Burst Rifle",  17, 0.45f, 3, 0.022f, 45, false, false, 0,    0,   0,    45,  0,  150, 160, 120},
+    {"Cryo Beam",            7, 0.05f, 1, 0.010f, 18, false, true,  0,    0,   0,   150,  0,  140, 225, 255},
+    {"Arc Thrower",          9, 0.35f, 4, 0.220f, 14, true,  true,  0,    0,   0,    40,  0,  190, 160, 255},
+    {"Hellas Minigun",       8, 0.045f,1, 0.070f, 32, false, false, 0,    0,   0,   200,  0,  120, 125, 135},
+    {"Valles Sniper",       80, 1.30f, 1, 0.000f, 90, false, false, 0,    0,   0,     6,  0,   90, 140,  80},
+    {"Olympus Rocket Launcher", 30, 1.20f, 1, 0.000f, 50, false, false, 2.6f, 60, 0,    6,  0,  230,  70,  40},
+    {"Graviton Mortar",     20, 1.00f, 1, 0.010f, 35, false, false, 3.2f, 45,  2.0f,  8,  0,   80, 230, 190},
+    {"Spark Pistol",        14, 0.18f, 1, 0.015f, 26, false, true,  0,    0,   0,    60,  0,  255, 230, 110},
+    {"Tharsis Hand Cannon", 60, 0.90f, 1, 0.012f, 35, false, false, 0,    0,   0,     8,  0,  110,  80,  60},
 };
 
-inline bool isSecondary(int g) { return g >= GUN_SIDEARM && g < GUN_COUNT; }
+inline bool isSecondary(int g) {
+    return (g >= GUN_SIDEARM && g <= GUN_FLARE) || g == GUN_SPARK || g == GUN_HANDCANNON;
+}
 // Which gun is better, for picking one up or falling back to: the Bob Gun, then
-// the secondaries, then the main guns in order.
-inline int gunRank(int g) { return g == GUN_BOB ? 0 : isSecondary(g) ? 1 + (g - GUN_SIDEARM) : 10 + g; }
+// the secondaries, then the main guns, each from weakest to strongest.
+inline int gunRank(int g) {
+    static constexpr int kRank[GUN_COUNT] = {
+        0,    // Bob Gun
+        110,  // Dust Spitter
+        120,  // Dust Pistol
+        130,  // Sol Laser
+        150,  // Regolith Rifle
+        160,  // Tharsis Scattergun
+        180,  // Canyon Cutter
+        200,  // Plasma Repeater
+        220,  // Phobos Railgun
+        240,  // Ion Lance
+        260,  // Laser Pulsar Gun
+        300,  // Black Hole Gun
+        400,  // Owner Gun
+        10,   // Rover Sidearm
+        30,   // Olympus Revolver
+        20,   // Dust Devil
+        50,   // Flare Pistol
+        140,  // Deimos Burst Rifle
+        170,  // Cryo Beam
+        190,  // Arc Thrower
+        210,  // Hellas Minigun
+        230,  // Valles Sniper
+        250,  // Olympus Rocket Launcher
+        270,  // Graviton Mortar
+        25,   // Spark Pistol
+        40,   // Tharsis Hand Cannon
+    };
+    return g >= 0 && g < GUN_COUNT ? kRank[g] : 0;
+}
