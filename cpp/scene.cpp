@@ -340,7 +340,42 @@ void SurfaceView::build(const World& w) {
             }
         return smooth(0.0f, 0.8f, d);
     };
+    // Rounded outlines: walls follow the 0.5 line of the map's wall cells blurred
+    // over about a metre, so outside corners curve instead of meeting at right
+    // angles, and cliffs lose the stair-steps of the grid.
+    auto solidAt = [&](int cx, int cy) {
+        if (cx < 0 || cy < 0 || cx >= W || cy >= H) return 1.0f;
+        int c = w.cell(cx, cy);
+        return (c == EMPTY || c == ROCK) ? 0.0f : 1.0f;
+    };
+    const float kRound = 0.85f;  // half-width of the blur, in cells
+    auto blurAt = [&](float x, float z) {
+        float sum = 0;
+        for (int cy = int(std::floor(z - kRound)); cy <= int(std::floor(z + kRound)); ++cy)
+            for (int cx = int(std::floor(x - kRound)); cx <= int(std::floor(x + kRound)); ++cx) {
+                float ox = std::min(x + kRound, cx + 1.0f) - std::max(x - kRound, float(cx));
+                float oz = std::min(z + kRound, cy + 1.0f) - std::max(z - kRound, float(cy));
+                if (ox > 0 && oz > 0) sum += ox * oz * solidAt(cx, cy);
+            }
+        return sum / (4 * kRound * kRound);
+    };
+    auto roundOff = [&](Vector3 p) {  // pull a point on an outside corner in onto the rounded outline
+        for (int it = 0; it < 3; ++it) {
+            float v = blurAt(p.x, p.z);
+            if (v >= 0.5f) break;
+            const float e = 0.02f;
+            float gx = (blurAt(p.x + e, p.z) - blurAt(p.x - e, p.z)) / (2 * e);
+            float gz = (blurAt(p.x, p.z + e) - blurAt(p.x, p.z - e)) / (2 * e);
+            float g2 = gx * gx + gz * gz;
+            if (g2 < 1e-4f) break;
+            float k = std::min((0.5f - v) / g2, 0.6f);
+            p.x += gx * k;
+            p.z += gz * k;
+        }
+        return p;
+    };
     auto crag = [&](Vector3 p) {
+        p = roundOff(p);
         float a = flatNear(p.x, p.z);
         if (a <= 0) return p;
         Vector3 q = Vector3Scale(p, 1.35f);
@@ -394,9 +429,13 @@ void SurfaceView::build(const World& w) {
                 float lo = nh;
                 float u0 = (dx[k] != 0 ? ay : ax) * 0.5f, u1 = (dx[k] != 0 ? by : bx) * 0.5f;
                 Vector3 nn{float(dx[k]), 0, float(dy[k])};
-                if (!rough) {
-                    m.quad({ax, lo, ay}, {bx, lo, by}, {bx, h, by}, {ax, h, ay}, nn, {u0, -lo * 0.5f}, {u1, -lo * 0.5f}, {u1, -h * 0.5f},
-                           {u0, -h * 0.5f});
+                if (!rough) {  // straight up, but with the corners rounded
+                    m.patch(DIV, 1,
+                            [&](int i, int j) {
+                                float f = float(i) / DIV;
+                                return roundOff({ax + (bx - ax) * f, j ? h : lo, ay + (by - ay) * f});
+                            },
+                            [&](int i, int j) { return Vector2{u0 + (u1 - u0) * float(i) / DIV, -(j ? h : lo) * 0.5f}; }, nn);
                     continue;
                 }
                 std::vector<float> ys = rowsBetween(lo, h);
@@ -409,8 +448,8 @@ void SurfaceView::build(const World& w) {
                         [&](int i, int j) { return Vector2{u0 + (u1 - u0) * float(i) / DIV, -ys[size_t(j)] * 0.5f}; }, nn);
             }
             if (!rough) {
-                m.quad({float(x), h, float(y)}, {x + 1.f, h, float(y)}, {x + 1.f, h, y + 1.f}, {float(x), h, y + 1.f}, {0, 1, 0},
-                       {x * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, y * 0.5f}, {(x + 1) * 0.5f, (y + 1) * 0.5f}, {x * 0.5f, (y + 1) * 0.5f});
+                m.patch(DIV, DIV, [&](int i, int j) { return roundOff({x + float(i) / DIV, h, y + float(j) / DIV}); },
+                        [&](int i, int j) { return Vector2{(x + float(i) / DIV) * 0.5f, (y + float(j) / DIV) * 0.5f}; }, {0, 1, 0});
             } else {
                 m.patch(DIV, DIV, [&](int i, int j) { return crag({x + float(i) / DIV, h, y + float(j) / DIV}); },
                         [&](int i, int j) { return Vector2{(x + float(i) / DIV) * 0.5f, (y + float(j) / DIV) * 0.5f}; }, {0, 1, 0});
@@ -422,7 +461,7 @@ void SurfaceView::build(const World& w) {
     }
 
     // Boulders for rock cells: lumpy, each turned and sized a little differently.
-    for (unsigned s = 0; s < 5; ++s) boulderMeshes_.push_back(buildSphere(48, 80, rockBump, s + 1));
+    for (unsigned s = 0; s < 5; ++s) boulderMeshes_.push_back(buildSphere(80, 136, rockBump, s + 1));  // fine enough to stay round up close
     boulders_.clear();
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)

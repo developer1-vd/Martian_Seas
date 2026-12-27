@@ -720,6 +720,7 @@ const Row kTable[] = {
     {"two stars circling each other", "dos estrellas girando una alrededor de la otra", "deux étoiles qui tournent l'une autour de l'autre", "zwei Sterne, die einander umkreisen", "duas estrelas girando uma em torno da outra", "две звезды, кружащие друг вокруг друга"},
     {"a white dwarf inside the nebula it blew off", "una enana blanca dentro de la nebulosa que expulsó", "une naine blanche dans la nébuleuse qu'elle a soufflée", "ein Weißer Zwerg in dem Nebel, den er abgestoßen hat", "uma anã branca dentro da nebulosa que expeliu", "белый карлик внутри сброшенной им туманности"},
     {"a spinning neutron star sweeping beams", "una estrella de neutrones que gira barriendo con sus haces", "une étoile à neutrons qui tourne en balayant ses faisceaux", "ein rotierender Neutronenstern mit kreisenden Strahlen", "uma estrela de nêutrons girando e varrendo feixes", "вращающаяся нейтронная звезда с лучами"},
+    {"more below", "más abajo", "plus bas", "weiter unten", "mais abaixo", "ниже ещё"},
     {"often", "a menudo", "souvent", "oft", "frequentemente", "часто"},
 };
 

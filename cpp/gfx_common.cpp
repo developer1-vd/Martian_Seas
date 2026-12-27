@@ -366,7 +366,7 @@ void Gfx::loadCommon() {
     glow = finishTexture(makeImage(256, 256, glowFn), false);
     white = finishTexture(GenImageColor(4, 4, WHITE), true);
 
-    cube = buildRoundCube(0.12f, 14);
+    cube = buildRoundCube(0.24f, 16);  // model parts: well rounded, nothing reads as a plain block
     cubeSoft = buildRoundCube(0.3f, 16);
     limb = buildRoundCube(0.48f, 18);
     sharpCube = GenMeshCube(1, 1, 1);
@@ -384,9 +384,9 @@ void Gfx::loadCommon() {
     for (int c = 32; c < 127; ++c) cps.push_back(c);
     for (int c = 0xA0; c <= 0x17F; ++c) cps.push_back(c);
     for (int c = 0x400; c <= 0x45F; ++c) cps.push_back(c);
-    for (int c : {0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x201E, 0x2026, 0x2022, 0x221E, 0x2665}) cps.push_back(c);
-    font = LoadFontEx(assetPath("fonts/DejaVuSans.ttf").c_str(), 96, cps.data(), int(cps.size()));
-    bold = LoadFontEx(assetPath("fonts/DejaVuSans-Bold.ttf").c_str(), 144, cps.data(), int(cps.size()));
+    for (int c : {0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x201E, 0x2026, 0x2022, 0x2665}) cps.push_back(c);
+    font = LoadFontEx(assetPath("fonts/MartianMono-Medium.ttf").c_str(), 96, cps.data(), int(cps.size()));
+    bold = LoadFontEx(assetPath("fonts/MartianMono-Bold.ttf").c_str(), 144, cps.data(), int(cps.size()));
     GenTextureMipmaps(&font.texture);
     GenTextureMipmaps(&bold.texture);
     SetTextureFilter(font.texture, TEXTURE_FILTER_TRILINEAR);
@@ -447,11 +447,20 @@ void Gfx::adaptQuality(float dt) {
 // ---------------------------------------------------------------------------
 // Text
 // ---------------------------------------------------------------------------
+static const char* kInfinity = "\xE2\x88\x9E";  // the font has no infinity sign: it is drawn
+
 void Gfx::text(const std::string& s, float x, float y, float size, Color c, bool isBold) const {
     float k = ui();
+    if (s == kInfinity) {  // two loops side by side
+        float r = size * 0.2f, cy = (y + size * 0.55f) * k, th = std::max(1.5f, size * (isBold ? 0.075f : 0.06f)) * k;
+        for (int i = 0; i < 2; ++i)
+            DrawRing({(x + r + i * r * 1.8f) * k, cy}, r * k - th, r * k, 0, 360, 28, c);
+        return;
+    }
     DrawTextEx(isBold ? bold : font, s.c_str(), {x * k, y * k}, size * k, size * k * 0.02f, c);
 }
 float Gfx::textWidth(const std::string& s, float size, bool isBold) const {
+    if (s == kInfinity) return size * 0.2f * 3.8f;
     float k = ui();
     return MeasureTextEx(isBold ? bold : font, s.c_str(), size * k, size * k * 0.02f).x / k;
 }

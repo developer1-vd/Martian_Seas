@@ -130,6 +130,9 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
   textures stay crisp. The window can be resized or made fullscreen (F11) and
   everything, including the text and HUD, rebuilds itself for the new size.
   Text uses real fonts drawn large and scaled down, never stretched pixels.
+  The font is [Martian Mono](https://github.com/evilmartians/mono) by Evil
+  Martians (SIL Open Font License, `assets/fonts/MartianMono-OFL.txt`), in a
+  slightly narrow cut so menus fit.
 - **Quality settings:** Ultra (4K supersampled), High, Standard. With *Auto
   quality* on, the game steps down by itself if your computer can't keep up.
 - Textures use mipmaps and 16x anisotropic filtering, so the ground stays

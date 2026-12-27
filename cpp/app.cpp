@@ -2657,6 +2657,7 @@ void shopMenu(Profile& prof) {
     enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_PARTS, TAB_EXTRAS, TABS };
     const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, -1, -1};
     int tab = TAB_SUITS, sel = 0;
+    int scrollRow = 0;  // the first row of cards shown
     std::string note;
     double noteAt = -10;
     EnableCursor();
@@ -2671,7 +2672,7 @@ void shopMenu(Profile& prof) {
     auto gemIcon = [&](float x, float y, float r) { Hud::poly({x * K(), y * K()}, 4, r * K(), 0, kGem); };
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
     while (!closing()) {
-        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab = (tab + 1) % TABS; sel = 0; }
+        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_Q)) { tab = (tab + 1) % TABS; sel = 0; scrollRow = 0; }
         std::vector<int> items;  // shop items (-1: the default), or parts
         if (tab == TAB_PARTS) {
             for (int i = 0; i < kSuitPartCount; ++i) items.push_back(i);
@@ -2724,11 +2725,26 @@ void shopMenu(Profile& prof) {
 
         const float x0 = 90, y0 = 290, gap = 18;
         const float cwd = cols == 3 ? 400 : 282, ch = cols == 3 ? 150 : 200;
+        // Only the rows that fit above the footer show; the grid scrolls to keep
+        // the chosen card in view, and the mouse wheel scrolls it too.
+        const int rows = (n + cols - 1) / cols, shownRows = std::max(1, int((950 - y0 + gap) / (ch + gap)));
+        const int maxScroll = std::max(0, rows - shownRows);
+        static int lastSel = -1;
+        if (sel != lastSel) {
+            if (sel / cols < scrollRow) scrollRow = sel / cols;
+            if (sel / cols >= scrollRow + shownRows) scrollRow = sel / cols - shownRows + 1;
+            lastSel = sel;
+        }
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0) scrollRow -= wheel > 0 ? 1 : -1;
+        scrollRow = std::clamp(scrollRow, 0, maxScroll);
         std::string wearing = tab == TAB_SUITS ? prof.skin() : tab == TAB_WEAPONS ? prof.weapon() : tab == TAB_PISTOLS ? prof.secondary() : prof.gunskin();
         wearing = prof.ifOwned(wearing);
         std::string hint;
         for (int i = 0; i < n; ++i) {
-            float x = x0 + (i % cols) * (cwd + gap), y = y0 + (i / cols) * (ch + gap);
+            int row = i / cols - scrollRow;
+            if (row < 0 || row >= shownRows) continue;
+            float x = x0 + (i % cols) * (cwd + gap), y = y0 + row * (ch + gap);
             bool hover = mouseIn(x, y, cwd, ch);
             if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
             if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { sel = i; act = true; }
@@ -2872,6 +2888,13 @@ void shopMenu(Profile& prof) {
             float w = gfx.textWidth(note, 28, true) + 60;
             rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
             gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 28, kGold, true);
+        }
+        if (maxScroll > 0) {  // more cards above or below: arrows and a scroll bar
+            float gx = x0 + cols * (cwd + gap) - gap + 14, gh = shownRows * (ch + gap) - gap;
+            rect(gx, y0, 6, gh, {255, 255, 255, 30});
+            float bh = gh * shownRows / rows, by = y0 + (gh - bh) * scrollRow / maxScroll;
+            rect(gx, by, 6, bh, kGold);
+            if (scrollRow < maxScroll) gfx.textCentered(tr("more below"), x0 + (cols * (cwd + gap) - gap) / 2, y0 + gh + 4, 18, kGold, true);
         }
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
