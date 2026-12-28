@@ -1,0 +1,12 @@
+{
+  "name": "Neon Pack",
+  "author": "Martian Seas",
+  "items": [
+    {"type": "gun", "id": "zapper", "name": "Neon Zapper", "base": "Sol Laser", "power": -0.6, "focus": 0.2, "color": "#40ff90", "price": 400},
+    {"type": "gun", "id": "thumper", "name": "Thumper", "base": "Regolith Rifle", "power": 1, "focus": 0.6, "color": "#ff7030", "price": 500},
+    {"type": "pistol", "id": "popper", "name": "Neon Popper", "base": "Rover Sidearm", "power": -0.4, "focus": -0.5, "color": "Pink", "price": 200},
+    {"type": "suit", "id": "synthwave", "name": "Synthwave", "design": "scout", "color": "#2a1840", "second": "#ff40c0", "visor": "#40e0ff", "shine": 0.8, "price": 600},
+    {"type": "suit", "id": "hazard", "name": "Hazard", "design": "heavy", "color": "Gold", "second": "Black", "visor": "Orange", "shine": 0.4, "price": 450},
+    {"type": "skin", "id": "laserglow", "name": "Laser Glow", "color": "#18141f", "second": "#40ff90", "glow": 0.9, "price": 300}
+  ]
+}

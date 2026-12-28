@@ -1,5 +1,7 @@
 #include "i18n.hpp"
 #include "world.hpp"
+
+#include "addons.hpp"
 #include "shop.hpp"
 
 #include <algorithm>
@@ -735,7 +737,7 @@ void World::movePlayer(Player& p, float dx, float dy) {
 
 // Everyone starts each life with the Bob Gun; the owner also gets the Owner Gun.
 void World::armPlayer(Player& p) {
-    for (int g = 0; g < GUN_COUNT; ++g) p.ammo[g] = 0;
+    for (int g = 0; g < GUN_SLOTS; ++g) p.ammo[g] = 0;
     if (mode == Mode::GunGame) {  // only the gun your place on the ladder gives you, and it never runs out
         int g = kGunLadder[std::clamp(p.level, 0, kGunLadderSize - 1)];
         p.ammo[g] = -1;
@@ -744,8 +746,8 @@ void World::armPlayer(Player& p) {
     }
     p.ammo[GUN_BOB] = -1;
     p.gun = GUN_BOB;
-    if (p.kitSec >= 0 && p.kitSec < GUN_COUNT && isSecondary(p.kitSec)) p.ammo[p.kitSec] = kGuns[p.kitSec].ammo;
-    if (p.kitGun >= 0 && p.kitGun < GUN_COUNT && kitGunAllowed(p.kitGun)) {  // bought in the shop
+    if (p.kitSec >= 0 && p.kitSec < GUN_SLOTS && isSecondary(p.kitSec)) p.ammo[p.kitSec] = kGuns[p.kitSec].ammo;
+    if (p.kitGun >= 0 && p.kitGun < GUN_SLOTS && (kitGunAllowed(p.kitGun) || isCustomGun(p.kitGun))) {  // bought in the shop
         p.ammo[p.kitGun] = kGuns[p.kitGun].ammo;
         p.gun = p.kitGun;
     }
@@ -753,17 +755,34 @@ void World::armPlayer(Player& p) {
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
 }
 
+void World::setCustom(int id, const std::string& gun, const std::string& suit, const std::string& skin) {
+    if (id < 0 || size_t(id) >= players.size() || id >= kCustomSlots) return;
+    Player& p = players[size_t(id)];
+    p.custom[0] = applyGun(id, gun) ? gun : "";
+    p.custom[1] = applySuit(id, suit) ? suit : "";
+    p.custom[2] = applySkin(id, skin) ? skin : "";
+}
+
 void World::setKit(int id, int suit, int gun, int hidden, int secondary, int gunSkin) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
-    p.suit = std::clamp(suit, 0, kSuitCount);
+    // "my custom one" becomes this player's own slot, if they brought one
+    const int mine = GUN_COUNT + id;
+    bool cg = id < kCustomSlots && !p.custom[0].empty();
+    if (suit == kSuitCount + 1) suit = id < kCustomSlots && !p.custom[1].empty() ? customSuitNumber(id) : 0;
+    else if (suit > kSuitCount) suit = 0;
+    if (gunSkin == kGunSkinCount + 1) gunSkin = id < kCustomSlots && !p.custom[2].empty() ? customSkinNumber(id) : 0;
+    else if (gunSkin > kGunSkinCount) gunSkin = 0;
+    if (gun == GUN_COUNT) gun = cg && !isSecondary(mine) ? mine : -1;
+    if (secondary == GUN_COUNT) secondary = cg && isSecondary(mine) ? mine : -1;
+    p.suit = std::clamp(suit, 0, kSuitNumbers);
     p.hidden = hidden & kAllSuitParts;
-    p.gunSkin = std::clamp(gunSkin, 0, kGunSkinCount);
-    p.kitSec = secondary >= 0 && secondary < GUN_COUNT && isSecondary(secondary) ? secondary : -1;
+    p.gunSkin = std::clamp(gunSkin, 0, kGunSkinNumbers);
+    p.kitSec = secondary >= 0 && (secondary < GUN_COUNT || secondary == mine) && isSecondary(secondary) ? secondary : -1;
     if (mode == Mode::GunGame) return;
     if (p.alive && p.kitSec >= 0 && !p.has(p.kitSec)) p.ammo[p.kitSec] = kGuns[p.kitSec].ammo;
     int was = p.kitGun;
-    p.kitGun = kitGunAllowed(gun) ? gun : -1;
+    p.kitGun = kitGunAllowed(gun) || (gun == mine && cg) ? gun : -1;
     if (p.alive && p.kitGun >= 0 && p.kitGun != was && !p.has(p.kitGun)) {  // the new gun right away
         p.ammo[p.kitGun] = kGuns[p.kitGun].ammo;
         if (!p.owner) p.gun = p.kitGun;
@@ -1474,7 +1493,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 p.hp = std::min(100, p.hp + 35);
             } else {
                 bool any = false;  // every gun that runs out gets at least a full load
-                for (int g = 0; g < GUN_COUNT; ++g)
+                for (int g = 0; g < GUN_SLOTS; ++g)
                     if (p.ammo[g] > 0 && p.ammo[g] < kGuns[g].ammo) { p.ammo[g] = kGuns[g].ammo; any = true; }
                 if (!any && p.grenades >= kMaxGrenades) continue;
                 p.grenades = std::min(kMaxGrenades, p.grenades + 1);
@@ -1793,7 +1812,7 @@ std::string World::snapshot() const {
         std::snprintf(buf, sizeof buf, " %.3f %.3f %.2f %d %d %d %.2f %.2f %d", p.z, p.pitch, p.fuel, int(p.gliding),
                       p.vehicle, p.seat, p.walk, p.glideSpeed, int(p.thrusting));
         s += buf;
-        for (int g = 0; g < GUN_COUNT; ++g) s += " " + std::to_string(p.ammo[g]);
+        for (int g = 0; g < GUN_SLOTS; ++g) s += " " + std::to_string(p.ammo[g]);
         s += " " + p.name + "\n";
     }
     for (size_t i = 0; i < pickups.size(); ++i) {
@@ -1847,6 +1866,13 @@ std::string World::snapshot() const {
             std::snprintf(buf, sizeof buf, "U %d %d %d\n", p.id, p.suit, p.hidden);
             s += buf;
         }
+    if (snapN_++ % 20 == 0)  // custom items now and then: they are long, and they hardly ever change
+        for (auto& p : players)
+            if (!p.custom[0].empty() || !p.custom[1].empty() || !p.custom[2].empty()) {
+                s += "Y " + std::to_string(p.id);
+                for (auto& x : p.custom) s += " " + (x.empty() ? std::string("-") : x);
+                s += "\n";
+            }
     for (auto& g : grenades) {
         std::snprintf(buf, sizeof buf, "G %.2f %.2f %.2f %.2f %d\n", g.x, g.y, g.z, g.fuse, g.owner);
         s += buf;
@@ -1901,9 +1927,9 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 in >> p.z >> p.pitch >> p.fuel >> gliding >> p.vehicle >> p.seat >> p.walk >> p.glideSpeed >> thrust;
                 p.gliding = gliding;
                 p.thrusting = thrust;
-                for (int g = 0; g < GUN_COUNT; ++g) in >> p.ammo[g];
+                for (int g = 0; g < GUN_SLOTS; ++g) in >> p.ammo[g];
                 in >> p.name;
-                p.gun = std::clamp(p.gun, 0, GUN_COUNT - 1);
+                p.gun = std::clamp(p.gun, 0, GUN_SLOTS - 1);
                 p.human = human;
                 p.alive = alive;
                 break;
@@ -1913,13 +1939,13 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 float t;
                 int gun = -1;
                 in >> i >> t >> gun;
-                if (i < pickups.size()) { pickups[i].timer = t; pickups[i].gun = std::clamp(gun, -1, GUN_COUNT - 1); }
+                if (i < pickups.size()) { pickups[i].timer = t; pickups[i].gun = std::clamp(gun, -1, GUN_SLOTS - 1); }
                 break;
             }
             case 'X': {
                 Effect e{};
                 in >> e.kind >> e.x >> e.y >> e.x0 >> e.y0 >> e.ttl >> e.gun >> e.z >> e.z0;
-                e.gun = std::clamp(e.gun, 0, GUN_COUNT - 1);
+                e.gun = std::clamp(e.gun, 0, GUN_SLOTS - 1);
                 effects.push_back(e);
                 break;
             }
@@ -1960,7 +1986,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                     q.bobStreak = bob;
                     q.level = std::clamp(lv, 0, kGunLadderSize);
                     q.hillTime = hill;
-                    q.gunSkin = std::clamp(skin, 0, kGunSkinCount);
+                    q.gunSkin = std::clamp(skin, 0, kGunSkinNumbers);
                     q.emote = std::clamp(emo, 0, EMOTE_COUNT - 1);
                     q.emoteT = q.emote ? std::clamp(emoT, 0.0f, 10.0f) : 0.0f;
                     players[size_t(id)].meleeT = t;
@@ -1999,7 +2025,17 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             case 'U': {
                 int id = -1, suit = 0;
                 in >> id >> suit;
-                if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].suit = std::clamp(suit, 0, kSuitCount);
+                if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].suit = std::clamp(suit, 0, kSuitNumbers);
+                break;
+            }
+            case 'Y': {  // custom items (addons.hpp): gun, suit and skin recipes, "-" for none
+                int id = -1;
+                std::string r[3];
+                in >> id >> r[0] >> r[1] >> r[2];
+                if (in.fail() || id < 0 || size_t(id) >= players.size()) break;
+                for (auto& x : r) if (x == "-") x.clear();
+                Player& q = players[size_t(id)];
+                if (q.custom[0] != r[0] || q.custom[1] != r[1] || q.custom[2] != r[2]) setCustom(id, r[0], r[1], r[2]);
                 break;
             }
             case 'G': {

@@ -149,6 +149,7 @@ if(EMSCRIPTEN)
     -sEXPORTED_RUNTIME_METHODS=[FS,ENV,IDBFS]
     "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/assets/textures@/assets/textures"
     "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/assets/fonts@/assets/fonts"
+    "SHELL:--preload-file ${CMAKE_SOURCE_DIR}/assets/addons@/assets/addons"
     "SHELL:--shell-file ${CMAKE_SOURCE_DIR}/web/shell.html")
   set_property(TARGET martian_seas APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/shell.html)
 else()

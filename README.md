@@ -695,6 +695,72 @@ The online server stores what the game sends, so a player who changes the
 game could give themselves MarsCoin. Shop items only change looks and the
 starting guns.
 
+## The Workshop and add-ons
+
+**The Workshop** is the last tab of the shop. Make your own:
+
+| Maker | Cost | What you choose |
+| --- | --- | --- |
+| Make a gun | 250 MarsCoin | a name; the gun it is made from (the Bob Gun or any gun you own); **Power**, from fast and light to slow and heavy; **Aim**, from wide with more ammo to tight and long-reaching with less; its colour |
+| Make a suit | 400 MarsCoin | a name; the design (plain, armor, scout, heavy, commander); its colour, a second colour, the visor colour and how shiny it is |
+| Make a weapon skin | 200 MarsCoin | a name; two colours and a glow, worn by every gun you hold |
+
+A custom gun keeps the damage per second of the gun it is made from: the maker
+shows its numbers next to the original's. So nothing you make beats what the
+shop sells, it just plays differently. What you make is yours straight away
+and you have it on; it shows up in its own tab (Suits, Weapons, Pistols,
+Weapon skins) marked WORKSHOP. Press **Delete** on it in the Workshop tab to
+throw it away.
+
+**Add-on packs** add more of these to the shop. A pack is a folder with an
+`addon.json` in it. Put it in the `addons` folder next to your accounts (on
+Windows `%APPDATA%\MartianSeas\addons`, elsewhere `~/.martian_seas/addons`;
+the Workshop tab shows the exact path), or in an `addons` folder next to the
+game. Then pick **Add-on packs** in the Workshop tab to load it (or restart).
+Its items show in their tabs, marked ADD-ON with the pack's name, and are
+bought with MarsCoin like anything else. The game comes with one example,
+`assets/addons/neon-pack`:
+
+```json
+{
+  "name": "Neon Pack",
+  "author": "Martian Seas",
+  "items": [
+    {"type": "gun", "id": "zapper", "name": "Neon Zapper", "base": "Sol Laser",
+     "power": -0.6, "focus": 0.2, "color": "#40ff90", "price": 400},
+    {"type": "pistol", "id": "popper", "name": "Neon Popper", "base": "Rover Sidearm",
+     "power": -0.4, "focus": -0.5, "color": "Pink", "price": 200},
+    {"type": "suit", "id": "synthwave", "name": "Synthwave", "design": "scout",
+     "color": "#2a1840", "second": "#ff40c0", "visor": "#40e0ff", "shine": 0.8, "price": 600},
+    {"type": "skin", "id": "laserglow", "name": "Laser Glow",
+     "color": "#18141f", "second": "#40ff90", "glow": 0.9, "price": 300}
+  ]
+}
+```
+
+| Field | For | Meaning |
+| --- | --- | --- |
+| `type` | all | `gun`, `pistol`, `suit` or `skin` |
+| `id` | all | letters, digits, `-` and `_`; never change it, or owners lose the item |
+| `name` | all | up to 32 letters; names with blocked words are replaced |
+| `price` | all | MarsCoin, at least 100; a gun never costs less than the gun it is made from |
+| `base` | gun, pistol | the gun it is made from, by name: the Bob Gun or one sold for MarsCoin (a pistol base makes a pistol) |
+| `power`, `focus` | gun, pistol | -1 to 1, as Power and Aim in the Workshop |
+| `design` | suit | `plain`, `armor`, `scout`, `heavy` or `commander` |
+| `color`, `second`, `visor` | suit, skin | `#rrggbb`, `[r, g, b]` or a Workshop colour name such as `Mars red` |
+| `shine`, `glow` | suit, skin | 0 to 1 |
+
+The folder's name is the pack's name in the shop (letters, digits, `-` and
+`_`). Problems in a pack are written to the game's log and counted on the
+Add-on packs card. The Workshop saves your own items as a pack too, in
+`addons/workshop`: copy that folder to a friend (renamed, say `my-stuff`, so
+it doesn't mix with their own Workshop) and they can buy your designs.
+
+**In multiplayer** your custom suit, skin and gun travel with you: the host
+and everyone else see them even without the pack, and the host balances the
+gun again by the same rule. You bring one custom gun into a game: your main
+gun if it is custom, otherwise your pistol.
+
 ## In a fight
 
 - Health comes back by itself: +1 every 5 seconds.

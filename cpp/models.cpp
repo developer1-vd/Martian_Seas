@@ -1159,6 +1159,7 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
 // ---------------------------------------------------------------------------
 void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
     const GunInfo& g = kGuns[gun];
+    gun = gunShape(gun);  // a custom gun is shaped like the gun it was made from
     Rig r{base};
     Color col{g.r, g.g, g.b, 255};
     Color dark{55, 56, 62, 255}, mid{105, 106, 112, 255};

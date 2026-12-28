@@ -940,7 +940,7 @@ void SurfaceView::drawEffects(const World& w) {
             if (k > 0) DrawBillboard(camera, gfx.glow, to3(e.x, e.y, e.z), 2.5f * k + 0.3f, {255, 230, 200, (unsigned char)(220 * k)});
             continue;
         }
-        const GunInfo& g = kGuns[std::clamp(e.gun, 0, GUN_COUNT - 1)];
+        const GunInfo& g = kGuns[std::clamp(e.gun, 0, GUN_SLOTS - 1)];
         Color c{g.r, g.g, g.b, 255};
         if (e.kind == FX_METEOR) {  // a burning piece of rocket falling out of the sky
             float u = std::clamp(1 - e.ttl / 1.1f, 0.0f, 1.0f);

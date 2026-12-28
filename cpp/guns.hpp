@@ -62,7 +62,22 @@ struct GunInfo {
     unsigned char r, g, b;  // colour on screen
 };
 
-inline const GunInfo kGuns[GUN_COUNT] = {
+// Custom guns (addons.hpp) come after the built-in ones: one slot per player in
+// a game, and one for the menus. A slot's numbers are filled in when its player
+// joins with a gun from the Workshop or an add-on.
+constexpr int kCustomSlots = 9;            // World::kMaxPlayers, then the menus' preview
+constexpr int kPreviewSlot = 8;
+constexpr int GUN_SLOTS = GUN_COUNT + kCustomSlots;
+inline bool isCustomGun(int g) { return g >= GUN_COUNT && g < GUN_SLOTS; }
+struct CustomGunSlot {
+    int base = GUN_BOB;     // the built-in gun it was made from: its model, and whether it is a pistol
+    char name[40] = "Custom gun";
+};
+inline CustomGunSlot gCustomGun[kCustomSlots];
+// The model to draw for gun g (a custom gun looks like the gun it was made from).
+inline int gunShape(int g) { return isCustomGun(g) ? gCustomGun[g - GUN_COUNT].base : g; }
+
+inline GunInfo kGuns[GUN_SLOTS] = {
     // name                 dmg  cool  pel spread range pierce laser blast bdmg pull ammo weight  colour
     {"Bob Gun",             10, 0.38f, 1, 0.030f, 30, false, false, 0,    0,   0,    -1,  0,  250, 220,  60},
     {"Dust Spitter",        12, 0.20f, 1, 0.050f, 16, false, true,  0,    0,   0,    80, 32,  230, 140,  90},
@@ -91,8 +106,14 @@ inline const GunInfo kGuns[GUN_COUNT] = {
     {"Spark Pistol",        14, 0.18f, 1, 0.015f, 26, false, true,  0,    0,   0,    60,  0,  255, 230, 110},
     {"Tharsis Hand Cannon", 60, 0.90f, 1, 0.012f, 35, false, false, 0,    0,   0,     8,  0,  110,  80,  60},
 };
+// Until a player brings one, a custom slot holds a copy of the Bob Gun.
+inline const bool kCustomGunsReady = [] {
+    for (int i = 0; i < kCustomSlots; ++i) { kGuns[GUN_COUNT + i] = kGuns[GUN_BOB]; kGuns[GUN_COUNT + i].name = gCustomGun[i].name; }
+    return true;
+}();
 
 inline bool isSecondary(int g) {
+    g = gunShape(g);
     return (g >= GUN_SIDEARM && g <= GUN_FLARE) || g == GUN_SPARK || g == GUN_HANDCANNON;
 }
 // Which gun is better, for picking one up or falling back to: the Bob Gun, then
@@ -126,5 +147,6 @@ inline int gunRank(int g) {
         25,   // Spark Pistol
         40,   // Tharsis Hand Cannon
     };
+    if (isCustomGun(g)) return gunRank(gunShape(g)) + 1;  // a little above what it was made from
     return g >= 0 && g < GUN_COUNT ? kRank[g] : 0;
 }

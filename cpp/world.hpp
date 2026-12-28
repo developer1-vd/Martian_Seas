@@ -166,6 +166,7 @@ struct Player {
     int hidden = 0;        // suit parts switched off (shop.hpp)
     int kitSec = -1;       // a secondary bought in the shop: every life starts with it too
     int gunSkin = 0;       // weapon skin (shop.hpp: 0 none)
+    std::string custom[3]; // Workshop and add-on recipes (addons.hpp): gun, suit, skin ("" none)
     int streak = 0;        // knockouts since you last went down
     int bobStreak = 0;     // knockouts in a row with the Bob Gun
     int level = 0;         // Gun Game: place on the gun ladder
@@ -178,18 +179,18 @@ struct Player {
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
-    int ammo[GUN_COUNT] = {};
+    int ammo[GUN_SLOTS] = {};  // custom guns too: each player's own slot (addons.hpp)
     bool owner = false;  // may use the Owner Gun
     bool mayOwnerGun() const { return owner || kitGun == GUN_OWNER; }  // or has it for a day (MarsGem)
-    bool has(int g) const { return g >= 0 && g < GUN_COUNT && ammo[g] != 0; }
+    bool has(int g) const { return g >= 0 && g < GUN_SLOTS && ammo[g] != 0; }
     int bestGun() const {
         int best = GUN_BOB;
-        for (int g = 0; g < GUN_COUNT; ++g) if (has(g) && gunRank(g) > gunRank(best)) best = g;
+        for (int g = 0; g < GUN_SLOTS; ++g) if (has(g) && gunRank(g) > gunRank(best)) best = g;
         return best;
     }
     int bestOf(bool secondary) const {  // -1: none
         int best = -1;
-        for (int g = 0; g < GUN_COUNT; ++g)
+        for (int g = 0; g < GUN_SLOTS; ++g)
             if (has(g) && isSecondary(g) == secondary && g != GUN_BOB && (best < 0 || gunRank(g) > gunRank(best))) best = g;
         return best;
     }
@@ -343,13 +344,17 @@ public:
     void addFeed(const std::string& s, float ttl = 5) { feed.push_back({s, ttl}); while (feed.size() > 4) feed.pop_front(); }
 
     // What a player bought in the shop: their suit and the gun every life starts with.
+    // suit kSuitCount + 1, gun or secondary GUN_COUNT and skin kGunSkinCount + 1 mean "my custom one":
+    // call setCustom first with the recipes.
     void setKit(int id, int suit, int gun, int hidden = 0, int secondary = -1, int gunSkin = 0);
+    void setCustom(int id, const std::string& gun, const std::string& suit, const std::string& skin);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);
     void humanLeave(int id);
 
     std::string snapshot() const;
+    mutable int snapN_ = 0;  // snapshots sent (custom items go out with every 20th)
     void applySnapshot(const std::vector<std::string>& lines);
     void knockOut(int id) { if (id >= 0 && size_t(id) < players.size() && players[size_t(id)].alive) kill(players[size_t(id)], nullptr, GUN_BOB); }  // for tests
 

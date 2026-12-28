@@ -150,8 +150,22 @@ inline const ShopItem* emoteItem(int e) {  // nullptr: free (the starter emote)
     for (auto& it : kShop) if (it.kind == SHOP_EMOTE && it.gun == e) return &it;
     return nullptr;
 }
-inline const ShopItem* suitItem(int n) { return nthOfKind(SHOP_SUIT, n); }
-inline const ShopItem* gunSkinItem(int n) { return nthOfKind(SHOP_GUNSKIN, n); }
+// Custom suits and weapon skins (addons.hpp): one slot per player, and one for
+// the menus. Suit number kSuitCount + 1 + slot wears slot's suit; the same for skins.
+inline ShopItem gCustomSuit[kCustomSlots] = {};
+inline ShopItem gCustomSkin[kCustomSlots] = {};
+constexpr int customSuitNumber(int slot) { return kSuitCount + 1 + slot; }
+constexpr int customSkinNumber(int slot) { return kGunSkinCount + 1 + slot; }
+constexpr int kSuitNumbers = kSuitCount + kCustomSlots;      // the highest suit number
+constexpr int kGunSkinNumbers = kGunSkinCount + kCustomSlots;
+inline const ShopItem* suitItem(int n) {
+    if (n > kSuitCount) return n <= kSuitNumbers && gCustomSuit[n - kSuitCount - 1].id ? &gCustomSuit[n - kSuitCount - 1] : nullptr;
+    return nthOfKind(SHOP_SUIT, n);
+}
+inline const ShopItem* gunSkinItem(int n) {
+    if (n > kGunSkinCount) return n <= kGunSkinNumbers && gCustomSkin[n - kGunSkinCount - 1].id ? &gCustomSkin[n - kGunSkinCount - 1] : nullptr;
+    return nthOfKind(SHOP_GUNSKIN, n);
+}
 inline int suitNumber(const std::string& id) { return numberOf(SHOP_SUIT, id); }      // 0: plain
 inline int gunSkinNumber(const std::string& id) { return numberOf(SHOP_GUNSKIN, id); }
 // The gun a weapon or secondary item starts you with (-1: none).

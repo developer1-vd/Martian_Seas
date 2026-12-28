@@ -21,6 +21,7 @@
 
 #include "i18n.hpp"
 #include "accounts.hpp"
+#include "addons.hpp"
 #include "game.hpp"
 #include "gfx.hpp"
 #include "models.hpp"
@@ -479,10 +480,20 @@ struct Profile {
     long dailyDayNow() const { return pending.dailyDay >= 0 ? pending.dailyDay : wallet.dailyDay; }
     // What to wear and carry into a game: only items still owned (a day's use ends).
     std::string ifOwned(const std::string& id) const { return !id.empty() && owns(id) ? id : ""; }
-    int kitSuit() const { return suitNumber(ifOwned(skin())); }
-    int kitGun() const { return kitGunOf(ifOwned(weapon())); }
-    int kitSecondary() const { return kitGunOf(ifOwned(secondary())); }
-    int kitSkin() const { return gunSkinNumber(ifOwned(gunskin())); }
+    // A Workshop or add-on item (addons.hpp) counts as "my custom one": kSuitCount + 1,
+    // GUN_COUNT or kGunSkinCount + 1. Only one custom gun goes into a game: the main one.
+    const AddonItem* addon(const std::string& id) const { return addonItem(ifOwned(id)); }
+    int kitSuit() const { return addon(skin()) ? kSuitCount + 1 : suitNumber(ifOwned(skin())); }
+    int kitGun() const { return addon(weapon()) ? GUN_COUNT : kitGunOf(ifOwned(weapon())); }
+    int kitSecondary() const { return addon(secondary()) ? (addon(weapon()) ? -1 : GUN_COUNT) : kitGunOf(ifOwned(secondary())); }
+    int kitSkin() const { return addon(gunskin()) ? kGunSkinCount + 1 : gunSkinNumber(ifOwned(gunskin())); }
+    std::string customGun() const {
+        const AddonItem* a = addon(weapon());
+        if (!a) a = addon(secondary());
+        return a ? a->recipe : "";
+    }
+    std::string customSuit() const { const AddonItem* a = addon(skin()); return a ? a->recipe : ""; }
+    std::string customSkin() const { const AddonItem* a = addon(gunskin()); return a ? a->recipe : ""; }
     // Earned in a game (guests earn nothing: nothing of theirs is kept).
     void earnGems(long g) { if (!guest) pending.gems += g; }
     std::string skin() const { std::string s = pending.skin.empty() ? wallet.skin : pending.skin; return s == "-" ? "" : s; }
@@ -563,7 +574,7 @@ struct MatchTracker {
 // ---------------------------------------------------------------------------
 std::vector<int> carried(const Player& me) {
     std::vector<int> out;
-    for (int g = 0; g < GUN_COUNT; ++g)
+    for (int g = 0; g < GUN_SLOTS; ++g)
         if (me.has(g) && (g != GUN_OWNER || me.mayOwnerGun())) out.push_back(g);
     std::stable_sort(out.begin(), out.end(), [](int a, int b) { return gunRank(a) < gunRank(b); });  // weakest first
     return out;
@@ -1910,6 +1921,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
         bool battle = mode != Mode::Explore;
+        w.setCustom(0, prof.customGun(), prof.customSuit(), prof.customSkin());
         w.setKit(0, prof.kitSuit(), battle ? prof.kitGun() : -1, prof.hidden(), battle ? prof.kitSecondary() : -1, prof.kitSkin());
     }
     if (!greeting.empty()) w.addFeed(greeting, 6);
@@ -2043,6 +2055,10 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             std::istringstream is(line.substr(4));
                             int suit = 0, gun = -1, hidden = 0, sec = -1, skin = 0;
                             is >> suit >> gun >> hidden >> sec >> skin;
+                            std::string rg, rs, rk;  // custom items' recipes (newer clients)
+                            is >> rg >> rs >> rk;
+                            for (auto* x : {&rg, &rs, &rk}) if (*x == "-") x->clear();
+                            w.setCustom(r.conn.playerId, rg, rs, rk);
                             bool battle = w.mode != Mode::Explore;
                             w.setKit(r.conn.playerId, suit, battle ? gun : -1, hidden, battle ? sec : -1, skin);
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
@@ -2205,7 +2221,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
         conn.out += "KIT " + std::to_string(prof.kitSuit()) + " " + std::to_string(prof.kitGun()) + " " + std::to_string(prof.hidden()) +
-                    " " + std::to_string(prof.kitSecondary()) + " " + std::to_string(prof.kitSkin()) + "\n";
+                    " " + std::to_string(prof.kitSecondary()) + " " + std::to_string(prof.kitSkin());
+        for (const std::string& rc : {prof.customGun(), prof.customSuit(), prof.customSkin()}) conn.out += " " + (rc.empty() ? std::string("-") : rc);
+        conn.out += "\n";
     }
 
     int myId = -1;
@@ -2850,6 +2868,230 @@ void accountSettings(Profile& prof) {
     }
 }
 
+
+// Where add-on packs are looked for: next to the accounts (the Workshop saves
+// there too), next to the game, in the folder the game was started from, and
+// in the game's assets (the example packs).
+std::vector<std::string> addonFolders() {
+    std::vector<std::string> v{dataDir() + "/addons"};
+    std::string app = GetApplicationDirectory();
+    if (!app.empty()) v.push_back(app + "addons");
+    v.push_back("addons");
+    v.push_back(gfx.assetPath("addons"));  // the packs that come with the game
+    return v;
+}
+
+// A gun drawn flat, for shop cards and the Workshop.
+void gunPicture(float x, float y, float sc, Color body, Color gc, bool small) {
+    float L = (small ? 64 : 96) * sc;
+    rect(x, y, L, 26 * sc, body);
+    rect(x, y + 4 * sc, L * 0.6f, 8 * sc, gc);
+    rect(x, y + 22 * sc, 24 * sc, (small ? 34 : 40) * sc, fade(body, 0.85f));
+    rect(x + L, y + 6 * sc, (small ? 12 : 20) * sc, 12 * sc, gc);
+}
+
+// The Workshop's maker: a gun, a suit or a weapon skin of your own.
+// Returns the new item's id ("" if you left without making one).
+constexpr int kWorkshopGunFee = 250, kWorkshopSuitFee = 400, kWorkshopSkinFee = 200;
+std::string workshopMaker(Profile& prof, int kind) {
+    CustomGun gun;
+    CustomSuit suit;
+    CustomSkin skin;
+    std::vector<int> bases;
+    for (int b : customBases()) {  // guns you own (or the Bob Gun)
+        bool own = b == GUN_BOB;
+        for (const auto& it : kShop) if ((it.kind == SHOP_WEAPON || it.kind == SHOP_SECONDARY) && it.gun == b && prof.owns(it.id)) own = true;
+        if (own) bases.push_back(b);
+    }
+    int baseIdx = 0, gunCol = 7, suitCol = 0, secondCol = 2, visorCol = 7, skinCol = 2, skin2Col = 6;
+    bool hasSecond = false;
+    const int fee = kind == SHOP_SUIT ? kWorkshopSuitFee : kind == SHOP_GUNSKIN ? kWorkshopSkinFee : kWorkshopGunFee;
+    int powerStep = 0, focusStep = 0, shineStep = 3, glowStep = 0, style = 0;
+    std::string name = tr(kind == SHOP_SUIT ? "My suit" : kind == SHOP_GUNSKIN ? "My skin" : "My gun");
+    const char* styles[] = {"Plain", "Armor", "Scout", "Heavy", "Commander"};
+    std::vector<std::string> rows;
+    if (kind == SHOP_SUIT) rows = {"Name", "Design", "Colour", "Second colour", "Visor", "Shine", "Make it"};
+    else if (kind == SHOP_GUNSKIN) rows = {"Name", "Colour", "Second colour", "Glow", "Make it"};
+    else rows = {"Name", "Made from", "Power", "Aim", "Colour", "Make it"};
+    int sel = 0;
+    std::string note;
+    double noteAt = -10;
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        // build the item from the choices
+        gun.name = suit.name = skin.name = name;
+        gun.base = bases[size_t(baseIdx)];
+        gun.power = powerStep / 5.0f;
+        gun.focus = focusStep / 5.0f;
+        gun.color = kPalette[gunCol].c;
+        suit.style = style;
+        suit.color = kPalette[suitCol].c;
+        suit.second = kPalette[secondCol].c;
+        suit.hasSecond = hasSecond;
+        suit.visor = kPalette[visorCol].c;
+        suit.shine = shineStep / 10.0f;
+        skin.color = kPalette[skinCol].c;
+        skin.second = kPalette[skin2Col].c;
+        skin.glow = glowStep / 10.0f;
+        std::string recipe = kind == SHOP_SUIT ? encode(suit) : kind == SHOP_GUNSKIN ? encode(skin) : encode(gun);
+        const std::string row = rows[size_t(sel)];
+        int dir = (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) - (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A));
+        bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE);
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return "";
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(int(rows.size()) - 1, sel + 1);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
+        auto cyc = [&](int& v, int n) { v = ((v + dir) % n + n) % n; };
+        auto step = [&](int& v, int lo, int hi) { v = std::clamp(v + dir, lo, hi); };
+        if (dir) {
+            if (row == "Made from") cyc(baseIdx, int(bases.size()));
+            else if (row == "Power") step(powerStep, -5, 5);
+            else if (row == "Aim") step(focusStep, -5, 5);
+            else if (row == "Design") cyc(style, 5);
+            else if (row == "Shine") step(shineStep, 0, 10);
+            else if (row == "Glow") step(glowStep, 0, 10);
+            else if (row == "Colour") cyc(kind == SHOP_SUIT ? suitCol : kind == SHOP_GUNSKIN ? skinCol : gunCol, kPaletteSize);
+            else if (row == "Second colour") {
+                if (kind == SHOP_GUNSKIN) cyc(skin2Col, kPaletteSize);
+                else {  // "none" comes before the first colour
+                    int v = hasSecond ? secondCol + 1 : 0;
+                    v = ((v + dir) % (kPaletteSize + 1) + kPaletteSize + 1) % (kPaletteSize + 1);
+                    hasSecond = v > 0;
+                    if (hasSecond) secondCol = v - 1;
+                }
+            } else if (row == "Visor") cyc(visorCol, kPaletteSize);
+        }
+
+        gBack->draw();
+        rect(0, 0, RW(), 1080, {5, 3, 8, 170});
+        gfx.text(tr("WORKSHOP"), 90, 90, 50, kGold, true);
+        gfx.text(tr(kind == SHOP_SUIT ? "Make a suit" : kind == SHOP_GUNSKIN ? "Make a weapon skin" : "Make a gun"), 90, 152, 28, kText, true);
+        // the choices
+        const float lx = 90, ly = 230, lw = 820, lh = 66;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            float y = ly + i * (lh + 10);
+            bool on = int(i) == sel;
+            bool hover = mouseIn(lx, y, lw, lh);
+            if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = int(i);
+            if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { sel = int(i); act = true; }
+            rect(lx, y, lw, lh, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(lx, y, lw, lh, on ? kGold : Color{70, 60, 70, 255}, on ? 3 : 1.5f);
+            const std::string& r = rows[i];
+            if (r == "Make it") {
+                std::string t = prof.unlimited() ? std::string(tr("Make it")) : trf("Make it for {0} MarsCoin", {std::to_string(fee)});
+                gfx.textCentered(t, lx + lw / 2, y + 16, 30, on ? kGold : kText, true);
+                continue;
+            }
+            gfx.text(tr(r.c_str()), lx + 24, y + 18, 26, kDim, true);
+            std::string v;
+            Color sw{0, 0, 0, 0};
+            auto bar = [&](int val, int lo, int hi, const char* left, const char* right) {
+                float bx = lx + 360, bw = 300, by = y + 30;
+                rect(bx, by, bw, 6, {255, 255, 255, 40});
+                float f = float(val - lo) / float(hi - lo);
+                DrawCircleV({(bx + bw * f) * K(), (by + 3) * K()}, 11 * K(), on ? kGold : kText);
+                gfx.text(tr(left), bx - 10 - gfx.textWidth(tr(left), 16), by - 8, 16, kDim);
+                gfx.text(tr(right), bx + bw + 14, by - 8, 16, kDim);
+            };
+            if (r == "Name") v = name;
+            else if (r == "Made from") v = tr(kGuns[gun.base].name);
+            else if (r == "Power") { bar(powerStep, -5, 5, "fast", "heavy"); continue; }
+            else if (r == "Aim") { bar(focusStep, -5, 5, "wide", "tight"); continue; }
+            else if (r == "Shine") { bar(shineStep, 0, 10, "matt", "chrome"); continue; }
+            else if (r == "Glow") { bar(glowStep, 0, 10, "none", "bright"); continue; }
+            else if (r == "Design") v = tr(styles[style]);
+            else if (r == "Colour") { const NamedColor& c = kPalette[kind == SHOP_SUIT ? suitCol : kind == SHOP_GUNSKIN ? skinCol : gunCol]; v = tr(c.name); sw = {c.c.r, c.c.g, c.c.b, 255}; }
+            else if (r == "Second colour") {
+                if (kind == SHOP_SUIT && !hasSecond) v = tr("none");
+                else { const NamedColor& c = kPalette[kind == SHOP_SUIT ? secondCol : skin2Col]; v = tr(c.name); sw = {c.c.r, c.c.g, c.c.b, 255}; }
+            } else if (r == "Visor") { const NamedColor& c = kPalette[visorCol]; v = tr(c.name); sw = {c.c.r, c.c.g, c.c.b, 255}; }
+            float vx = lx + 360;
+            if (sw.a) { rect(vx, y + 17, 32, 32, sw); frame(vx, y + 17, 32, 32, {255, 255, 255, 120}, 1.5f); vx += 46; }
+            gfx.text(v, vx, y + 16, 28, kText, true);
+            if (r != "Name") {
+                gfx.text("<", lx + lw - 70, y + 14, 30, on ? kGold : kDim, true);
+                gfx.text(">", lx + lw - 36, y + 14, 30, on ? kGold : kDim, true);
+            }
+        }
+        // the preview
+        const float px = 960, py = 230, pw = RW() - 90 - px, ph = 640;
+        rect(px, py, pw, ph, {14, 11, 16, 215});
+        frame(px, py, pw, ph, {70, 60, 70, 255}, 1.5f);
+        gfx.text(name, px + 24, py + 18, 30, kText, true);
+        if (kind == SHOP_SUIT) {
+            ShopItem it{"preview", "", 0, SHOP_SUIT, suit.color.r, suit.color.g, suit.color.b, suit.shine, -1, suit.style,
+                        suit.second.r, suit.second.g, suit.second.b, (unsigned char)(hasSecond ? 255 : 0), suit.visor.r, suit.visor.g, suit.visor.b};
+            suitIcon(px + pw / 2, py + 350, 220, &it, prof.hidden());
+        } else if (kind == SHOP_GUNSKIN) {
+            gunPicture(px + pw / 2 - 150, py + 220, 2.6f, {skin.color.r, skin.color.g, skin.color.b, 255}, {skin.second.r, skin.second.g, skin.second.b, 255}, false);
+            gfx.text(tr("Every gun you hold wears it"), px + 24, py + ph - 60, 22, kDim);
+        } else {
+            GunInfo g = buildGun(gun), b = kGuns[gun.base];
+            gunPicture(px + pw / 2 - 150, py + 110, 2.6f, {105, 106, 112, 255}, {g.r, g.g, g.b, 255}, isSecondary(gun.base));
+            char buf[64];
+            auto line = [&](int k, const std::string& label, float now, float was, const char* fmt, bool higherBetter = true) {
+                float y = py + 330 + k * 48;
+                gfx.text(label, px + 30, y, 24, kDim);
+                std::snprintf(buf, sizeof buf, fmt, now);
+                Color c = std::fabs(now - was) < 1e-3f ? kText : ((now > was) == higherBetter ? Color{120, 220, 120, 255} : Color{230, 120, 100, 255});
+                gfx.text(buf, px + 300, y, 26, c, true);
+                std::snprintf(buf, sizeof buf, fmt, was);
+                gfx.text(std::string("(") + buf + ")", px + 430, y + 2, 20, kDim);
+            };
+            line(0, tr("Damage a shot"), float(g.damage * g.pellets), float(b.damage * b.pellets), "%.0f");
+            line(1, tr("Shots a second"), 1 / g.cooldown, 1 / b.cooldown, "%.1f");
+            line(2, tr("Damage a second"), g.damage * g.pellets / g.cooldown, b.damage * b.pellets / b.cooldown, "%.0f");
+            line(3, tr("Reach"), g.range, b.range, "%.0f");
+            line(4, tr("Spread"), g.spread * 100, b.spread * 100, "%.1f", false);
+            if (g.ammo > 0) line(5, tr("Ammo"), float(g.ammo), float(b.ammo), "%.0f");
+            gfx.text(trf("In brackets: the {0} it is made from", {tr(kGuns[gun.base].name)}), px + 24, py + ph - 60, 20, kDim);
+        }
+        gfx.text(tr("Up and down to choose, left and right to change, Esc to leave"), 90, 1080 - 80, 22, kDim);
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 28, true) + 60;
+            rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
+            gfx.text(note, RW() / 2 - w / 2 + 30, 1080 - 136, 28, kGold, true);
+        }
+        EndDrawing();
+        if (!act) continue;
+        if (row == "Name") {
+            std::string v = name;
+            if (Menu::ask(tr("Name it"), v, false, 28)) {
+                if (v.empty()) continue;
+                if (!nameAllowed(v)) { note = tr("That name is not allowed."); noteAt = GetTime(); }
+                else name = v;
+            }
+            EnableCursor();
+            freshFrame();
+        } else if (row == "Design" || row == "Made from" || row == "Colour" || row == "Second colour" || row == "Visor") {
+            dir = 1;  // Enter steps on, too (a click does the same)
+            if (row == "Made from") baseIdx = (baseIdx + 1) % int(bases.size());
+            else if (row == "Design") style = (style + 1) % 5;
+            else if (row == "Colour") { int& c = kind == SHOP_SUIT ? suitCol : kind == SHOP_GUNSKIN ? skinCol : gunCol; c = (c + 1) % kPaletteSize; }
+            else if (row == "Visor") visorCol = (visorCol + 1) % kPaletteSize;
+            else if (kind == SHOP_GUNSKIN) skin2Col = (skin2Col + 1) % kPaletteSize;
+            else { if (!hasSecond) hasSecond = true, secondCol = 0; else if (++secondCol >= kPaletteSize) hasSecond = false; }
+        } else if (row == "Make it") {
+            if (!prof.unlimited() && prof.coins() < fee) {
+                note = trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(fee - prof.coins())});
+                noteAt = GetTime();
+                continue;
+            }
+            std::string err;
+            int itemKind = kind == SHOP_WEAPON && isSecondary(gun.base) ? SHOP_SECONDARY : kind;
+            std::string id = addWorkshopItem(itemKind, recipe, fee, err);
+            if (id.empty()) { note = err.empty() ? std::string(tr("Could not save it.")) : err; noteAt = GetTime(); continue; }
+            if (!prof.unlimited()) prof.pending.spent += fee;
+            prof.pending.owned.insert(id);
+            (itemKind == SHOP_SUIT ? prof.pending.skin : itemKind == SHOP_GUNSKIN ? prof.pending.gunskin
+             : itemKind == SHOP_SECONDARY ? prof.pending.secondary : prof.pending.weapon) = id;
+            prof.save();
+            return id;
+        }
+    }
+    return "";
+}
+
 void shopMenu(Profile& prof) {
     if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
     if (!prof.walletReady()) {
@@ -2857,10 +3099,19 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TABS };
-    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, SHOP_MAP, -1, -1};
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, SHOP_MAP, -1, -1, -1};
+    // A card's item: kShop[i], or add-on item i - kAddonBase.
+    const int kAddonBase = 100000;
+    auto itemAt = [&](int i) -> const ShopItem* {
+        if (i < 0) return nullptr;
+        if (i >= kAddonBase) return size_t(i - kAddonBase) < addonItems().size() ? &addonItems()[size_t(i - kAddonBase)]->item : nullptr;
+        return &kShop[i];
+    };
+    auto addonAt = [&](int i) -> const AddonItem* { return i >= kAddonBase && size_t(i - kAddonBase) < addonItems().size() ? addonItems()[size_t(i - kAddonBase)] : nullptr; };
     int tab = TAB_SUITS, sel = 0;
     if (const char* t = std::getenv("MARTIAN_SEAS_SHOP_TAB")) tab = std::clamp(std::atoi(t), 0, TABS - 1);  // for screenshots
+
     int scrollRow = 0;  // the first row of cards shown
     std::string note;
     double noteAt = -10;
@@ -2868,6 +3119,10 @@ void shopMenu(Profile& prof) {
     freshFrame();
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
+    if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
+        int k = std::atoi(m);
+        workshopMaker(prof, k == 1 ? SHOP_SUIT : k == 2 ? SHOP_GUNSKIN : SHOP_WEAPON);
+    }
     const Color kGreen{120, 220, 120, 255}, kCoin{240, 196, 70, 255}, kGem{110, 220, 255, 255}, kLimit{255, 120, 200, 255};
     auto coinIcon = [&](float x, float y, float r) {
         DrawCircleV({x * K(), y * K()}, r * K(), kCoin);
@@ -2882,12 +3137,18 @@ void shopMenu(Profile& prof) {
             for (int i = 0; i < kSuitPartCount; ++i) items.push_back(i);
         } else if (tab == TAB_EXTRAS) {
             items.push_back(0);  // the streak shield
+        } else if (tab == TAB_WORKSHOP) {
+            for (int i = 0; i < 4; ++i) items.push_back(i);  // make a gun, a suit, a skin; the add-on packs
+            for (size_t i = 0; i < addonItems().size(); ++i)
+                if (addonItems()[i]->workshop) items.push_back(kAddonBase + int(i));  // what you made
         } else {
             if (tab != TAB_MAPS) items.push_back(-1);  // maps have no default card (for emotes it is the free one)
             for (int i = 0; i < kShopCount; ++i) if (kShop[i].kind == kindOf[tab]) items.push_back(i);
+            for (size_t i = 0; i < addonItems().size(); ++i)
+                if (addonItems()[i]->item.kind == kindOf[tab]) items.push_back(kAddonBase + int(i));
         }
         int n = int(items.size());
-        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS ? 3 : 6;
+        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
@@ -2914,7 +3175,7 @@ void shopMenu(Profile& prof) {
             gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
         }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Maps", "Parts", "Extras"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Maps", "Parts", "Extras", "Workshop"};
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
@@ -2943,6 +3204,9 @@ void shopMenu(Profile& prof) {
         scrollRow = std::clamp(scrollRow, 0, maxScroll);
         std::string wearing = tab == TAB_SUITS ? prof.skin() : tab == TAB_WEAPONS ? prof.weapon() : tab == TAB_PISTOLS ? prof.secondary() : prof.gunskin();
         wearing = prof.ifOwned(wearing);
+        auto wornNow = [&](const std::string& id) {  // the Workshop tab shows every kind
+            return tab != TAB_WORKSHOP ? id == wearing : !id.empty() && (id == prof.skin() || id == prof.weapon() || id == prof.secondary() || id == prof.gunskin());
+        };
         std::string hint;
         for (int i = 0; i < n; ++i) {
             int row = i / cols - scrollRow;
@@ -2967,6 +3231,46 @@ void shopMenu(Profile& prof) {
                 if (onSel && act) {
                     prof.pending.hidden = prof.hidden() ^ part.bit;
                     prof.save();
+                }
+                continue;
+            }
+            if (tab == TAB_WORKSHOP && items[size_t(i)] < kAddonBase) {  // the makers, and the add-on packs
+                int k = items[size_t(i)];
+                frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                if (k < 3) {
+                    const char* title[] = {"Make a gun", "Make a suit", "Make a weapon skin"};
+                    const char* sub[] = {"trade power for speed, aim for ammo", "any design, your colours, your visor", "colours and glow for every gun you hold"};
+                    int fee = k == 0 ? kWorkshopGunFee : k == 1 ? kWorkshopSuitFee : kWorkshopSkinFee;
+                    gfx.text(tr(title[k]), x + 22, y + 18, 28, kText, true);
+                    gfx.text(tr(sub[k]), x + 22, y + 56, fitSize(tr(sub[k]), 18, cwd - 44), kDim);
+                    if (k == 1) {
+                        ShopItem demo{"demo", "", 0, SHOP_SUIT, 150, 90, 220, 0.6f, -1, STYLE_ARMOR, 240, 190, 80, 255, 90, 255, 240};
+                        suitIcon(x + cwd - 46, y + 116, 30, &demo);
+                    } else {
+                        gunPicture(x + cwd - 150, y + 96, 1.0f, k == 2 ? Color{40, 190, 190, 255} : Color{105, 106, 112, 255}, k == 2 ? Color{240, 110, 190, 255} : Color{240, 140, 40, 255}, false);
+                    }
+                    coinIcon(x + 32, y + 116, 11);
+                    gfx.text(std::to_string(fee), x + 50, y + 102, 24, prof.coins() >= fee || prof.unlimited() ? kGold : Color{200, 90, 80, 255}, true);
+                    if (onSel) hint = tr("Enter: open the maker");
+                    if (onSel && act) {
+                        std::string id = workshopMaker(prof, k == 0 ? SHOP_WEAPON : k == 1 ? SHOP_SUIT : SHOP_GUNSKIN);
+                        if (!id.empty()) tell(trf("Made {0}! You have it on now.", {addonItem(id) ? addonItem(id)->name : std::string("")}));
+                        EnableCursor();
+                        freshFrame();
+                    }
+                } else {
+                    gfx.text(tr("Add-on packs"), x + 22, y + 18, 28, kText, true);
+                    int packs = addonPackCount();
+                    gfx.text(trf("{0} loaded, {1} items", {std::to_string(packs), std::to_string(addonItems().size())}), x + 22, y + 58, 20, kDim);
+                    const auto& probs = addonProblems();
+                    if (!probs.empty()) gfx.text(trf("{0} problems (see the log)", {std::to_string(probs.size())}), x + 22, y + 86, 18, Color{230, 140, 90, 255});
+                    gfx.text(tr("Enter: look for new packs"), x + 22, y + ch - 36, 18, kDim);
+                    if (onSel) hint = trf("Put packs in {0}", {addonFolders()[0]});
+                    if (onSel && act) {
+                        loadAddons(addonFolders());
+                        for (const auto& pr : addonProblems()) TraceLog(LOG_WARNING, "add-on: %s", pr.c_str());
+                        tell(trf("{0} add-on packs, {1} items", {std::to_string(addonPackCount()), std::to_string(addonItems().size())}));
+                    }
                 }
                 continue;
             }
@@ -3080,23 +3384,29 @@ void shopMenu(Profile& prof) {
                 }
                 continue;
             }
-            const ShopItem* it = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
+            const ShopItem* it = itemAt(items[size_t(i)]);
+            const AddonItem* ad = addonAt(items[size_t(i)]);
             std::string id = it ? it->id : "";
-            bool owned = !it || prof.owns(id), worn = id == wearing;
+            bool owned = !it || prof.owns(id), worn = wornNow(id);
             bool limited = it && it->limited != LIMIT_NONE;
             frame(x, y, cwd, ch, worn ? kGreen : onSel ? kGold : limited ? fade(kLimit, 0.7f) : Color{70, 60, 70, 255}, onSel || worn ? 3 : 1.5f);
             std::string name = it ? std::string(tr(it->name))
                                   : std::string(tr(tab == TAB_SUITS ? "Plain suit" : tab == TAB_WEAPONS ? "Bob Gun" : tab == TAB_PISTOLS ? "No pistol" : "No skin"));
             gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
             float tx2 = x + 150;
-            if (tab == TAB_SUITS) {
+            if (tab == TAB_SUITS || (it && it->kind == SHOP_SUIT)) {
                 suitIcon(x + 74, y + 104, 58, it, prof.hidden());
                 if (it && it->style != STYLE_PLAIN && !limited) gfx.text(tr("DESIGN"), tx2, y + 150, 18, Color{150, 190, 255, 255}, true);
             } else {
                 int g = it && it->gun >= 0 ? it->gun : tab == TAB_PISTOLS ? GUN_SIDEARM : GUN_REGOLITH;
                 if (!it && tab == TAB_WEAPONS) g = GUN_BOB;
-                Color gc{kGuns[g].r, kGuns[g].g, kGuns[g].b, 255}, body{105, 106, 112, 255};
-                if (tab == TAB_SKINS) {
+                GunInfo gi = kGuns[g];
+                if (ad && (tab == TAB_WEAPONS || tab == TAB_PISTOLS || tab == TAB_WORKSHOP) && it->kind != SHOP_SUIT && it->kind != SHOP_GUNSKIN) {
+                    CustomGun cg;  // an add-on gun: shaped like what it was made from
+                    if (decode(ad->recipe, cg)) gi = buildGun(cg), g = cg.base;
+                }
+                Color gc{gi.r, gi.g, gi.b, 255}, body{105, 106, 112, 255};
+                if (tab == TAB_SKINS || (it && it->kind == SHOP_GUNSKIN)) {
                     gc = it ? Color{it->ar, it->ag, it->ab, 255} : gc;
                     body = it ? Color{it->r, it->g, it->b, 255} : body;
                 }
@@ -3106,12 +3416,16 @@ void shopMenu(Profile& prof) {
                 rect(x + 20, y + 70, L * 0.6f, 8, gc);
                 rect(x + 20, y + 88, 24, small ? 34 : 40, fade(body, 0.85f));
                 rect(x + 20 + L, y + 72, small ? 12 : 20, 12, gc);
-                if (it && tab != TAB_SKINS) {
-                    std::string dmg = std::to_string(kGuns[g].damage) + " " + tr("damage");
+                if (it && tab != TAB_SKINS && it->kind != SHOP_GUNSKIN) {
+                    std::string dmg = std::to_string(gi.damage) + " " + tr("damage");
                     gfx.text(dmg, x + 20, y + 150, 20, kDim);
                 } else if (!it && tab == TAB_PISTOLS) {
                     gfx.text(tr("Q swaps to a pistol"), x + 20, y + 150, 18, kDim);
                 }
+            }
+            if (ad) {  // where it comes from
+                std::string from = ad->workshop ? std::string(tr("WORKSHOP")) : tr("ADD-ON") + std::string(": ") + ad->pack;
+                gfx.text(from, x + 18, y + ch - 28, fitSize(from, 16, cwd - 36, true), Color{255, 170, 90, 255}, true);
             }
             if (limited)
                 gfx.text(tr(it->limited == LIMIT_OWNER ? "OWNER ONLY" : it->limited == LIMIT_EARLY ? "EARLY ACCESS" : "UNRELEASED"), x + 18, y + ch - 28, 16,
@@ -3129,12 +3443,19 @@ void shopMenu(Profile& prof) {
             if (left > 0 && !prof.unlimited())
                 gfx.text(trf("{0}h left", {std::to_string((left + 3599) / 3600)}), tx2, y + 100, 18, kGem, true);
             if (!onSel) continue;
-            hint = worn ? "" : owned ? tr(tab == TAB_SUITS ? "Enter: wear it" : tab == TAB_SKINS ? "Enter: use it" : "Enter: start with it")
+            if (ad && ad->workshop && IsKeyPressed(KEY_DELETE)) {  // throw away something you made
+                if (removeWorkshopItem(ad->id)) tell(trf("{0} is gone", {name}));
+                break;  // the list changed
+            }
+            hint = worn ? (ad && ad->workshop ? std::string(tr("Delete: throw it away")) : std::string())
+                 : owned ? tr(it && it->kind == SHOP_SUIT ? "Enter: wear it" : it && it->kind == SHOP_GUNSKIN ? "Enter: use it" : tab == TAB_SUITS ? "Enter: wear it" : tab == TAB_SKINS ? "Enter: use it" : "Enter: start with it")
                          : limited ? tr("Enter: own it for a day for 1 MarsGem")
                                    : trf("Enter: buy for {0} MarsCoin", {std::to_string(it->price)});
+            if (ad && ad->workshop && !worn) hint += std::string("  -  ") + tr("Delete: throw it away");
             if (!act) continue;
-            std::string& choice = tab == TAB_SUITS ? prof.pending.skin : tab == TAB_WEAPONS ? prof.pending.weapon
-                                : tab == TAB_PISTOLS ? prof.pending.secondary : prof.pending.gunskin;
+            const int kindNow = it ? it->kind : kindOf[tab];
+            std::string& choice = kindNow == SHOP_SUIT ? prof.pending.skin : kindNow == SHOP_WEAPON ? prof.pending.weapon
+                                : kindNow == SHOP_SECONDARY ? prof.pending.secondary : prof.pending.gunskin;
             if (!owned && limited) {
                 if (prof.gems() < 1) tell(tr("You need a MarsGem: daily rewards, a 10 knockout streak, or 5 in a row with the Bob Gun."));
                 else {
@@ -3186,6 +3507,7 @@ void shopMenu(Profile& prof) {
         }
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
+                 : tab == TAB_WORKSHOP ? tr("Make your own, or put add-on packs in the addons folder. Friends in your games see them too.")
                                      : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),
                  90, 1080 - 80, 22, kDim);
         {  // a Back button, for the mouse and touch screens
@@ -4016,6 +4338,7 @@ int runGame(const std::string& ownerAccount) {
         Online online;
         Profile prof(store, online);
         prof.ownerAccount = ownerAccount;
+        loadAddons(addonFolders());
         autoLogin(prof);  // "Stay logged in"
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
