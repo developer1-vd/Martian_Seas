@@ -571,7 +571,7 @@ std::vector<int> carried(const Player& me) {
 // 1-9 and 0 pick a carried gun; the mouse wheel, E and R go up and down the list.
 bool emoteWheelOpen();
 int gunInput(const Player* me) {
-    if (emoteWheelOpen() || IsKeyDown(KEY_H)) return -1;  // 1-8 pick an emote
+    if (emoteWheelOpen() || IsKeyDown(KEY_H)) return -1;  // the number keys pick an emote
     if (!me) return -1;
     std::vector<int> mine = carried(*me);
     if (mine.empty()) return -1;
@@ -596,16 +596,33 @@ struct Look {
 
 bool chatTyping();
 
-// The emote wheel: hold H, point the mouse at one and let go (or press 1-8).
+// The emote wheel: hold H, point the mouse at one and let go (or press its number).
 // On a touch screen the Emote button opens it and a tap picks one.
 struct EmoteWheel {
+    const Profile* prof = nullptr;  // whose emotes: the rest are locked until bought
+    std::string toast;
+    double toastAt = -10;
+    bool owned(int e) const {
+        const ShopItem* it = emoteItem(e);
+        return !it || (prof && prof->owns(it->id));
+    }
+    int play(int e) {  // a locked one only says where to get it
+        if (e <= 0 || owned(e)) return e;
+        const ShopItem* it = emoteItem(e);
+        toast = trf("{0}: buy it in the Shop (Emotes) for {1} MarsCoin", {tr(kEmotes[e].label), std::to_string(it ? it->price : 0)});
+        toastAt = GetTime();
+        return 0;
+    }
     bool open = false;
     bool byTouch = false;  // opened with the Emote button: stays open until a tap
     int hover = 0;
     Vector2 aim{0, 0};
-    static constexpr float kR = 250, kSlot = 76;
+    static constexpr float kR = 360, kSlot = 48;
 
     Vector2 centre() const { return {RW() / 2, 540}; }
+    static int numKey(int e) {  // 1-9, 0, - and =
+        return e <= 9 ? KEY_ONE + e - 1 : e == 10 ? KEY_ZERO : e == 11 ? KEY_MINUS : e == 12 ? KEY_EQUAL : KEY_NULL;
+    }
     Vector2 slot(int e) const {  // emote 1 at the top, then clockwise
         float a = -PI / 2 + (e - 1) * (2 * PI / (EMOTE_COUNT - 1));
         return {centre().x + std::cos(a) * kR, centre().y + std::sin(a) * kR};
@@ -627,7 +644,7 @@ struct EmoteWheel {
         }
         if (!open) return 0;
         for (int i = 1; i < EMOTE_COUNT; ++i)
-            if (IsKeyPressed(KEY_ONE + i - 1)) { open = false; return i; }
+            if (IsKeyPressed(numKey(i))) { open = false; return play(i); }
         if (IsKeyPressed(KEY_ESCAPE)) { open = false; return 0; }
         if (captured) {
             Vector2 d = GetMouseDelta();
@@ -645,15 +662,20 @@ struct EmoteWheel {
                 Vector2 c = centre();
                 int e = std::hypot(at.x - c.x, at.y - c.y) < kR + kSlot ? pick({at.x - c.x, at.y - c.y}) : 0;
                 open = false;
-                return e;
+                return play(e);
             }
             return 0;
         }
-        if (!captured && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { open = false; return hover; }
-        if (!IsKeyDown(KEY_H)) { open = false; return hover; }
+        if (!captured && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { open = false; return play(hover); }
+        if (!IsKeyDown(KEY_H)) { open = false; return play(hover); }
         return 0;
     }
     void draw(float t) const {
+        if (!open && GetTime() - toastAt < 3) {
+            float a = std::clamp(float(3 - (GetTime() - toastAt)), 0.0f, 1.0f), w = gfx.textWidth(toast, 26, true) + 40;
+            rect(RW() / 2 - w / 2, 700, w, 50, fade({12, 14, 22, 230}, a));
+            gfx.textCentered(toast, RW() / 2, 712, 26, fade(kGold, a), true);
+        }
         if (!open) return;
         Vector2 c = centre();
         float k = K();
@@ -661,19 +683,32 @@ struct EmoteWheel {
         DrawRing({c.x * k, c.y * k}, (kR - kSlot - 22) * k, (kR - kSlot - 18) * k, 0, 360, 64, fade(kGold, 0.35f));
         for (int e = 1; e < EMOTE_COUNT; ++e) {
             Vector2 s = slot(e);
-            bool on = e == hover;
+            bool on = e == hover, have = owned(e);
             DrawCircleV({s.x * k, s.y * k}, kSlot * k, on ? Color{40, 34, 22, 240} : Color{20, 22, 32, 230});
             DrawRing({s.x * k, s.y * k}, (kSlot - (on ? 4 : 2)) * k, kSlot * k, 0, 360, 48, on ? kGold : Color{90, 90, 110, 255});
             // the face it shows, drawn flat (u is the wearer's right: our left)
-            float sc = on ? 640 : 560, cy = s.y - 6;
+            float sc = on ? 470 : 420, cy = s.y - 6;
             faceDots(e, t, [&](float u, float v, float d, Color col) {
+                if (!have) col = {110, 110, 125, 160};  // locked: greyed out
                 DrawCircleV({(s.x - u * sc) * k, (cy - v * sc) * k}, std::max(1.0f, d * sc * 0.5f * k), col);
             });
-            std::string name = tr(kEmotes[e].name);
-            gfx.textCentered(name, s.x, s.y + kSlot * 0.5f, 20, on ? kGold : kText, true);
-            gfx.text(std::to_string(e), s.x - kSlot * 0.62f, s.y - kSlot * 0.78f, 16, kDim, true);
+            std::string name = tr(kEmotes[e].label);
+            gfx.textCentered(name, s.x, s.y + kSlot * 0.5f, fitSize(name, 20, kSlot * 1.6f, true), on ? kGold : kText, true);
+            static const char* kKeys[] = {"", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="};
+            if (!have) {
+                const ShopItem* it = emoteItem(e);
+                gfx.textCentered(std::to_string(it ? it->price : 0), s.x, s.y - kSlot * 0.82f, 16, Color{240, 196, 70, 255}, true);
+            } else if (e < 13) {
+                gfx.text(kKeys[e], s.x - kSlot * 0.62f, s.y - kSlot * 0.78f, 16, kDim, true);
+            }
         }
-        gfx.textCentered(hover ? tr(kEmotes[hover].name) : tr("Emotes"), c.x, c.y - 18, 34, hover ? kGold : kText, true);
+        std::string mid = hover ? tr(kEmotes[hover].name) : tr("Emotes");
+        if (hover && !owned(hover)) {
+            const ShopItem* it = emoteItem(hover);
+            gfx.textCentered(trf("In the Shop: {0} MarsCoin", {std::to_string(it ? it->price : 0)}), c.x, c.y + 26, 20, kDim, true);
+        }
+        float size = fitSize(mid, 34, 2 * (kR - kSlot - 34), true);
+        gfx.textCentered(mid, c.x, c.y - size * 0.55f, size, hover ? kGold : kText, true);
     }
 };
 EmoteWheel gWheel;
@@ -914,7 +949,9 @@ struct Hud {
     void nameTags(const World& w, const Camera3D& cam, int viewId) {
         const Player* me = findPlayer(w, viewId);
         for (auto& p : w.players) {
-            if (!p.alive || p.id == viewId) continue;
+            if (!p.alive) continue;
+            bool emoting = p.emote > 0 && p.emote < EMOTE_COUNT && p.emoteT > 0;
+            if (p.id == viewId && !emoting) continue;
             if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size() && kVehicles[w.vehicles[size_t(p.vehicle)].kind].armored) continue;
             Vector3 head = to3(p.x, p.y, p.z + 1.25f);
             Vector3 to = Vector3Subtract(head, cam.position);
@@ -925,6 +962,15 @@ struct Hud {
                 continue;
             Vector2 s = GetWorldToScreenEx(head, cam, GetScreenWidth(), GetScreenHeight());
             float size = std::clamp(30 - d * 0.6f, 16.0f, 30.0f);
+            if (emoting) {  // what the emote says, in a bubble over the head
+                std::string say = tr(kEmotes[p.emote].name);
+                float ss = size * 0.95f, bw = gfx.textWidth(say, ss, true) + 24, by = s.y / K() - size - ss - 26;
+                float a = std::clamp(std::min(kEmotes[p.emote].time - p.emoteT, p.emoteT) / 0.25f, 0.0f, 1.0f);
+                rect(s.x / K() - bw / 2, by, bw, ss + 14, fade({12, 14, 22, 230}, a));
+                frame(s.x / K() - bw / 2, by, bw, ss + 14, fade(kGold, a), 2);
+                gfx.textCentered(say, s.x / K(), by + 6, ss, fade(kText, a), true);
+                if (p.id == viewId) continue;  // your own name stays off
+            }
             Color c = me && w.enemies(*me, p) ? kBad : teamCol(w, p);
             float tw = gfx.textWidth(p.name, size, true);
             gfx.text(p.name, s.x / K() - tw / 2, s.y / K() - size, size, c, true);
@@ -1775,11 +1821,14 @@ bool pickOtherWorld(Where& out) {
 }
 
 // Returns false if cancelled.
-bool pickWhere(Where& out) {
+bool pickWhere(Where& out, const Profile& prof) {
     std::vector<std::string> items, notes;
+    auto locked = [&](int i) { const ShopItem* m = mapItem(i); return m && !prof.owns(m->id); };
     for (int i = 0; i < kSiteCount; ++i) {
-        items.push_back(kSites[i].name);
-        notes.push_back(std::string(tr(kSites[i].blurb)) + "  (" + siteLabel(kSites[i].lat, kSites[i].lon) + ")");
+        const ShopItem* m = mapItem(i);
+        items.push_back(locked(i) ? std::string(kSites[i].name) + "  [" + tr("Shop") + "]" : std::string(kSites[i].name));
+        notes.push_back(locked(i) ? trf("Buy it in the Shop (Maps) for {0} MarsCoin", {std::to_string(m->price)})
+                                  : std::string(tr(kSites[i].blurb)) + "  (" + siteLabel(kSites[i].lat, kSites[i].lon) + ")");
     }
     items.push_back(tr("Anywhere - a random spot"));
     notes.push_back(tr("any latitude and longitude on the planet"));
@@ -1788,6 +1837,10 @@ bool pickWhere(Where& out) {
     while (true) {
         int c = Menu::choose(tr("Where on Mars?"), items, 0, notes);
         if (c < 0) return false;
+        if (c < kSiteCount && locked(c)) {
+            Menu::show({trf("{0} is a map from the Shop.", {kSites[c].name}), trf("Buy it in the Shop (Maps) for {0} MarsCoin", {std::to_string(mapItem(c)->price)})});
+            continue;
+        }
         if (c < kSiteCount) { out = Where{}; out.site = c; }
         else if (c == kSiteCount) out = randomWhere();
         else if (!pickOtherWorld(out)) continue;
@@ -1796,6 +1849,7 @@ bool pickWhere(Where& out) {
 }
 
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
+    gWheel.prof = &prof;
     loadingFrame(mode != Mode::Explore ? tr("Building the arena...") : where.globe.mars() ? tr("Landing on Mars...")
                                                                                   : trf("Landing on {0}...", {where.globe.name}));
     World w;
@@ -2011,6 +2065,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     r.input.emote = 0;
                 }
             w.step(dt, inputs);
+            static const bool testKO = std::getenv("MARTIAN_SEAS_KO") != nullptr;  // for screenshots: go down every few seconds
+            static float koT = 0;
+            if (testKO && w.players[0].alive && (koT += dt) > 1.5f) { koT = 0; w.knockOut(0); }
 
             // --- account stats
             prof.played(dt);
@@ -2092,6 +2149,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
 // Joining someone else's game
 // ---------------------------------------------------------------------------
 Next runJoin(const std::string& host, int port, Profile& prof) {
+    gWheel.prof = &prof;
     loadingFrame(trf("Connecting to {0} ...", {host + ":" + std::to_string(port)}));
     std::string err;
     Conn conn;
@@ -2753,9 +2811,10 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_PARTS, TAB_EXTRAS, TABS };
-    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, -1, -1};
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, SHOP_MAP, -1, -1};
     int tab = TAB_SUITS, sel = 0;
+    if (const char* t = std::getenv("MARTIAN_SEAS_SHOP_TAB")) tab = std::clamp(std::atoi(t), 0, TABS - 1);  // for screenshots
     int scrollRow = 0;  // the first row of cards shown
     std::string note;
     double noteAt = -10;
@@ -2778,7 +2837,7 @@ void shopMenu(Profile& prof) {
         } else if (tab == TAB_EXTRAS) {
             items.push_back(0);  // the streak shield
         } else {
-            items.push_back(-1);
+            if (tab != TAB_MAPS) items.push_back(-1);  // maps have no default card (for emotes it is the free one)
             for (int i = 0; i < kShopCount; ++i) if (kShop[i].kind == kindOf[tab]) items.push_back(i);
         }
         int n = int(items.size());
@@ -2809,7 +2868,7 @@ void shopMenu(Profile& prof) {
             gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
         }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Parts", "Extras"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Maps", "Parts", "Extras"};
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
@@ -2820,7 +2879,6 @@ void shopMenu(Profile& prof) {
             gfx.text(label, tx + 23, 212, 26, on ? Color{20, 14, 10, 255} : kText, true);
             tx += w + 12;
         }
-        gfx.text(tr("Tab: switch"), tx + 10, 216, 22, kDim);
 
         const float x0 = 90, y0 = 290, gap = 18;
         const float cwd = cols == 3 ? 400 : 282, ch = cols == 3 ? 150 : 200;
@@ -2891,6 +2949,79 @@ void shopMenu(Profile& prof) {
                             prof.pending.shields = have + 1;
                             prof.save();
                             tell(tr("Bought a streak shield!"));
+                        }
+                    }
+                }
+                continue;
+            }
+            if (tab == TAB_EMOTES) {  // an emote: buy it once, then it is on your wheel (hold H)
+                const ShopItem* m = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
+                int e = m ? m->gun : EMOTE_LOOK;
+                bool have = !m || prof.owns(m->id);
+                frame(x, y, cwd, ch, onSel ? kGold : have ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                std::string name = tr(kEmotes[e].label);
+                gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
+                float fx = x + 70, fy = y + 106, sc = 560;
+                DrawCircleV({fx * K(), fy * K()}, 52 * K(), {16, 20, 30, 255});
+                faceDots(e, float(GetTime()), [&](float u, float v, float d, Color col) {
+                    DrawCircleV({(fx - u * sc) * K(), (fy - v * sc) * K()}, std::max(1.0f, d * sc * 0.5f * K()), col);
+                });
+                float tx2 = x + 132;
+                if (!m) gfx.text(tr("FREE"), tx2, y + 70, 20, kGreen, true);
+                else if (have) gfx.text(tr("OWNED"), tx2, y + 70, 20, kGreen, true);
+                else {
+                    coinIcon(tx2 + 10, y + 84, 11);
+                    gfx.text(std::to_string(m->price), tx2 + 26, y + 70, 26, prof.coins() >= m->price ? kGold : Color{200, 90, 80, 255}, true);
+                }
+                if (onSel) {
+                    std::string says = tr(kEmotes[e].name);
+                    hint = have ? says : trf("Enter: buy for {0} MarsCoin", {std::to_string(m->price)}) + "  -  " + says;
+                    if (act && !have) {
+                        if (prof.guest) tell(tr("Log in to buy emotes."));
+                        else if (prof.coins() < m->price) tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(m->price - prof.coins())}));
+                        else {
+                            if (!prof.unlimited()) prof.pending.spent += m->price;
+                            prof.pending.owned.insert(m->id);
+                            prof.save();
+                            tell(trf("Bought {0}! Hold H in a game to use it.", {name}));
+                        }
+                    }
+                }
+                continue;
+            }
+            if (tab == TAB_MAPS) {  // a place on Mars: buy it once, then pick it under "Where on Mars?"
+                const ShopItem& m = kShop[items[size_t(i)]];
+                const SiteStyle& site = kSites[std::clamp(m.gun, 0, kSiteCount - 1)];
+                bool have = prof.owns(m.id);
+                frame(x, y, cwd, ch, onSel ? kGold : have ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                std::string name = tr(m.name);
+                gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
+                float px = x + 70, py = y + 108, pr = 44;  // a little globe of the place
+                DrawCircleV({px * K(), py * K()}, pr * K(), {m.r, m.g, m.b, 255});
+                DrawCircleV({(px - pr * 0.3f) * K(), (py - pr * 0.3f) * K()}, pr * 0.45f * K(), fade(WHITE, 0.12f));
+                for (int c = 0; c < 4; ++c)  // craters
+                    DrawCircleLinesV({(px + std::cos(c * 2.1f + m.gun) * pr * 0.5f) * K(), (py + std::sin(c * 2.7f + m.gun) * pr * 0.45f) * K()},
+                                     pr * (0.12f + 0.05f * (c % 2)) * K(), fade(BLACK, 0.35f));
+                if (site.ice) DrawCircleV({px * K(), (py - pr * 0.6f) * K()}, pr * 0.38f * K(), {240, 245, 255, 230});  // ice cap
+                float tx2 = x + 132;
+                if (have) {
+                    gfx.text(tr("OWNED"), tx2, y + 70, 20, kGreen, true);
+                } else {
+                    coinIcon(tx2 + 10, y + 84, 11);
+                    gfx.text(std::to_string(m.price), tx2 + 26, y + 70, 26, prof.coins() >= m.price ? kGold : Color{200, 90, 80, 255}, true);
+                }
+                std::string blurb = tr(site.blurb);
+                gfx.text(blurb, x + 128, y + 116, fitSize(blurb, 15, cwd - 140), kDim);
+                if (onSel) {
+                    hint = have ? tr("Yours: pick it under \"Where on Mars?\"") : trf("Enter: buy for {0} MarsCoin", {std::to_string(m.price)});
+                    if (act && !have) {
+                        if (prof.guest) tell(tr("Log in to buy maps."));
+                        else if (prof.coins() < m.price) tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(m.price - prof.coins())}));
+                        else {
+                            if (!prof.unlimited()) prof.pending.spent += m.price;
+                            prof.pending.owned.insert(m.id);
+                            prof.save();
+                            tell(trf("Bought {0}!", {name}));
                         }
                     }
                 }
@@ -2984,7 +3115,10 @@ void shopMenu(Profile& prof) {
             std::string wn = worn ? std::string(tr(worn->name)) : std::string(tr("Plain suit"));
             gfx.text(wn, px + 24, y0 + 18, 28, kText, true);
         }
-        if (!hint.empty()) gfx.text(hint, RW() - 110 - gfx.textWidth(hint, 24), 220, 24, kText);
+        if (!hint.empty()) {  // under the tabs, right-aligned, shrunk to fit
+            float hs = std::clamp(24 * (RW() - 200) / std::max(1.0f, gfx.textWidth(hint, 24)), 14.0f, 22.0f);
+            gfx.text(hint, RW() - 110 - gfx.textWidth(hint, hs), 260, hs, kText);
+        }
         if (GetTime() - noteAt < 3) {
             float w = gfx.textWidth(note, 28, true) + 60;
             rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 200});
@@ -3854,6 +3988,7 @@ int runGame(const std::string& ownerAccount) {
                 else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
                 else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
                 else if (a == "mars") next = runLocal(Mode::Explore, prof, -1, "", wh);
+                else if (a == "shop") shopMenu(prof);
                 else if (style >= GLOBE_MARS) {
                     wh.globe = style == GLOBE_MOON ? Globe{GLOBE_MOON, 11, "Phobos"} : randomGlobe(style);
                     next = runLocal(Mode::Explore, prof, -1, "", wh);
@@ -3877,7 +4012,7 @@ int runGame(const std::string& ownerAccount) {
                         Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : act == Start::LMS ? Mode::LMS
                                : act == Start::GunGame ? Mode::GunGame : Mode::Hill;
                         gTrip = Trip{};
-                        if (pickWhere(wh)) next = runLocal(m, prof, -1, "", wh);
+                        if (pickWhere(wh, prof)) next = runLocal(m, prof, -1, "", wh);
                         break;
                     }
                     case Start::Host: case Start::Join: {
@@ -3888,7 +4023,7 @@ int runGame(const std::string& ownerAccount) {
                         }
                         if (act == Start::Host) {
                             int m = Menu::choose(tr("Host - pick a mode"), modes);
-                            if (m < 0 || !pickWhere(wh) || !Menu::ask(tr("Port"), portStr)) break;
+                            if (m < 0 || !pickWhere(wh, prof) || !Menu::ask(tr("Port"), portStr)) break;
                             next = runLocal(modeIds[m], prof, std::atoi(portStr.c_str()), "", wh);
                         } else {
                             if (!Menu::ask(tr("Host address"), host) || !Menu::ask(tr("Port"), portStr)) break;
@@ -3898,7 +4033,7 @@ int runGame(const std::string& ownerAccount) {
                     }
                     case Start::Mars:
                         gTrip = Trip{};
-                        if (pickWhere(wh)) next = runLocal(Mode::Explore, prof, -1, "", wh);
+                        if (pickWhere(wh, prof)) next = runLocal(Mode::Explore, prof, -1, "", wh);
                         break;
                     case Start::Space: next = runSpace(prof, true); break;
                     case Start::Shop:

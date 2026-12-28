@@ -225,6 +225,12 @@ the game asks **Where on Mars?**:
 | Utopia Planitia | flat plains peppered with craters |
 | Noctis Labyrinthus | a maze of collapsed valleys |
 | North Polar Cap | layered ice and frozen dust, with mesas |
+| Arsia Mons (shop, 400) | a caldera ringed by steep lava walls |
+| Medusae Fossae (shop, 450) | wind-carved ridges and long dunes |
+| Elysium Planitia (shop, 300) | smooth lava plains where InSight listened |
+| Hebes Chasma (shop, 550) | a closed canyon with a mesa in the middle |
+| Argyre Basin (shop, 600) | a frosty impact basin in the far south |
+| South Polar Cap (shop, 700) | ice pits and frozen cliffs at the bottom of Mars |
 | Anywhere | a random latitude and longitude; the same spot always gives the same kind of ground, and spots past 75° are icy |
 | Another world... | Phobos, or a planet from beyond Mars (see below) |
 
@@ -379,25 +385,47 @@ gets the Owner Gun: you have it in games you host, not in games you join.
 ### Emotes
 
 Hold **H** for the emote wheel, point the mouse at one and let go (or press
-1-8 while holding H); on a touch screen, tap **Emote** and then one. Each
-emote has a body animation and a face that lights up on your helmet visor:
+its number while holding H); on a touch screen, tap **Emote** and then one.
+Each emote has a body animation and an expression that lights up on your
+helmet visor, and what it says floats over your head while it plays.
 
-| Emote | Face | Body |
-| --- | --- | --- |
-| Wave | happy ^ ^ eyes, smile | waves one hand |
-| Cheer | big eyes, open grin | arms up, little hops, confetti |
-| Laugh | > < eyes, laughing mouth | rocks back, hands on the belly |
-| Dance | sunglasses, smirk | steps, arm pumps, sways (5 s) |
-| Salute | steady eyes, set brows | hand at the brow |
-| Cry | sad eyes, frown, tears | hunched, hands under the chin |
-| Rage | red angry brows, gritted teeth | shakes a fist, steam from the ears |
-| Love | pink heart eyes | hands over the heart, hearts float up |
+**Look both ways before crossing the road** is free for everyone. The rest
+are bought once with MarsCoin in the shop's **Emotes** tab; locked ones show
+greyed out on the wheel with their price.
+
+| Emote | Price | Visor | Body |
+| --- | --- | --- | --- |
+| Look both ways before crossing the road | free | one eye looking left, right, left | head turns left, right, left |
+| Are you serious right now? | 200 | one flat, half-lidded eye | hands on hips, head tilted |
+| Happy | 150 | one round eye looking up | waves, little bounces |
+| Mad | 150 | one eye under a heavy brow (red) | shakes a fist, steam from the ears |
+| YOU ARE SUSSY | 250 | "SUS!" (red) | points at you, hand on hip |
+| GoodGame :) | 200 | "GG" between two lines | claps, confetti |
+| Cool | 300 | a glowing band with a glint | dances (5 s) |
+| Goofy | 250 | one huge and one tiny rolling eye, tongue out | arms flailing, wobbling |
+| Pointing | 150 | an eye and an arrow | points and sweeps slowly |
+| Good game | 200 | a tick in a ring | thumbs up, nodding |
+| Victory dance | 400 | a spinning star | fists pumping, hopping, twirling |
+| Loss dance | 300 | a big L and a teary eye | slumped, arms dangling, shuffling |
+| Sleeping | 250 | a shut eye, Zs drifting up | head down, limp, breathing |
+| Wave | 150 | a big closed smiling eye | the classic big wave |
+| ... (Hand up) | 200 | a blank stare | one hand stuck straight up, dead still |
+| NO WAY OH MY GOD OH MY GOD | 350 | a huge shaking eye and "!!" | hands on the helmet, jumping about |
+| T-Pose spin | 500 | a dizzy spiral | a T-pose spinning faster and faster (6 s) |
+| Giggle >:) | 250 | a sly arched eye | hand over the mouth, shoulders shaking |
+| Shock | 200 | a wide eye, tiny pupil, spikes | jumps back, arms flung out, trembling |
 
 The camera swings round to the front while yours plays, and your gun goes
 on your back. You can walk during an emote; shooting, melee, a grenade, the
 wingsuit or getting in a vehicle ends it. Bots sometimes emote after a
-knockout. Faces also show up by themselves: a wince when you are hit and
-X-eyes when you are knocked out.
+knockout.
+
+### Spawning and going down
+
+You beam in: a column of light in your team colour, a drop from above,
+a squash as you land and a ring of light on the ground. When you are
+knocked out the hit jolts you back a step, you twist as you topple, and
+after two seconds the body melts into motes of light.
 
 ## Accounts
 
@@ -601,6 +629,10 @@ is kept.
   you also start with; **Q** swaps to your best pistol and back. Pistols
   (Rover Sidearm, Dust Devil, Olympus Revolver, Flare Pistol) also turn up in
   crates. **Weapon skins** recolour every gun you hold.
+- **Emotes**: every emote but the starter one (see Emotes below).
+- **Maps** (300-700 MarsCoin): Arsia Mons, Medusae Fossae, Elysium
+  Planitia, Hebes Chasma, Argyre Basin and South Polar Cap. Bought once;
+  they then show under "Where on Mars?" (until then they are marked [Shop]).
 - **Early access** guns: seven new main guns (Deimos Burst Rifle, Cryo Beam,
   Arc Thrower, Hellas Minigun, Valles Sniper, Olympus Rocket Launcher,
   Graviton Mortar) and two pistols (Spark Pistol, Tharsis Hand Cannon). Until

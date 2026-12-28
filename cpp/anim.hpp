@@ -14,7 +14,10 @@ public:
     void apply(AstroPose& pose) const;
 
     // Where a dead player lies (they stay put until they respawn).
-    bool lying() const { return deadT_ >= 0 && deadT_ < 6; }
+    bool lying() const { return deadT_ >= 0 && deadT_ < kGone; }
+    float deadTime() const { return deadT_; }    // seconds since going down (< 0 alive)
+    float spawnTime() const { return spawnT_; }  // seconds since coming (back) in
+    static constexpr float kGone = 2.9f;         // a knocked-out body has turned to light by now
     float deadX = 0, deadY = 0, deadZ = 0, deadA = 0;
 
 private:
@@ -28,4 +31,5 @@ private:
     float deadT_ = -1;
     float glide_ = 0;
     float melee_ = 0;
+    float spawnT_ = 99;
 };

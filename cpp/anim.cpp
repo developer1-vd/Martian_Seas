@@ -20,6 +20,8 @@ void Animator::update(const Player& p, float ground, float dt) {
         return;
     }
     bool teleported = std::hypot(p.x - x_, p.y - y_) > 3 || std::fabs(p.z - z_) > 6;
+    if (!wasAlive_) spawnT_ = 0;  // just (re)spawned: the beam-in plays
+    else spawnT_ += dt;
     if (!init_ || !wasAlive_ || teleported) {
         x_ = p.x; y_ = p.y; z_ = p.z; a_ = p.a;
         vx_ = vy_ = vz_ = speed_ = 0;
@@ -117,5 +119,6 @@ void Animator::apply(AstroPose& q) const {
     q.flinch = flinch_;
     q.idle = idle_;
     q.dead = deadT_;
+    q.spawn = spawnT_ < 1.0f ? spawnT_ : -1.0f;
     q.glide = glide_;
 }

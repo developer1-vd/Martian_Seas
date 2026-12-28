@@ -30,7 +30,8 @@ struct SiteStyle {
     bool ice;
     const char* blurb;
 };
-constexpr int kSiteCount = 8;
+constexpr int kSiteCount = 14;  // the first 8 are free; the rest are bought in the shop (Maps)
+constexpr int kFreeSites = 8;
 extern const SiteStyle kSites[kSiteCount];
 // A spot anywhere on the planet: its look is worked out from the coordinates.
 SiteStyle randomSite(float lat, float lon);
@@ -285,6 +286,7 @@ public:
 
     std::string snapshot() const;
     void applySnapshot(const std::vector<std::string>& lines);
+    void knockOut(int id) { if (id >= 0 && size_t(id) < players.size() && players[size_t(id)].alive) kill(players[size_t(id)], nullptr, GUN_BOB); }  // for tests
 
 private:
     Rng rng_{1};

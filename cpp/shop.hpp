@@ -7,9 +7,10 @@
 #include <cstring>
 #include <string>
 
+#include "emotes.hpp"
 #include "guns.hpp"
 
-enum ShopKind { SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN };
+enum ShopKind { SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_MAP, SHOP_EMOTE };  // an emote's "gun" is its number  // a map's "gun" is its place in kSites
 // Suit designs: more than a colour. Each adds its own pieces to the astronaut.
 enum SuitStyle { STYLE_PLAIN, STYLE_ARMOR, STYLE_SCOUT, STYLE_HEAVY, STYLE_COMMANDER };
 enum Limited { LIMIT_NONE, LIMIT_UNRELEASED, LIMIT_OWNER, LIMIT_EARLY };  // early access: new, a MarsGem a day until released
@@ -85,6 +86,32 @@ inline constexpr ShopItem kShop[] = {
     {"skin_gold",    "Gold",             1200, SHOP_GUNSKIN, 240, 190, 70, 0.2f, -1, 0, 255, 230, 150, 255},
     {"skin_nebula",  "Nebula Swirl",        0, SHOP_GUNSKIN, 60, 30, 110, 0.7f, -1, 0, 120, 200, 255, 255, 0, 0, 0, LIMIT_UNRELEASED, 1},
     {"skin_owner",   "Owner Gold",          0, SHOP_GUNSKIN, 255, 215, 40, 0.9f, -1, 0, 255, 250, 200, 255, 0, 0, 0, LIMIT_OWNER, 2},
+    // maps: places on Mars to battle and explore (gun: the place in kSites)
+    {"map_arsia",    "Arsia Mons",        400, SHOP_MAP, 170,  80,  50, 0, 8},
+    {"map_medusae",  "Medusae Fossae",    450, SHOP_MAP, 205, 160, 110, 0, 9},
+    {"map_elysium",  "Elysium Planitia",  300, SHOP_MAP, 120,  90,  80, 0, 10},
+    {"map_hebes",    "Hebes Chasma",      550, SHOP_MAP, 180, 100,  70, 0, 11},
+    {"map_argyre",   "Argyre Basin",      600, SHOP_MAP, 200, 190, 200, 0, 12},
+    {"map_southcap", "South Polar Cap",   700, SHOP_MAP, 230, 235, 245, 0, 13},
+    // emotes ("Look both ways before crossing the road" is free for everyone)
+    {"emote_serious", "Are you serious right now?", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_SERIOUS},
+    {"emote_happy", "Happy", 150, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_HAPPY},
+    {"emote_mad", "Mad", 150, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_MAD},
+    {"emote_sus", "YOU ARE SUSSY", 250, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_SUS},
+    {"emote_gg", "GoodGame :)", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_GG},
+    {"emote_cool", "Cool", 300, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_COOL},
+    {"emote_goofy", "Goofy", 250, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_GOOFY},
+    {"emote_point", "Pointing", 150, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_POINT},
+    {"emote_goodgame", "Good game", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_GOODGAME},
+    {"emote_victory", "Victory dance", 400, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_VICTORY},
+    {"emote_loss", "Loss dance", 300, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_LOSS},
+    {"emote_sleep", "Sleeping", 250, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_SLEEP},
+    {"emote_wave", "Wave", 150, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_WAVE},
+    {"emote_handup", "...", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_HANDUP},
+    {"emote_omg", "NO WAY OH MY GOD OH MY GOD", 350, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_OMG},
+    {"emote_tspin", "T-Pose spin", 500, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_TSPIN},
+    {"emote_giggle", "Giggle >:)", 250, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_GIGGLE},
+    {"emote_shock", "Shock", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_SHOCK},
 };
 constexpr int kShopCount = int(sizeof(kShop) / sizeof(kShop[0]));
 constexpr int countKind(int kind) {
@@ -109,6 +136,14 @@ inline int numberOf(int kind, const std::string& id) {
     for (auto& it : kShop)
         if (it.kind == kind) { ++n; if (id == it.id) return n; }
     return 0;
+}
+inline const ShopItem* mapItem(int site) {  // nullptr: a free map
+    for (auto& it : kShop) if (it.kind == SHOP_MAP && it.gun == site) return &it;
+    return nullptr;
+}
+inline const ShopItem* emoteItem(int e) {  // nullptr: free (the starter emote)
+    for (auto& it : kShop) if (it.kind == SHOP_EMOTE && it.gun == e) return &it;
+    return nullptr;
 }
 inline const ShopItem* suitItem(int n) { return nthOfKind(SHOP_SUIT, n); }
 inline const ShopItem* gunSkinItem(int n) { return nthOfKind(SHOP_GUNSKIN, n); }

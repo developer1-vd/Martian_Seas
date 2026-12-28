@@ -24,6 +24,7 @@ struct AstroPose {
     float idle = 0;        // 0..1 standing still for a while
     float slope = 0;       // ground slope under you along your facing, radians
     float dead = -1;       // seconds since death (< 0 alive)
+    float spawn = -1;      // seconds since spawning, while the beam-in plays (< 0: done)
     float glide = 0;       // wingsuit dive angle, radians (+ nose down)
     float aimPitch = 0;    // arm and gun follow the aim
     bool gliding = false;  // wingsuit open
@@ -45,6 +46,7 @@ struct AstroPose {
     float shield = 0;
     int emote = 0;         // emote playing (emotes.hpp)
     float emoteK = 0;      // 0..1: how far the emote has blended in
+    float emoteAge = 0;    // seconds since it started
     int face = 0;          // face lit on the visor (emotes.hpp Face)
     float faceK = 0;       // 0..1: how bright
     bool fine = true;      // small details (off far away and in the shadow pass)

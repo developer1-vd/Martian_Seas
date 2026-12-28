@@ -67,6 +67,13 @@ const SiteStyle kSites[kSiteCount] = {
     {"Utopia Planitia",      49.7f,  118.0f, 0.15f, 1.0f, 0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 0.0f, false, "flat plains peppered with craters"},
     {"Noctis Labyrinthus",   -6.9f, -102.0f, 0.30f, 0.15f, 0.0f, 0.1f, 0.0f, 0.3f, 1.0f, 0.0f, false, "a maze of collapsed valleys"},
     {"North Polar Cap",      85.0f,    0.0f, 0.30f, 0.1f, 0.0f, 0.5f, 0.0f, 0.6f, 0.0f, 0.0f, true, "layered ice and frozen dust"},
+    // from the shop
+    {"Arsia Mons",           -8.3f, -120.5f, 0.35f, 0.2f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f, 0.8f, false, "a caldera ringed by steep lava walls"},
+    {"Medusae Fossae",       -3.2f, -163.0f, 0.20f, 0.1f, 0.0f, 0.7f, 0.0f, 0.9f, 0.0f, 0.0f, false, "wind-carved ridges and long dunes"},
+    {"Elysium Planitia",      3.0f,  154.7f, 0.12f, 0.5f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.2f, false, "smooth lava plains where InSight listened"},
+    {"Hebes Chasma",         -1.1f,  -76.2f, 0.30f, 0.1f, 0.8f, 0.1f, 1.0f, 0.0f, 0.0f, 0.0f, false, "a closed canyon with a mesa in the middle"},
+    {"Argyre Basin",        -49.7f,  -43.4f, 0.35f, 0.8f, 0.0f, 0.2f, 0.0f, 0.3f, 0.0f, 0.0f, true, "a frosty impact basin in the far south"},
+    {"South Polar Cap",     -86.0f,    0.0f, 0.25f, 0.15f, 0.0f, 0.3f, 0.0f, 0.4f, 0.3f, 0.0f, true, "ice pits and frozen cliffs at the bottom of Mars"},
 };
 
 std::string siteLabel(float lat, float lon) {
@@ -877,8 +884,9 @@ void World::kill(Player& v, Player* k, int gun) {
         if (k->bobStreak == 5) addFeed(trf("{0}: 5 in a row with the Bob Gun!", {k->name}), 5);
         if (mode == Mode::TDM) teamScore[k->team]++;
         if (!k->human && k->alive && k->vehicle < 0 && rng_.range(0, 2) == 0) {  // bots sometimes show off
-            static const int kShowOff[] = {EMOTE_WAVE, EMOTE_CHEER, EMOTE_LAUGH, EMOTE_DANCE, EMOTE_LOVE, EMOTE_SALUTE};
-            k->emote = kShowOff[rng_.range(0, 5)];
+            static const int kShowOff[] = {EMOTE_SERIOUS, EMOTE_HAPPY, EMOTE_SUS, EMOTE_GG, EMOTE_COOL, EMOTE_GOOFY,
+                                           EMOTE_POINT, EMOTE_VICTORY, EMOTE_LOOK, EMOTE_TSPIN, EMOTE_GIGGLE, EMOTE_SHOCK};
+            k->emote = kShowOff[rng_.range(0, 11)];
             k->emoteT = kEmotes[k->emote].time;
         }
         if (mode == Mode::GunGame && k->alive) {

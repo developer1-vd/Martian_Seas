@@ -211,6 +211,10 @@ Matrix basisMatrix(Vector3 pos, Vector3 fwd, Vector3 up, Vector3 right) {
 }
 
 // A unit cylinder (base at 0, height 1) stretched from a to b.
+float sstep(float a, float b, float x) {
+    float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
 Matrix stretch(Vector3 a, Vector3 b, float radius) {
     Vector3 d = Vector3Subtract(b, a);
     float len = Vector3Length(d);
@@ -838,15 +842,10 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         if (p.alive && p.emote > 0 && p.emote < EMOTE_COUNT && p.emoteT > 0) {
             float age = kEmotes[p.emote].time - p.emoteT;
             pose.emote = p.emote;
+            pose.emoteAge = age;
             pose.emoteK = std::clamp(std::min(age, p.emoteT) / 0.3f, 0.0f, 1.0f);
             pose.face = p.emote;
             pose.faceK = std::clamp(std::min(age, p.emoteT) / 0.2f, 0.0f, 1.0f);
-        } else if (!p.alive) {
-            pose.face = FACE_KO;
-            pose.faceK = std::clamp((pose.dead - 0.3f) / 0.4f, 0.0f, 1.0f);
-        } else if (pose.flinch > 0.1f) {
-            pose.face = FACE_OUCH;
-            pose.faceK = std::clamp(pose.flinch * 2.5f, 0.0f, 1.0f);
         }
         float px = p.alive ? p.x : an.deadX, py = p.alive ? p.y : an.deadY, pz = p.alive ? p.z : an.deadZ, pa = p.alive ? p.a : an.deadA;
         if (pose.air < 0.5f) {  // feet follow the slope underfoot
@@ -869,7 +868,31 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
             Matrix vb = place(v.x, v.y, v.z, v.a);
             base = MatrixMultiply(MatrixTranslate(so.x, so.y, so.z), vb);
         }
+        float gone = an.deadTime() >= 0 ? sstep(2.0f, Animator::kGone, an.deadTime()) : 0.0f;
+        if (gone > 0) base = MatrixMultiply(MatrixScale(1 + 0.15f * gone, 1 - 0.95f * gone, 1 + 0.15f * gone), base);  // melting into light
         drawAstronaut(pose, base);
+        if (!shadow && p.alive && pose.spawn >= 0 && p.vehicle < 0 && !(p.id == viewId && camMode == CAM_FIRST)) {
+            // the beam it arrived in, and a ring of light where it lands
+            float a = pose.spawn, beam = (1 - sstep(0.4f, 1.0f, a)) * sstep(0.0f, 0.08f, a);
+            Color tc = pose.team;
+            Vector3 g = to3(px, py, pz);
+            BeginBlendMode(BLEND_ADDITIVE);
+            rlDisableDepthMask();
+            gfx.draw(gfx.cylinder, stretch(g, Vector3Add(g, {0, 7, 0}), 0.42f), {tc.r, tc.g, tc.b, (unsigned char)(45 * beam)}, 1);
+            gfx.draw(gfx.cylinder, stretch(g, Vector3Add(g, {0, 7, 0}), 0.16f), {255, 255, 255, (unsigned char)(70 * beam)}, 1);
+            float ring = sstep(0.45f, 1.0f, a);
+            if (ring > 0 && ring < 1) {  // a thin ring of light spreading over the ground
+                float r = 0.3f + 1.4f * ring;
+                for (int i = 0; i < 28; ++i) {
+                    float an = i * 2 * PI / 28;
+                    DrawBillboard(camera, gfx.glow, Vector3Add(g, {std::cos(an) * r, 0.08f, std::sin(an) * r}), 0.32f,
+                                  {tc.r, tc.g, tc.b, (unsigned char)(230 * (1 - ring))});
+                }
+            }
+            DrawBillboard(camera, gfx.glow, Vector3Add(g, {0, 0.5f, 0}), 1.4f * beam, {tc.r, tc.g, tc.b, (unsigned char)(80 * beam)});
+            rlEnableDepthMask();
+            EndBlendMode();
+        }
         if (!shadow && p.alive && p.flash > 0 && !p.gliding && pose.showGun) {
             float cp = std::cos(p.pitch);
             Vector3 m = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
@@ -967,6 +990,17 @@ void SurfaceView::updateParticles(const World& w, float dt) {
             add(to3(p.x + rnd(0.4f), p.y + rnd(0.4f), w.groundAt(p.x, p.y) + 0.1f), {rnd(1.2f), 0.4f, rnd(1.2f)}, 1.6f, 0.9f, {170, 110, 80, 110}, false);
     }
     if (emit) {
+        for (const auto& p : w.players) {  // a knocked-out body breaks up into motes of light
+            const Animator& an = anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)];
+            float dt2 = an.deadTime();
+            if (p.alive || dt2 < 1.9f || dt2 > Animator::kGone) continue;
+            Color team = teamColor(w, p);
+            for (int i = 0; i < 4; ++i) {
+                float ox = GetRandomValue(-600, 600) / 1000.0f, oy = GetRandomValue(-600, 600) / 1000.0f;
+                add(to3(an.deadX + ox * std::cos(an.deadA), an.deadY + ox * std::sin(an.deadA) + oy * 0.4f, an.deadZ + 0.15f),
+                    {0, 1.2f + GetRandomValue(0, 100) / 100.0f, 0}, 0.9f, 0.14f, i % 2 ? team : Color{255, 255, 255, 255}, true);
+            }
+        }
         for (const auto& p : w.players) {
             if (!p.alive || !p.thrusting || p.vehicle >= 0) continue;
             float bx = p.x - std::cos(p.a) * 0.22f, by = p.y - std::sin(p.a) * 0.22f;
