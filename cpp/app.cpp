@@ -550,7 +550,8 @@ struct MatchTracker {
         if (over && !wasOver) {
             prof.pending.matches++;
             prof.earn(Profile::kCoinsMatch);
-            if (w.winnerId == myId || (w.mode == Mode::TDM && w.winnerTeam == me.team)) prof.pending.wins++, prof.earn(Profile::kCoinsWin);
+            if (w.winnerId == myId || ((w.mode == Mode::TDM || w.mode == Mode::Survival) && w.winnerTeam == me.team))
+                prof.pending.wins++, prof.earn(Profile::kCoinsWin);
             prof.save();
         }
         wasOver = over;
@@ -747,6 +748,7 @@ Input readInput(Look& look, bool captured) {
     in.melee = (captured && !wheel && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) || IsKeyPressed(KEY_X) || touch::pressed(touch::MELEE);
     in.grenade = IsKeyPressed(KEY_Z) || touch::pressed(touch::GRENADE);
     in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
+    in.upgrade = IsKeyPressed(KEY_U) || touch::pressed(touch::UPGRADE);
     return in;
 }
 
@@ -844,6 +846,12 @@ struct Hud {
             poly(p, 4, r + 2 * K(), 0, {0, 0, 0, 170});
             poly(p, 4, r, 0, c);
             if (whole && l.found) gfx.text(l.name, p.x / K() + 10, p.y / K() - 10, 18, kGold, true);
+        }
+        for (auto& pj : w.pumps) {  // pumpjacks: brighter the more oil they hold
+            Vector2 p = at(pj.x, pj.y);
+            float r = (whole ? 8 : 6) * K();
+            poly(p, 3, r + 2 * K(), -90, {0, 0, 0, 170});
+            poly(p, 3, r, -90, fade(Color{255, 170, 40, 255}, 0.35f + 0.65f * pj.oil / World::kPumpCap));
         }
         if (w.mode == Mode::Hill) {  // the hill: a pulsing gold ring
             Vector2 p = at(w.hillX, w.hillY);
@@ -1021,6 +1029,18 @@ struct Hud {
             above -= 40;
             meter(x, above, 440, 32, v.hp / vi.hp, Color{kSky.r, kSky.g, kSky.b, 220}, vi.name, num);
         }
+        if (w.mode == Mode::Survival) {  // oil and the next weapon upgrade
+            std::string what;
+            Color wc = kDim;
+            bool atPump = false;
+            for (auto& pj : w.pumps)
+                if (std::hypot(pj.x - me.x, pj.y - me.y) < World::kPumpReach) atPump = pj.oil > 0.5f;
+            if (me.up >= kMaxUpgrade) what = tr("Weapons fully upgraded");
+            else if (me.oil >= kUpgradeCost[me.up]) what = trf("U  upgrade weapons to level {0} ({1} oil)", {std::to_string(me.up + 2), std::to_string(kUpgradeCost[me.up])}), wc = kGold;
+            else what = trf("Next upgrade: {0} oil - fetch it from the pumpjacks", {std::to_string(kUpgradeCost[me.up])});
+            above -= 30;
+            gfx.text(atPump ? std::string(tr("Pumping oil...")) + "   " + what : what, x + 4, above, 20, atPump ? Color{255, 170, 40, 255} : wc, true);
+        }
         {  // rover bots: how many are out, and when the next one is ready
             int out = w.helpersOf(me.id);
             std::string rb = trf("Rover bots {0}/{1}", {std::to_string(out), std::to_string(World::kMaxHelpers)});
@@ -1113,6 +1133,17 @@ struct Hud {
             for (auto& p : w.players) if (p.hillTime > lead->hillTime) lead = &p;
             s = trf("Hill: you {0}s   Leader {1} {2}s / {3}s", {std::to_string(int(me.hillTime)), lead->name, std::to_string(int(lead->hillTime)),
                                                                 std::to_string(int(World::kHillTarget))});
+        } else if (w.mode == Mode::Survival) {
+            const Invader& iv = w.invader();
+            std::string wv = trf("Wave {0}/{1}", {std::to_string(w.wave + 1), std::to_string(kWaves)});
+            if (!w.waveOn) {
+                float left = (w.wave == 0 ? World::kFirstBreak : World::kWaveBreak) - w.waveT;
+                s = wv + "   " + trf("{0} from {1} in {2} s", {tr(iv.name), tr(iv.from), std::to_string(int(std::ceil(std::max(0.0f, left))))});
+            } else if (iv.storm) {
+                s = wv + "   " + trf("Meteor storm from {0}: {1} s", {tr(iv.from), std::to_string(int(std::ceil(std::max(0.0f, iv.approach - w.waveT))))});
+            } else {
+                s = wv + "   " + trf("{0}: impact in {1} s", {tr(iv.name), std::to_string(int(std::ceil(std::max(0.0f, iv.approach - w.waveT))))});
+            }
         } else {
             int standing = 0;
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
@@ -1123,6 +1154,18 @@ struct Hud {
         slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
         gfx.textCentered(head, RW() / 2, 89, 22, kText, true);
         if (!netInfo.empty()) gfx.textCentered(netInfo, RW() / 2, 122, 18, kSky);
+        if (w.mode == Mode::Survival) {  // the world coming in, and how much Mars can still take
+            float bw = 520, bx = RW() / 2 - bw / 2, by = 128 + (netInfo.empty() ? 0 : 24);
+            if (w.invaderUp()) {
+                meter(bx, by, bw, 26, w.invHp / w.invHpMax, Color{235, 110, 60, 230}, tr(w.invader().name), std::to_string(int(std::max(0.0f, w.invHp))));
+                by += 34;
+            }
+            Color cc = w.colony > 50 ? kGood : w.colony > 25 ? kGold : kBad;
+            meter(bx, by, bw, 22, w.colony / 100, Color{cc.r, cc.g, cc.b, 200}, tr("Mars"), std::to_string(int(std::ceil(w.colony))) + "%");
+            chips({{trf("OIL {0}", {std::to_string(int(me.oil))}), Color{255, 170, 40, 255}},
+                   {trf("WEAPONS LV {0}", {std::to_string(me.up + 1)}), kGold}, {"K " + std::to_string(me.kills), kGood}});
+            return;
+        }
         if (me.streak >= 2)
             chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad},
                    {trf("STREAK {0}", {std::to_string(me.streak)}), me.streak >= 5 ? kGold : kText}});
@@ -1978,10 +2021,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                           std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
-                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0;
+                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0, upg = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                            is >> mel >> gren >> swp >> emo;  // older clients send none of these
+                            is >> mel >> gren >> swp >> emo >> upg;  // older clients send none of these
+                            if (upg == 1) r.input.upgrade = true;
                             if (emo > 0 && emo < EMOTE_COUNT) r.input.emote = emo;
                             if (swp == 1) r.input.swap = true;
                             if (mel == 1) r.input.melee = true;
@@ -2108,6 +2152,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             ts.talk = gSocial.active && settings.voiceOn && voice::running();
             ts.lander = nearLander;
             ts.explore = mode == Mode::Explore;
+            ts.survival = mode == Mode::Survival;
             touch::gameFrame(ts);
         }
         bool wasTyping = gSocial.typing;
@@ -2257,9 +2302,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             wasAlive = me->alive;
         }
         char buf[176];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
                       look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap),
-                      in.emote);
+                      in.emote, int(in.upgrade));
         conn.out += buf;
         netPump(conn);
         return true;
@@ -2277,6 +2322,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             ts.vehicle = mj && mj->vehicle >= 0;
             ts.chat = settings.chatOn;
             ts.talk = settings.voiceOn && voice::running();
+            ts.survival = w.mode == Mode::Survival;
             touch::gameFrame(ts);
         }
         bool wasTyping = gSocial.typing;
@@ -3814,7 +3860,7 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, GunGame, Hill, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
+enum class Start { FFA, TDM, LMS, GunGame, Hill, Survival, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
 
 struct StartTile {
     std::string title, sub;
@@ -3831,7 +3877,8 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("Gun Game"), tr("a new gun every knockout"), Start::GunGame, {120, 210, 140, 255}},
           {tr("King of the Hill"), tr("hold the hill for 45 s"), Start::Hill, {250, 200, 80, 255}}}},
         {tr("MULTIPLAYER"),
-         {{tr("Host a game"), tr("friends join, bots fill the rest"), Start::Host, {120, 190, 235, 255}},
+         {{tr("Survival"), tr("everyone vs. worlds crashing into Mars"), Start::Survival, {255, 170, 40, 255}},
+          {tr("Host a game"), tr("friends join, bots fill the rest"), Start::Host, {120, 190, 235, 255}},
           {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
         {tr("EXPLORE"),
          {{tr("Explore Mars"), tr("landmarks, day and night"), Start::Mars, {230, 120, 60, 255}},
@@ -3966,8 +4013,8 @@ int runGame(const std::string& ownerAccount) {
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
         const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS), modeName(Mode::GunGame),
-                                                modeName(Mode::Hill)};
-        const Mode modeIds[] = {Mode::FFA, Mode::TDM, Mode::LMS, Mode::GunGame, Mode::Hill};
+                                                modeName(Mode::Hill), modeName(Mode::Survival)};
+        const Mode modeIds[] = {Mode::FFA, Mode::TDM, Mode::LMS, Mode::GunGame, Mode::Hill, Mode::Survival};
 
         {
             Next next = Next::Menu;
@@ -3987,6 +4034,7 @@ int runGame(const std::string& ownerAccount) {
                 else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
                 else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
                 else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
+                else if (a == "survival") next = runLocal(Mode::Survival, prof, -1, "", wh);
                 else if (a == "mars") next = runLocal(Mode::Explore, prof, -1, "", wh);
                 else if (a == "shop") shopMenu(prof);
                 else if (style >= GLOBE_MARS) {
@@ -4008,9 +4056,9 @@ int runGame(const std::string& ownerAccount) {
                 if (gQuit) break;
                 Where wh;
                 switch (act) {
-                    case Start::FFA: case Start::TDM: case Start::LMS: case Start::GunGame: case Start::Hill: {
+                    case Start::FFA: case Start::TDM: case Start::LMS: case Start::GunGame: case Start::Hill: case Start::Survival: {
                         Mode m = act == Start::FFA ? Mode::FFA : act == Start::TDM ? Mode::TDM : act == Start::LMS ? Mode::LMS
-                               : act == Start::GunGame ? Mode::GunGame : Mode::Hill;
+                               : act == Start::GunGame ? Mode::GunGame : act == Start::Hill ? Mode::Hill : Mode::Survival;
                         gTrip = Trip{};
                         if (pickWhere(wh, prof)) next = runLocal(m, prof, -1, "", wh);
                         break;

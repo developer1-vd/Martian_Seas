@@ -199,6 +199,7 @@ keys. You play as a guest until you log in from the **Log in** tile.
 | --- | --- |
 | Singleplayer | You against 7 bots: Free For All, Team Deathmatch, Last Man Standing, Gun Game or King of the Hill |
 | Multiplayer | Host or join a game over the network. Bots fill every empty slot and step aside when people join |
+| Survival | Everyone together (you, your friends and the bots) against worlds crashing into Mars. Play it from its tile, or pick it when you host |
 | Explore Mars | Find 8 landmarks on a big map while the sun rises and sets. At the lander, press U to launch into space |
 | Explore Space | Fly your ship around Mars, Phobos, Deimos, the Sun, the generated planets... and a black hole far away. Fly into Mars, a moon or a planet to land on it. **J** opens the star map: warp to five other star systems |
 
@@ -209,6 +210,46 @@ first, Black Hole Gun last); a knockout with the last one wins, and a melee
 knockout moves your victim down one. **King of the Hill:** whoever stands
 nearest the flag inside the gold ring scores; 45 seconds wins. Matches also
 end after 5-6 minutes.
+
+### Survival
+
+Nobody fights anybody: the whole server is on one side, and the attacks come
+out of the sky. There are 14 waves. Most are a moon or a planet falling toward
+Mars: its health bar is under the compass, and you all shoot it until it bursts
+before the countdown runs out. If it lands, it smashes into the edge of the
+map, throws everyone about, and takes a bite out of the **Mars** bar (less if
+you shot most of it away). Every few waves a meteor storm blows in from another
+star system: big burning rocks rain down for 40-50 seconds. Shoot them in the
+air; each one that lands hurts whoever is under it and chips at Mars.
+
+| Wave | What comes | From |
+| --- | --- | --- |
+| 1 | Deimos | the moon of Mars |
+| 2 | Phobos | the other moon of Mars |
+| 3 | Meteor storm | Alpha Centauri |
+| 4 | Ceres | the asteroid belt |
+| 5 | Io | Jupiter |
+| 6 | Europa | Jupiter |
+| 7 | Meteor storm | Sirius |
+| 8 | Mercury | the inner Solar System |
+| 9 | Ganymede | Jupiter |
+| 10 | Titan | Saturn |
+| 11 | Meteor storm | Betelgeuse |
+| 12 | Venus | the inner Solar System |
+| 13 | The Moon | Earth |
+| 14 | **EARTH** | the final boss |
+
+Each world is bigger and tougher than the last (and tougher again for every
+extra person on the server). Destroy Earth and Mars survives: everyone wins.
+If the Mars bar reaches zero, Mars has fallen.
+
+**Oil and upgrades.** Four pumpjacks nod away around the map (orange triangles
+on the minimap), each filling its tank with oil; the glowing gauge on the tank
+shows how full it is. Stand next to one to pump its oil into your suit. Press
+**U** (or **Upgrade** on a touch screen) to spend it on your weapons: each level
+adds 40% damage and fires a little faster, up to level 9, and every level costs
+more oil than the last (25, 50, 90, 140, 200, 280, 380, 500). Guns never run
+out of ammo in Survival: oil is what you need. Bots fetch oil and upgrade too.
 
 ## Where on Mars
 
@@ -699,6 +740,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | Z | throw a grenade | | |
 | Q | swap to your pistol and back | | |
 | H (hold) | emote wheel | | |
+| U | Survival: upgrade your weapons with oil | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |

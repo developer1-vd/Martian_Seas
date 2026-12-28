@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <queue>
 #include <sstream>
 
@@ -21,6 +22,7 @@ const char* modeName(Mode m) {
         case Mode::Explore: return tr("Explore Mars");
         case Mode::GunGame: return tr("Gun Game");
         case Mode::Hill: return tr("King of the Hill");
+        case Mode::Survival: return tr("Survival");
     }
     return "?";
 }
@@ -396,6 +398,18 @@ void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo, const 
             for (int g = 0; g < GUN_COUNT; ++g) { if (roll < kGuns[g].crateWeight) { gun = g; break; } roll -= kGuns[g].crateWeight; }
             pickups.push_back({p.first, p.second, 0, gun});
         }
+        pumps.clear();
+        if (m == Mode::Survival)
+            for (int i = 0; i < 4; ++i) {  // pumpjacks, spread out over the map
+                std::pair<float, float> p;
+                for (int tries = 0; tries < 200; ++tries) {
+                    p = randomFree(6);
+                    bool ok = !solid(p.first + 1, p.second) && !solid(p.first - 1, p.second);
+                    for (auto& o : pumps) if (std::hypot(o.x - p.first, o.y - p.second) < 14) ok = false;
+                    if (ok) break;
+                }
+                pumps.push_back({p.first, p.second, r.uni(0, 2 * PI), 0});
+            }
     } else {
         struct Def { int kind; const char* name; };
         const Def defs[] = {
@@ -486,7 +500,26 @@ void World::newMatch() {
     doomDone = false;
     meteors_.clear();
     doomIn = -1;
-    if (globe.mars() && doomRate > 0) {
+    wave = 0;
+    waveOn = false;
+    waveT = 0;
+    invHp = 0;
+    invHpMax = 1;
+    colony = 100;
+    for (auto& pj : pumps) pj.oil = 30;
+    for (auto& p : players) p.oil = 0, p.up = 0;
+    if (mode == Mode::Survival) {
+        for (auto& p : players) p.team = 0;
+        addFeed(tr("Worlds are falling on Mars: shoot them down!"), 8);
+        addFeed(tr("Oil from pumpjacks, U to upgrade weapons"), 8);
+        if (const char* e = std::getenv("MARTIAN_SEAS_WAVE")) {  // for testing: "wave,seconds" starts there
+            wave = std::clamp(std::atoi(e) - 1, 0, kWaves - 1);
+            const char* c = std::strchr(e, ',');
+            waveT = (wave == 0 ? kFirstBreak : kWaveBreak) + 1;
+            testWaveT_ = c ? float(std::atof(c + 1)) : 0;
+        }
+    }
+    if (globe.mars() && doomRate > 0 && mode != Mode::Survival) {
         if (mode == Mode::Explore) doomIn = doomRate == 2 ? rng_.uni(60, 150) : rng_.uni(300, 600);
         else if (rng_.uni() < (doomRate == 2 ? 0.8f : 0.3f)) doomIn = rng_.uni(60, 220);
     }
@@ -494,7 +527,7 @@ void World::newMatch() {
 }
 
 bool World::enemies(const Player& a, const Player& b) const {
-    if (a.id == b.id || mode == Mode::Explore) return false;
+    if (a.id == b.id || mode == Mode::Explore || mode == Mode::Survival) return false;
     return mode != Mode::TDM || a.team != b.team;
 }
 
@@ -634,16 +667,22 @@ void World::fire(Player& p) {
     if (!p.has(p.gun) || (p.gun == GUN_OWNER && !p.mayOwnerGun())) p.gun = p.mayOwnerGun() ? p.bestGun() : GUN_BOB;
     const int gun = p.gun;
     const GunInfo& g = kGuns[gun];
-    p.cooldown = g.cooldown * (p.human ? 1.0f : 1.3f);
+    const bool surv = mode == Mode::Survival;
+    const float mul = surv ? upgradeMul(p.up) : 1.0f;
+    p.cooldown = g.cooldown * (p.human ? 1.0f : 1.3f) * (surv ? 1 - 0.04f * p.up : 1.0f);
     p.flash = 0.09f;
     p.shield = 0;  // shooting ends spawn protection
-    if (p.ammo[gun] > 0 && --p.ammo[gun] == 0) p.gun = p.bestGun();  // out of ammo: next best gun
+    if (p.ammo[gun] > 0 && !surv && --p.ammo[gun] == 0) p.gun = p.bestGun();  // Survival: oil, not ammo  // out of ammo: next best gun
 
     const float eye = p.z + kEye;
     for (int pellet = 0; pellet < g.pellets; ++pellet) {
         float aim = p.a + rng_.uni(-g.spread, g.spread);
         float pitch = p.pitch + rng_.uni(-g.spread, g.spread) * 0.6f;
-        if (!p.human) { aim += rng_.uni(-0.05f, 0.05f); pitch += rng_.uni(-0.04f, 0.04f); }  // bots are not perfect shots
+        if (!p.human) {  // bots are not perfect shots (steadier at the giant targets of Survival)
+            float e = surv ? 0.3f : 1.0f;
+            aim += rng_.uni(-0.05f, 0.05f) * e;
+            pitch += rng_.uni(-0.04f, 0.04f) * e;
+        }
         float cp = std::cos(pitch), sp = std::sin(pitch);
         float dx = std::cos(aim) * cp, dy = std::sin(aim) * cp, dz = sp;  // 3D direction
         float wallT = castShot(p.x, p.y, eye, aim, pitch, g.range);
@@ -696,6 +735,56 @@ void World::fire(Player& p) {
                 h.v->hp -= g.damage;
                 p.hitMark = 0.15f;
                 if (h.v->hp <= 0) destroyVehicle(*h.v, &p);
+            }
+        }
+
+        if (surv) {
+            // a falling rock in the way?
+            Meteor* rock = nullptr;
+            float rockT = endT;
+            for (auto& m : meteors_) {
+                if (m.hp <= 0 || m.t <= 0) continue;
+                Vector3f c = rockPos(m);
+                float ox = c.x - p.x, oy = c.y - p.y, oz = c.z - eye;
+                float tc = ox * dx + oy * dy + oz * dz;
+                if (tc < 0.2f || tc > rockT + kRockRadius) continue;
+                float d2 = ox * ox + oy * oy + oz * oz - tc * tc;
+                if (d2 > kRockRadius * kRockRadius * 1.6f) continue;
+                float th = tc - std::sqrt(std::max(0.0f, kRockRadius * kRockRadius * 1.6f - d2));
+                if (th < rockT) { rockT = std::max(0.2f, th); rock = &m; }
+            }
+            if (rock) {
+                endT = rockT;
+                rock->hp -= g.damage * mul;
+                p.hitMark = 0.15f;
+                if (rock->hp <= 0) {
+                    Vector3f c = rockPos(*rock);
+                    effects.push_back({FX_BLAST, c.x, c.y, c.x, c.y, 0.6f, GUN_PLASMA, c.z, c.z});
+                    for (auto& e : effects)
+                        if (e.kind == FX_ROCK && e.x == rock->x && e.y == rock->y) e.ttl = 0;
+                    rock->t = -100;
+                }
+            } else if (invaderUp()) {  // nothing near: the world in the sky
+                Vector3f c = invaderPos();
+                float rad = invader().radius;
+                float ox = c.x - p.x, oy = c.y - p.y, oz = c.z - eye;
+                float tc = ox * dx + oy * dy + oz * dz;
+                float d2 = ox * ox + oy * oy + oz * oz - tc * tc;
+                if (tc > 0 && d2 < rad * rad) {
+                    float th = tc - std::sqrt(rad * rad - d2);
+                    // check for hills only inside the map: its edge counts as an endless wall
+                    float hx = dx, hy = dy, out = 1e9f;
+                    if (hx > 1e-4f) out = std::min(out, (W - 1.02f - p.x) / hx);
+                    if (hx < -1e-4f) out = std::min(out, (1.02f - p.x) / hx);
+                    if (hy > 1e-4f) out = std::min(out, (H - 1.02f - p.y) / hy);
+                    if (hy < -1e-4f) out = std::min(out, (1.02f - p.y) / hy);
+                    float probe = std::max(0.1f, std::min({th, out, 120.0f}));
+                    if (castShot(p.x, p.y, eye, aim, pitch, probe) >= probe - 0.05f) {  // not behind a hill
+                        invHp -= g.damage * mul;
+                        p.hitMark = 0.15f;
+                        endT = std::min(th, 400.0f);
+                    }
+                }
             }
         }
 
@@ -913,7 +1002,7 @@ void World::kill(Player& v, Player* k, int gun) {
 }
 
 void World::checkWin() {
-    if (mode == Mode::Explore || over()) return;
+    if (mode == Mode::Explore || mode == Mode::Survival || over()) return;
     bool done = false;
     if (mode == Mode::FFA) {
         for (auto& p : players) if (p.kills >= kTarget[0]) done = true;
@@ -999,21 +1088,143 @@ void World::crush(Player& v, int amount) {
     if (mode == Mode::Explore) v.hp = std::max(v.hp, 10);  // exploring is never deadly: it only knocks you about
     if (v.hp <= 0) {
         kill(v, nullptr, GUN_BOB);
-        addFeed(trf("{0} was flattened by a falling piece of rocket", {v.name}));
+        addFeed(trf(mode == Mode::Survival ? "{0} was flattened by a falling rock" : "{0} was flattened by a falling piece of rocket", {v.name}));
     }
 }
 
-void World::stepDoom(float dt) {
-    if (!globe.mars()) return;
+void World::stepRocks(float dt) {
     for (auto& m : meteors_) {  // debris already falling
+        if (m.t <= -50) continue;  // shot to bits
         m.t -= dt;
         if (m.t > 0) continue;
         float z = terrain(m.x, m.y);
         effects.push_back({FX_BLAST, m.x, m.y, m.x, m.y, 0.6f, GUN_PLASMA, z + 0.3f, z + 0.3f});
         for (auto& p : players)
             if (p.alive && std::hypot(p.x - m.x, p.y - m.y) < 2.2f && p.z - z < 2.5f) crush(p, 45);
+        if (m.hp > 0) colony = std::max(0.0f, colony - 0.3f);  // a rock that got through hurts the colony
     }
     meteors_.erase(std::remove_if(meteors_.begin(), meteors_.end(), [](const Meteor& m) { return m.t <= 0; }), meteors_.end());
+}
+
+// ---------------------------------------------------------------------------
+// Survival
+// ---------------------------------------------------------------------------
+Vector3f World::invaderAt(float t) const {
+    const Invader& iv = invader();
+    float f = std::clamp(t / std::max(1.0f, iv.approach), 0.0f, 1.0f);
+    float far = 1 - f;
+    // it comes down beside the map, not on top of it: its surface reaches the edge as it lands
+    float d = 620 * far + iv.radius + 36, h = 470 * far + iv.radius * 0.25f;
+    return {W * 0.5f + std::cos(invA) * d, H * 0.5f + std::sin(invA) * d, h};
+}
+
+Vector3f World::rockPos(const Meteor& m) const {
+    float u = std::clamp(1 - m.t / kRockFall, 0.0f, 1.0f);
+    return {m.sx + (m.x - m.sx) * u, m.sy + (m.y - m.sy) * u, m.z0 + (m.zg - m.z0) * u};
+}
+
+void World::dropRock(bool fromWorld) {
+    float x, y;
+    const Player& near = players[size_t(rng_.range(0, int(players.size()) - 1))];
+    if (near.alive && rng_.uni() < 0.6f) { x = near.x + rng_.uni(-7, 7); y = near.y + rng_.uni(-7, 7); }
+    else { x = rng_.uni(1, W - 1.0f); y = rng_.uni(1, H - 1.0f); }
+    x = std::clamp(x, 1.0f, W - 1.0f);
+    y = std::clamp(y, 1.0f, H - 1.0f);
+    Meteor m{x, y, kRockFall};
+    m.zg = terrain(x, y) + 0.4f;
+    float a = invA + rng_.uni(-0.5f, 0.5f), back = 40;
+    if (fromWorld) {  // shed by the world coming in, from its side of the sky
+        Vector3f c = invaderPos();
+        float dx = c.x - x, dy = c.y - y, l = std::max(1.0f, std::hypot(dx, dy));
+        a = std::atan2(dy, dx) + rng_.uni(-0.25f, 0.25f);
+        back = std::min(l, 45.0f);
+    }
+    m.sx = x + std::cos(a) * back;
+    m.sy = y + std::sin(a) * back;
+    m.z0 = m.zg + 55;
+    m.hp = 60 + 6.0f * wave;
+    meteors_.push_back(m);
+    effects.push_back({FX_ROCK, m.x, m.y, m.sx, m.sy, kRockFall, invader().style, m.zg, m.z0});
+}
+
+void World::nextWave() {
+    wave++;
+    waveOn = false;
+    waveT = 0;
+    if (wave >= kWaves) {
+        wave = kWaves - 1;
+        winner = tr("Earth is gone. Mars survived every attack!");
+        winnerTeam = 0;
+        winnerId = -1;
+        overTimer = 12;
+        addFeed(winner, 12);
+        return;
+    }
+    const Invader& iv = invader();
+    addFeed(trf("Wave {0}: {1} from {2} is next", {std::to_string(wave + 1), tr(iv.name), tr(iv.from)}), 6);
+}
+
+void World::stepSurvival(float dt) {
+    if (mode != Mode::Survival || over()) return;
+    for (auto& pj : pumps) pj.oil = std::min(kPumpCap, pj.oil + kPumpRate * dt);
+    waveT += dt;
+    const Invader& iv = invader();
+    if (!waveOn) {
+        if (waveT < (wave == 0 ? kFirstBreak : kWaveBreak)) return;
+        waveOn = true;
+        waveT = testWaveT_;
+        testWaveT_ = 0;
+        invA = rng_.uni(0, 2 * PI);
+        int humans = 0;
+        for (auto& p : players) humans += p.human;
+        invHpMax = iv.hp * (1 + 0.3f * wave) * (1 + 0.15f * std::max(0, humans - 1));  // later and with more people: tougher
+        invHp = invHpMax;
+        if (iv.storm) addFeed(trf("A meteor storm from {0}! Shoot the rocks down!", {tr(iv.from)}), 6);
+        else if (wave == kWaves - 1) addFeed(tr("EARTH is coming for Mars! Everyone, shoot!"), 8);
+        else addFeed(trf("{0} is falling towards Mars! Shoot it to pieces!", {tr(iv.name)}), 6);
+        return;
+    }
+    static const bool testAim = std::getenv("MARTIAN_SEAS_WAVE") != nullptr;
+    if (testAim && !players.empty()) invA = players[0].a;  // for screenshots: always in front of you
+    float rate = iv.rate * (iv.storm ? 1 + waveT / iv.approach : 1);
+    if (rng_.uni() < rate * dt) dropRock(!iv.storm);
+    if (iv.storm) {
+        if (waveT >= iv.approach) {
+            addFeed(trf("The storm from {0} is over", {tr(iv.from)}), 5);
+            nextWave();
+        }
+    } else if (invHp <= 0) {
+        Vector3f c = invaderPos();
+        effects.push_back({FX_SHATTER, c.x, c.y, c.x, c.y, 4.0f, wave, c.z, c.z});
+        addFeed(trf("{0} was blown to pieces!", {tr(iv.name)}), 6);
+        for (int i = 0; i < 6; ++i) dropRock(true);  // some of the pieces still come down
+        nextWave();
+    } else if (waveT >= iv.approach) {
+        float frac = std::clamp(invHp / invHpMax, 0.0f, 1.0f);
+        colony = std::max(0.0f, colony - iv.impact * (0.3f + 0.7f * frac));
+        Vector3f c = invaderPos();
+        float ix = std::clamp(W * 0.5f + std::cos(invA) * 22, 1.0f, W - 1.0f), iy = std::clamp(H * 0.5f + std::sin(invA) * 22, 1.0f, H - 1.0f);
+        effects.push_back({FX_IMPACT, ix, iy, c.x, c.y, 5.0f, wave, terrain(ix, iy), c.z});
+        addFeed(trf("{0} crashed into Mars!", {tr(iv.name)}), 6);
+        for (auto& p : players) {  // the whole map shakes; people are thrown about
+            if (!p.alive) continue;
+            float d = std::hypot(p.x - ix, p.y - iy) * 3;
+            if (p.vehicle < 0) p.vz = std::max(p.vz, 4.0f);
+            crush(p, d < iv.radius * 0.5f ? 200 : int(35 * (0.5f + frac)));
+        }
+        if (colony <= 0) {
+            winner = trf("Mars has fallen on wave {0}.", {std::to_string(wave + 1)});
+            winnerTeam = winnerId = -1;
+            overTimer = 12;
+            addFeed(winner, 12);
+            return;
+        }
+        nextWave();
+    }
+}
+
+void World::stepDoom(float dt) {
+    if (!globe.mars()) return;
     if (doomT < 0) {
         if (doomIn > 0 && !over() && (doomIn -= dt) <= 0) startDoom();
         return;
@@ -1061,7 +1272,9 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (overTimer <= 0) newMatch();
         return;
     }
-    if (mode != Mode::Explore) timeLeft -= dt;
+    if (mode != Mode::Explore && mode != Mode::Survival) timeLeft -= dt;
+    stepRocks(dt);
+    stepSurvival(dt);
     for (auto& pk : pickups) {
         if (pk.timer <= 0) continue;
         pk.timer -= dt;
@@ -1142,6 +1355,20 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 p.grenades = std::min(kMaxGrenades, p.grenades + 1);
             }
             d.ttl = 0;
+        }
+        if (mode == Mode::Survival) {
+            if (in.upgrade && p.up < kMaxUpgrade && p.oil >= kUpgradeCost[p.up]) {
+                p.oil -= kUpgradeCost[p.up];
+                p.up++;
+                addFeed(trf("{0}'s weapons are now level {1}", {p.name, std::to_string(p.up + 1)}), 3);
+            }
+            if (p.vehicle < 0)
+                for (auto& pj : pumps)
+                    if (pj.oil > 0 && std::hypot(pj.x - p.x, pj.y - p.y) < kPumpReach && p.z < terrain(pj.x, pj.y) + 1.5f) {
+                        float take = std::min(pj.oil, kCollectRate * dt);
+                        pj.oil -= take;
+                        p.oil += take;
+                    }
         }
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
         if (in.melee && p.meleeCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) melee(p);
@@ -1273,6 +1500,38 @@ void World::botThink(Player& p, Input& in, float dt) {
         return;
     }
 
+    if (mode == Mode::Survival) {
+        if (p.up < kMaxUpgrade && p.oil >= kUpgradeCost[p.up]) in.upgrade = true;
+        in.gun = p.bestGun();
+        auto aimAt = [&](Vector3f c, float tol) {
+            float trueA = std::atan2(c.y - p.y, c.x - p.x);
+            float na = turnToward(p.a, trueA, 2.6f * dt);
+            in.angle = na;
+            in.pitch = std::atan2(c.z - (p.z + kEye), std::max(0.1f, std::hypot(c.x - p.x, c.y - p.y)));
+            if (std::fabs(wrapAngle(trueA - na)) < tol) in.fire = true;
+        };
+        const Meteor* best = nullptr;  // rocks first: they are about to land
+        float bd = 32;
+        for (auto& m : meteors_) {
+            if (m.hp <= 0 || m.t <= 0) continue;
+            Vector3f c = rockPos(m);
+            float d = std::sqrt((c.x - p.x) * (c.x - p.x) + (c.y - p.y) * (c.y - p.y) + (c.z - p.z) * (c.z - p.z));
+            if (d < bd && d < kGuns[in.gun].range && los3(p.x, p.y, p.z + kEye, c.x, c.y, c.z)) { bd = d; best = &m; }
+        }
+        if (best) { aimAt(rockPos(*best), 0.12f); return; }
+        // between attacks everyone fetches oil; during one, only every third bot does
+        bool wantOil = p.up < kMaxUpgrade && p.oil < kUpgradeCost[p.up] && (!invaderUp() || p.id % 3 == 0);
+        if (wantOil && !p.hasGoal) {
+            float pd = 1e9f;
+            for (auto& pj : pumps) {
+                float d = std::hypot(pj.x - p.x, pj.y - p.y);
+                if (pj.oil > 25 && d < pd && d > kPumpReach * 0.6f) { pd = d; p.goalX = pj.x; p.goalY = pj.y; }
+            }
+            if (pd < 1e9f) { p.hasGoal = true; p.path.clear(); }
+        }
+        if (invaderUp() && !p.hasGoal) { aimAt(invaderPos(), 0.06f); return; }
+        if (!p.hasGoal) return;  // between waves: wait here
+    }
     // No one to fight: shoot an enemy rover bot if one is close and in sight.
     for (auto& hb : helpers) {
         if (hb.hp <= 0 || hb.owner < 0 || !enemies(p, players[size_t(hb.owner)])) continue;
@@ -1442,6 +1701,18 @@ std::string World::snapshot() const {
                       p.hillTime, p.gunSkin, p.emote, p.emoteT);
         s += buf;
     }
+    if (mode == Mode::Survival) {
+        std::snprintf(buf, sizeof buf, "Q %d %d %.2f %.1f %.1f %.2f %.4f\n", wave, int(waveOn), waveT, invHp, invHpMax, colony, invA);
+        s += buf;
+        for (size_t i = 0; i < pumps.size(); ++i) {
+            std::snprintf(buf, sizeof buf, "O %zu %.1f\n", i, pumps[i].oil);
+            s += buf;
+        }
+        for (auto& p : players) {
+            std::snprintf(buf, sizeof buf, "L %d %.1f %d\n", p.id, p.oil, p.up);
+            s += buf;
+        }
+    }
     for (auto& d : drops) {
         std::snprintf(buf, sizeof buf, "J %.2f %.2f %.1f %d\n", d.x, d.y, d.ttl, d.kind);
         s += buf;
@@ -1570,6 +1841,28 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                     players[size_t(id)].meleeT = t;
                     players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);
                 }
+                break;
+            }
+            case 'Q': {
+                int wv = 0, on = 0;
+                in >> wv >> on >> waveT >> invHp >> invHpMax >> colony >> invA;
+                wave = std::clamp(wv, 0, kWaves - 1);
+                waveOn = on;
+                invHpMax = std::max(1.0f, invHpMax);
+                break;
+            }
+            case 'O': {
+                size_t i = 0;
+                float oil = 0;
+                in >> i >> oil;
+                if (!in.fail() && i < pumps.size()) pumps[i].oil = oil;
+                break;
+            }
+            case 'L': {
+                int id = -1, upl = 0;
+                float oil = 0;
+                in >> id >> oil >> upl;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].oil = oil, players[size_t(id)].up = std::clamp(upl, 0, kMaxUpgrade);
                 break;
             }
             case 'J': {  // a dropped kit

@@ -97,6 +97,7 @@ Spot spot(Button b) {
         case STARMAP: return {W - 60, 640, 40, "Stars", s.space};
         case PISTOL: return {W - 360, 960, 46, "Pistol", !s.space && !s.explore};
         case EMOTE: return {W - 60, 640, 40, "Emote", !s.space};
+        case UPGRADE: return {W - 60, 730, 40, "Upgrade", !s.space && s.survival};
         default: return {0, 0, 0, "", false};
     }
 }

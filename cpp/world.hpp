@@ -13,8 +13,46 @@
 
 struct Vector3f { float x = 0, y = 0, z = 0; };
 
-enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3, GunGame = 4, Hill = 5 };
-inline bool battleMode(int m) { return m == 0 || m == 1 || m == 2 || m == 4 || m == 5; }
+enum class Mode : int { FFA = 0, TDM = 1, LMS = 2, Explore = 3, GunGame = 4, Hill = 5, Survival = 6 };
+inline bool battleMode(int m) { return m == 0 || m == 1 || m == 2 || m == 4 || m == 5 || m == 6; }
+
+// Survival: everyone on the server together against worlds crashing into Mars.
+// Each wave is a moon or planet falling out of the sky (shoot it to pieces
+// before it lands) or a meteor storm from another star system (shoot the rocks).
+struct Invader {
+    const char* name;   // what is coming
+    const char* from;   // where from
+    int style;          // planet look (space.hpp PlanetStyle)
+    unsigned seed;      // planet look
+    float radius, hp;   // size (world units) and how much shooting it takes
+    float approach;     // seconds until it lands (a storm: how long it lasts)
+    float rate;         // falling rocks per second
+    float impact;       // colony damage if it lands untouched
+    bool storm;         // a meteor storm: no world, just rocks
+};
+inline constexpr Invader kInvaders[] = {
+    {"Deimos", "the moon of Mars", 0, 11, 27, 700, 55, 0.25f, 25, false},
+    {"Phobos", "the other moon of Mars", 0, 23, 36, 1100, 60, 0.35f, 30, false},
+    {"Meteor storm", "Alpha Centauri", 0, 5, 0, 0, 40, 1.1f, 0, true},
+    {"Ceres", "the asteroid belt", 2, 41, 45, 1700, 60, 0.4f, 30, false},
+    {"Io", "Jupiter", 3, 57, 51, 2300, 65, 0.5f, 35, false},
+    {"Europa", "Jupiter", 2, 71, 54, 2800, 65, 0.5f, 35, false},
+    {"Meteor storm", "Sirius", 0, 9, 0, 0, 45, 1.5f, 0, true},
+    {"Mercury", "the inner Solar System", 0, 83, 60, 3500, 70, 0.6f, 40, false},
+    {"Ganymede", "Jupiter", 2, 97, 66, 4200, 70, 0.6f, 40, false},
+    {"Titan", "Saturn", 1, 113, 72, 5000, 75, 0.7f, 45, false},
+    {"Meteor storm", "Betelgeuse", 0, 13, 0, 0, 50, 2.0f, 0, true},
+    {"Venus", "the inner Solar System", 1, 131, 84, 6200, 80, 0.8f, 50, false},
+    {"The Moon", "Earth", 0, 149, 78, 6800, 80, 0.9f, 55, false},
+    {"EARTH", "the final boss", 4, 167, 120, 11000, 110, 1.2f, 100, false},
+};
+constexpr int kWaves = int(sizeof(kInvaders) / sizeof(kInvaders[0]));
+// Weapon upgrades in Survival: each level costs more oil than the last.
+inline constexpr int kUpgradeCost[] = {25, 50, 90, 140, 200, 280, 380, 500};
+constexpr int kMaxUpgrade = int(sizeof(kUpgradeCost) / sizeof(kUpgradeCost[0]));
+inline float upgradeMul(int level) { return 1 + 0.4f * level; }  // damage
+// A pumpjack: it fills its tank with oil; stand next to it to take the oil.
+struct Pump { float x = 0, y = 0, a = 0, oil = 0; };
 // Gun Game: every knockout moves you to the next gun; a knockout with the last one wins.
 inline constexpr int kGunLadder[] = {GUN_SIDEARM, GUN_DUST, GUN_SOL, GUN_SCATTER, GUN_REGOLITH, GUN_AUTOPISTOL, GUN_CUTTER,
                                      GUN_PLASMA, GUN_REVOLVER, GUN_ION, GUN_RAIL, GUN_PULSAR, GUN_FLARE, GUN_BLACKHOLE};
@@ -90,6 +128,7 @@ struct Input {
     bool grenade = false;  // pressed: throw a grenade
     bool swap = false;     // pressed: to your secondary (pistol) and back
     int emote = 0;         // pressed: play this emote (emotes.hpp)
+    bool upgrade = false;  // pressed: spend oil on a weapon upgrade (Survival)
 };
 
 struct Player {
@@ -128,6 +167,8 @@ struct Player {
     float regenT = 0;      // health comes back: +1 every 5 seconds
     int emote = 0;         // the emote playing (emotes.hpp), while emoteT > 0
     float emoteT = 0;      // seconds of it left
+    float oil = 0;         // Survival: oil carried
+    int up = 0;            // Survival: weapon upgrade level
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
@@ -167,7 +208,9 @@ struct Pickup {
 };
 
 // Short-lived things to draw: black hole implosions, blasts, railgun beams.
-enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM, FX_METEOR, FX_DEATH };  // death: gun = the player's id  // meteor: falls from (x0,y0,z0) to (x,y,z)
+enum EffectKind { FX_IMPLODE, FX_BLAST, FX_BEAM, FX_METEOR, FX_DEATH, FX_ROCK, FX_SHATTER, FX_IMPACT };
+// FX_ROCK: a falling rock in Survival (falls for kRockFall s); FX_SHATTER: an incoming world shot to
+// pieces at (x, y, z), gun = wave; FX_IMPACT: one that landed, at (x, y), gun = wave  // death: gun = the player's id  // meteor: falls from (x0,y0,z0) to (x,y,z)
 struct Effect { int kind; float x, y, x0, y0, ttl; int gun; float z = 0.5f, z0 = 0.5f; };
 struct Landmark { float x, y; int kind; std::string name; bool found = false; };
 struct Vehicle {
@@ -213,6 +256,21 @@ public:
     std::vector<Vehicle> vehicles;
     std::vector<Helper> helpers;
     std::vector<Grenade> grenades;
+
+    // Survival
+    std::vector<Pump> pumps;
+    static constexpr float kPumpCap = 80, kPumpRate = 1.6f, kCollectRate = 30, kPumpReach = 1.9f;
+    static constexpr float kFirstBreak = 25, kWaveBreak = 15, kRockFall = 5.0f, kRockRadius = 1.1f;
+    int wave = 0;           // which attack (kInvaders)
+    bool waveOn = false;    // false: the break before it
+    float waveT = 0;        // seconds into the wave (or the break)
+    float invHp = 0, invHpMax = 1;
+    float colony = 100;     // Mars holds out while this is above 0
+    float invA = 0;         // the direction it comes from
+    const Invader& invader() const { return kInvaders[wave < 0 ? 0 : wave >= kWaves ? kWaves - 1 : wave]; }
+    bool invaderUp() const { return mode == Mode::Survival && waveOn && !invader().storm && invHp > 0 && !over(); }
+    Vector3f invaderPos() const { return invaderAt(waveT); }
+    Vector3f invaderAt(float t) const;
     static constexpr int kMaxGrenades = 3, kStartGrenades = 2;
     static constexpr float kGrenadeFuse = 2.6f, kGrenadeRadius = 3.2f, kGrenadeSpeed = 9.0f;
     static constexpr int kGrenadeDamage = 90, kMeleeDamage = 55;
@@ -327,7 +385,13 @@ private:
     void checkWin();
     void stepDoom(float dt);
     void crush(Player& v, int amount);  // hurt by the world itself (no attacker)
-    struct Meteor { float x, y, t; };
+    struct Meteor { float x, y, t; float sx = 0, sy = 0, z0 = 0, zg = 0, hp = 0; };  // hp > 0: a Survival rock you can shoot
+    Vector3f rockPos(const Meteor& m) const;
+    void stepRocks(float dt);
+    void stepSurvival(float dt);
+    void dropRock(bool fromWorld);
+    void nextWave();
+    float testWaveT_ = 0;
     std::vector<Meteor> meteors_;
     bool findPath(int from, int to, std::vector<int>& out) const;
 };

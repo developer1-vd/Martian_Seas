@@ -4,6 +4,8 @@
 #include "shop.hpp"
 
 #include <algorithm>
+#include <map>
+#include <cstdio>
 #include <cmath>
 
 #include "models.hpp"
@@ -915,6 +917,7 @@ void SurfaceView::drawEffects(const World& w) {
     BeginBlendMode(BLEND_ADDITIVE);
     rlDisableDepthMask();
     for (const auto& e : w.effects) {
+        if (e.kind >= FX_ROCK) continue;  // Survival's: drawSurvival
         if (e.kind == FX_DEATH) {  // a short flash where someone went down
             float k = std::clamp((e.ttl - 1.2f) / 0.4f, 0.0f, 1.0f);
             if (k > 0) DrawBillboard(camera, gfx.glow, to3(e.x, e.y, e.z), 2.5f * k + 0.3f, {255, 230, 200, (unsigned char)(220 * k)});
@@ -1095,6 +1098,7 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
     for (const auto& d : w.drops)  // what fallen players left; blinks out at the end
         if (d.ttl > 3 || std::sin(time * 14) > 0)
             drawDrop(d.kind, place(d.x, d.y, w.terrain(d.x, d.y), d.x * 3), time + d.x, std::min(1.0f, (World::kDropLife - d.ttl) * 4 + 0.2f));
+    if (w.mode == Mode::Survival) drawPumps(w, time);
     if (w.mode == Mode::Hill && !shadow) {  // the hill: a glowing ring and a beacon
         float gz = w.terrain(w.hillX, w.hillY);
         Vector3 c{w.hillX, gz + 0.05f, w.hillY};
@@ -1214,6 +1218,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     drawEffects(w);
     drawParticles();
     if (w.doomT >= 0) drawDoom(w, time);
+    drawSurvival(w, time);
     if (w.globe.style == STYLE_LAVA) {  // lava shows through cracks in the basalt
         BeginBlendMode(BLEND_ADDITIVE);
         rlDisableDepthMask();
@@ -1310,6 +1315,155 @@ Vector3 atmoColor(const Body& b) {
 Vector3 v3(V3 a) { return {a.x, a.y, a.z}; }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Survival
+// ---------------------------------------------------------------------------
+void SurfaceView::drawPumps(const World& w, float time) {
+    // A pumpjack: a slab, an A-frame, a walking beam that nods with a horse head at the front,
+    // a crank with counterweights at the back, and a tank whose glowing gauge shows the oil.
+    const Color steel{70, 72, 78, 255}, paint{226, 150, 40, 255}, dark{36, 36, 40, 255}, concrete{150, 144, 136, 255};
+    for (size_t i = 0; i < w.pumps.size(); ++i) {
+        const Pump& pj = w.pumps[i];
+        Matrix pm = place(pj.x, pj.y, w.terrain(pj.x, pj.y), pj.a);
+        auto put = [&](const Mesh& m, Matrix local, Color c, float em = 0, float spec = 0.35f) { gfx.draw(m, MatrixMultiply(local, pm), c, em, spec); };
+        auto rod = [&](Vector3 a, Vector3 b, float r, Color c, float em = 0) { put(gfx.cylinder, stretch(a, b, r), c, em); };
+        float phi = time * 1.9f + float(i) * 1.7f, th = -0.28f * std::sin(phi);
+        put(gfx.cubeSoft, TRS({0, 0.07f, 0}, {0, 0, 0}, {3.0f, 0.14f, 1.0f}), concrete, 0, 0.1f);
+        Vector3 pivot{0, 1.6f, 0};
+        for (float s : {-1.0f, 1.0f}) {  // the A-frame
+            rod({-0.45f, 0.14f, 0.38f * s}, pivot, 0.05f, paint);
+            rod({0.4f, 0.14f, 0.38f * s}, pivot, 0.05f, paint);
+        }
+        Vector3 front{pivot.x + 1.35f * std::cos(th), pivot.y + 1.35f * std::sin(th), 0};
+        Vector3 back{pivot.x - 1.15f * std::cos(th), pivot.y - 1.15f * std::sin(th), 0};
+        put(gfx.cubeSoft, MatrixMultiply(TRS({0.1f, 0, 0}, {0, 0, 0}, {2.5f, 0.16f, 0.14f}),
+                                         MatrixMultiply(MatrixRotateZ(th), MatrixTranslate(pivot.x, pivot.y, pivot.z))), paint);  // the beam
+        put(gfx.cubeSoft, MatrixMultiply(TRS({0.12f, -0.18f, 0}, {0, 0, 0.25f}, {0.32f, 0.62f, 0.2f}),
+                                         MatrixMultiply(MatrixRotateZ(th), MatrixTranslate(front.x, front.y, 0))), paint);  // the horse head
+        Vector3 well{1.62f, 0.32f, 0};
+        rod(Vector3Add(front, {0.3f, -0.45f, 0}), well, 0.018f, dark);  // the bridle down the well
+        rod({1.62f, 0.0f, 0}, well, 0.09f, steel);                      // the wellhead
+        put(gfx.cubeSoft, TRS({1.62f, 0.33f, 0}, {0, 0, 0}, {0.3f, 0.06f, 0.3f}), steel);
+        put(gfx.cubeSoft, TRS({-1.05f, 0.45f, 0}, {0, 0, 0}, {0.55f, 0.55f, 0.5f}), steel);  // gearbox
+        Vector3 hub{-1.05f, 0.55f, 0};
+        for (float s : {-1.0f, 1.0f}) {  // cranks, counterweights, and the arms up to the beam
+            Vector3 pin{hub.x + 0.38f * std::cos(phi), hub.y + 0.38f * std::sin(phi), 0.33f * s};
+            Vector3 weight{hub.x - 0.36f * std::cos(phi), hub.y - 0.36f * std::sin(phi), 0.33f * s};
+            rod(Vector3Add(hub, {0, 0, 0.33f * s}), pin, 0.05f, dark);
+            put(gfx.cubeSoft, TRS(weight, {0, 0, phi}, {0.34f, 0.26f, 0.1f}), dark);
+            rod(pin, Vector3Add(back, {0, 0, 0.2f * s}), 0.035f, steel);
+        }
+        // the tank, with a gauge that glows amber as it fills
+        float fill = std::clamp(pj.oil / World::kPumpCap, 0.0f, 1.0f);
+        Vector3 tank{0, 0.0f, 1.25f};
+        rod(tank, Vector3Add(tank, {0, 1.3f, 0}), 0.42f, {40, 38, 36, 255});
+        put(gfx.cubeSoft, TRS({tank.x, 0.12f + 0.53f * fill, tank.z + 0.41f}, {0, 0, 0}, {0.12f, 1.06f * fill + 0.01f, 0.04f}), {255, 170, 40, 255},
+            0.9f);
+        put(gfx.cubeSoft, TRS({tank.x, 0.65f, tank.z + 0.4f}, {0, 0, 0}, {0.16f, 1.12f, 0.03f}), {20, 20, 22, 255});
+        bool full = fill > 0.98f;
+        put(gfx.sphereLow, TRS({tank.x, 1.38f, tank.z}, {0, 0, 0}, {0.07f, 0.07f, 0.07f}),
+            full && std::sin(time * 6) > 0 ? Color{255, 190, 60, 255} : Color{70, 50, 30, 255}, full ? 1.0f : 0.0f);
+    }
+}
+
+void SurfaceView::drawSurvival(const World& w, float time) {
+    if (w.mode != Mode::Survival) return;
+    static std::map<int, Texture2D> texCache;
+    auto texFor = [&](int wave) {
+        wave = std::clamp(wave, 0, kWaves - 1);
+        auto it = texCache.find(wave);
+        if (it != texCache.end()) return it->second;
+        Texture2D t = planetTexture(kInvaders[wave].style, kInvaders[wave].seed);
+        texCache[wave] = t;
+        return t;
+    };
+    SceneLight dl = light;  // far away and huge: no haze over it
+    dl.fogDensity = light.fogDensity * 0.1f;
+    gfx.applyLight(dl, camera.position);
+    auto hashDir = [](int i, int salt) {
+        unsigned h = unsigned(i) * 2654435761u ^ unsigned(salt) * 40503u;
+        float a = float(h % 6283) / 1000.0f, b = float((h / 6283) % 2000) / 1000.0f - 1;
+        float c = std::sqrt(std::max(0.0f, 1 - b * b));
+        return Vector3{c * std::cos(a), b, c * std::sin(a)};
+    };
+    if (w.invaderUp()) {
+        const Invader& iv = w.invader();
+        Vector3f c3 = w.invaderPos();
+        Vector3 p = to3(c3.x, c3.y, c3.z);
+        float r = iv.radius, f = std::clamp(w.waveT / iv.approach, 0.0f, 1.0f), hurt = 1 - std::clamp(w.invHp / w.invHpMax, 0.0f, 1.0f);
+        gfx.drawTextured(gfx.sphere, TRS(p, {0.4f, time * 0.06f, 0.25f}, {r, r, r}), texFor(w.wave), WHITE, 0.4f);
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlDisableDepthMask();
+        if (iv.style == STYLE_OCEAN) gfx.draw(gfx.sphere, TRS(p, {0, 0, 0}, {r * 1.05f, r * 1.05f, r * 1.05f}), {70, 130, 255, 45}, 1);  // air
+        // cracks of fire as it is shot up
+        if (hurt > 0.05f) gfx.draw(gfx.sphere, TRS(p, {0.4f, time * 0.06f, 0.25f}, {r * 1.01f, r * 1.01f, r * 1.01f}), {255, 90, 20, (unsigned char)(150 * hurt)}, 1);
+        // heat on the side coming down, and a trail of burning air behind it
+        float heat = 0.25f + 0.75f * f;
+        DrawBillboard(camera, gfx.glow, p, r * 3.2f, {255, 120, 50, (unsigned char)(90 * heat)});
+        for (int k = 1; k <= 14; ++k) {
+            Vector3f b = w.invaderAt(w.waveT - k * 1.6f);
+            DrawBillboard(camera, gfx.glow, to3(b.x, b.y, b.z), r * (2.4f - k * 0.1f), {255, 150, 80, (unsigned char)std::max(0.0f, 70 * heat - k * 4)});
+        }
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        EndBlendMode();
+    }
+    for (const auto& e : w.effects) {
+        if (e.kind == FX_ROCK) {  // a burning rock coming down
+            float u = std::clamp(1 - e.ttl / World::kRockFall, 0.0f, 1.0f);
+            Vector3 a = to3(e.x0, e.y0, e.z0), b = to3(e.x, e.y, e.z);
+            Vector3 head = Vector3Lerp(a, b, u), dir = Vector3Normalize(Vector3Subtract(b, a));
+            Color rc = e.gun == STYLE_ICE ? Color{200, 215, 230, 255} : e.gun == STYLE_LAVA ? Color{60, 45, 40, 255} : Color{110, 88, 72, 255};
+            float spin = time * 2 + e.x;
+            gfx.draw(gfx.sphereLow, TRS(head, {spin, spin * 0.7f, 0.3f}, {1.0f, 0.8f, 0.9f}), rc, 0.05f, 0.2f);
+            BeginBlendMode(BLEND_ADDITIVE);
+            rlDisableDepthMask();
+            gfx.draw(gfx.cylinder, stretch(Vector3Subtract(head, Vector3Scale(dir, 9)), head, 0.55f), {255, 110, 40, 120}, 1);
+            DrawBillboard(camera, gfx.glow, head, 3.4f, {255, 160, 70, 200});
+            rlDrawRenderBatchActive();
+            rlEnableDepthMask();
+            EndBlendMode();
+        } else if (e.kind == FX_SHATTER) {  // blown to pieces
+            const Invader& iv = kInvaders[std::clamp(e.gun, 0, kWaves - 1)];
+            float t = 4 - e.ttl, r = iv.radius;
+            Vector3 c = to3(e.x, e.y, e.z);
+            for (int i = 0; i < 26; ++i) {
+                Vector3 d = hashDir(i, e.gun);
+                float sz = r * (0.16f + 0.1f * float(i % 3)) * std::max(0.0f, 1 - t / 4);
+                Vector3 at = Vector3Add(c, Vector3Scale(d, r * 0.5f + t * r * 0.8f));
+                at.y -= t * t * 2.5f;
+                gfx.drawTextured(gfx.sphereLow, TRS(at, {t * d.x * 2, t * d.y * 2, 0}, {sz, sz * 0.8f, sz}), texFor(e.gun), WHITE, 0.3f);
+            }
+            BeginBlendMode(BLEND_ADDITIVE);
+            rlDisableDepthMask();
+            float fl = std::max(0.0f, 1 - t / 1.5f);
+            DrawBillboard(camera, gfx.glow, c, r * (4 + 6 * (1 - fl)), {255, 220, 160, (unsigned char)(255 * fl)});
+            DrawBillboard(camera, gfx.glow, c, r * (2 + t * 2.5f), {255, 110, 40, (unsigned char)(200 * std::max(0.0f, 1 - t / 4))});
+            rlDrawRenderBatchActive();
+            rlEnableDepthMask();
+            EndBlendMode();
+        } else if (e.kind == FX_IMPACT) {  // it landed: it sinks into the ground in a sea of fire
+            const Invader& iv = kInvaders[std::clamp(e.gun, 0, kWaves - 1)];
+            float t = 5 - e.ttl, r = iv.radius;
+            Vector3 g = to3(e.x, e.y, e.z);
+            gfx.drawTextured(gfx.sphere, TRS(to3(e.x0, e.y0, e.z0 - t * r * 0.12f), {0.4f, 0, 0.25f}, {r, r, r}), texFor(e.gun), {255, 170, 140, 255}, 0.3f);
+            BeginBlendMode(BLEND_ADDITIVE);
+            rlDisableDepthMask();
+            float fl = std::max(0.0f, 1 - t / 2);
+            DrawBillboard(camera, gfx.glow, Vector3Add(g, {0, 10, 0}), r * 8 * fl + 20, {255, 240, 210, (unsigned char)(255 * fl)});
+            float fr = r * (0.8f + 1.2f * (1 - std::exp(-t)));
+            unsigned char fa = (unsigned char)(200 * std::max(0.0f, 1 - t / 5));
+            gfx.draw(gfx.sphere, TRS(g, {0, time * 0.1f, 0}, {fr, fr * 0.6f, fr}), {255, 100, 30, fa}, 1);
+            float ring = 6 + t * 45;
+            gfx.draw(gfx.torus, TRS(Vector3Add(g, {0, 0.6f, 0}), {0, 0, 0}, {ring, 1.0f / 0.2f, ring}), {255, 170, 90, fa}, 1);
+            rlDrawRenderBatchActive();
+            rlEnableDepthMask();
+            EndBlendMode();
+        }
+    }
+    gfx.applyLight(light, camera.position);
+}
 
 SpaceView::~SpaceView() { clear(); }
 

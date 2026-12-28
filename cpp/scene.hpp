@@ -77,6 +77,8 @@ private:
     void drawViewModel(const World& w, int viewId, float time);
     void drawSkyBodies(const World& w, float time);
     void drawDoom(const World& w, float time);
+    void drawSurvival(const World& w, float time);  // the incoming world, falling rocks, blasts
+    void drawPumps(const World& w, float time);      // pumpjacks
     void drawCracks(const World& w, float open, int count, uint32_t seed);
 };
 

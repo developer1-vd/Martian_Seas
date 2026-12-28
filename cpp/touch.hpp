@@ -29,11 +29,12 @@ struct Scene {
     bool talk = false;      // multiplayer with voice chat on
     bool lander = false;    // next to the lander: show "Launch"
     bool explore = false;   // no guns
+    bool survival = false;  // Survival: show "Upgrade"
 };
 void gameFrame(const Scene& s);
 
 enum Button {
-    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, MELEE, GRENADE, PISTOL, STARMAP, EMOTE, BUTTON_COUNT
+    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, MELEE, GRENADE, PISTOL, STARMAP, EMOTE, UPGRADE, BUTTON_COUNT
 };
 bool held(Button b);
 bool pressed(Button b);   // went down this frame
