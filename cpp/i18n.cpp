@@ -880,6 +880,7 @@ const Row kTable[] = {
     {"Blue", "Azul", "Bleu", "Blau", "Azul", "Синий"},
     {"Purple", "Morado", "Violet", "Lila", "Roxo", "Фиолетовый"},
     {"Pink", "Rosa", "Rose", "Rosa", "Rosa", "Розовый"},
+    {"That game runs Martian Seas {0} and you have {1}. You both need the same version.", "Esa partida usa Martian Seas {0} y tú tienes {1}. Necesitáis la misma versión.", "Cette partie tourne sous Martian Seas {0} et vous avez {1}. Il faut la même version.", "Dieses Spiel läuft mit Martian Seas {0}, du hast {1}. Ihr braucht dieselbe Version.", "Esse jogo usa Martian Seas {0} e você tem {1}. Vocês precisam da mesma versão.", "В этой игре Martian Seas {0}, а у вас {1}. Нужна одна и та же версия."},
     {"EARLY ACCESS", "ACCESO ANTICIPADO", "ACCÈS ANTICIPÉ", "EARLY ACCESS", "ACESSO ANTECIPADO", "РАННИЙ ДОСТУП"},
     {"often", "a menudo", "souvent", "oft", "frequentemente", "часто"},
 };

@@ -1,0 +1,51 @@
+# Changes
+
+Players need the same version to play together: a game from another version
+says so when you try to join.
+
+## v1.1.0
+
+**New mode: Survival.** The whole server against 14 waves of worlds falling on
+Mars: Deimos, Phobos, Ceres, Io, Europa, Mercury, Ganymede, Titan, Venus, the
+Moon and, last of all, Earth, with meteor storms from Alpha Centauri, Sirius and
+Betelgeuse in between. Pumpjacks fill with oil; collect it and press U to
+upgrade your weapons (9 levels, each costing more oil).
+
+**Workshop and add-ons.** A new shop tab where you make your own guns (from a
+gun you own, trading power for speed and aim for ammo), suits and weapon skins.
+Add-on packs, a folder with an `addon.json`, add more of them to the shop; an
+example pack comes with the game. Your custom items show up for everyone in
+multiplayer games, even players without the pack.
+
+**Civilization maps.** Four places people have built, sold in the shop's Maps
+tab: New Ares City (towers with lit windows, streets and a central square),
+Olympus Spaceport, Hellas Dome Colony and Old Jezero Town.
+
+**Emotes.** 19 emotes with faces on the visor, from Happy and Mad to YOU ARE
+SUSSY, a T-pose spin and the NO WAY OH MY GOD guy. Hold H for the wheel; every
+emote but the starter one is in the shop.
+
+**More maps in the shop.** Arsia Mons, Medusae Fossae, Elysium Planitia, Hebes
+Chasma, Argyre Basin and the South Polar Cap.
+
+**Nine new guns, as early access** (a MarsGem a day): Deimos Burst Rifle, Cryo
+Beam, Arc Thrower, Hellas Minigun, Valles Sniper, Olympus Rocket Launcher,
+Graviton Mortar, Spark Pistol and Tharsis Hand Cannon.
+
+**Spawn and knockout animations.** You beam down and land with a bounce; a
+knockout jolts, twists and melts away into glowing motes.
+
+**Looks.** The Martian Mono font, rounder walls and models, and a shop grid that
+scrolls.
+
+**Fixes.** Survival ends as soon as the Mars bar is empty, also when meteor rocks
+empty it.
+
+## v1.0.1
+
+Star systems to warp to in Explore Space, a new daily reward screen, and a
+version number.
+
+## v1.0.0
+
+The first release.

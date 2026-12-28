@@ -22,6 +22,11 @@
 #include "i18n.hpp"
 #include "accounts.hpp"
 #include "addons.hpp"
+
+#ifndef MARTIAN_SEAS_VERSION
+#define MARTIAN_SEAS_VERSION "dev"
+#endif
+static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "game.hpp"
 #include "gfx.hpp"
 #include "models.hpp"
@@ -1807,6 +1812,7 @@ struct Remote {
     double lastSaidAt = 0;
     bool muted = false;         // muted by the host, for everyone
     double closeAt = 0;         // kicked or banned: close once the message is out
+    std::string version;        // the game version they said they have ("" before 1.1.0)
 };
 
 void loadingFrame(const std::string& what) {
@@ -2017,7 +2023,14 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     }
                     std::string line;
                     while (netLine(r.conn, line)) {
-                        if (line.rfind("JOIN ", 0) == 0 && r.conn.playerId < 0) {
+                        if (line.rfind("VER ", 0) == 0) {
+                            r.version = line.substr(4, 20);
+                        } else if (line.rfind("JOIN ", 0) == 0 && r.conn.playerId < 0) {
+                            if (r.version != kGameVersion) {  // games of different versions don't understand each other
+                                r.conn.out += std::string("OLD ") + kGameVersion + "\n";
+                                r.closeAt = GetTime() + 0.5;
+                                continue;
+                            }
                             std::string name = sanitizeName(line.substr(5));
                             bans.load();  // may have changed in the menu
                         if (isBanned(bans, name, r.addr)) {
@@ -2216,7 +2229,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     Conn conn;
     conn.fd = netConnect(host, port, err);
     if (conn.fd < 0) { Menu::tell(trf("Could not connect: {0}", {err})); return Next::Menu; }
-    conn.out = "JOIN " + sanitizeName(prof.name) + "\n";
+    conn.out = std::string("VER ") + kGameVersion + "\nJOIN " + sanitizeName(prof.name) + "\n";
     if (!prof.guest) {  // what you bought in the shop (older hosts ignore it)
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
@@ -2237,6 +2250,11 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         std::string line;
         while (netLine(conn, line)) {
             if (line == "FULL") { netClose(conn); Menu::tell(tr("That game is full.")); return Next::Menu; }
+            if (line.rfind("OLD ", 0) == 0) {
+                netClose(conn);
+                Menu::tell(trf("That game runs Martian Seas {0} and you have {1}. You both need the same version.", {line.substr(4, 20), kGameVersion}));
+                return Next::Menu;
+            }
             if (line == "BANNED") { netClose(conn); Menu::tell(tr("You are banned from this game.")); return Next::Menu; }
             if (line.rfind("HELLO ", 0) == 0) {
                 std::istringstream is(line.substr(6));
@@ -4290,9 +4308,9 @@ Start startScreen(const Profile& prof, int& sel) {
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
         gfx.textCentered(tr("Arrows or mouse to choose    Enter to start"), W / 2, 1080 - 56, 22, kDim);
 #ifdef MARTIAN_SEAS_VULKAN
-        std::string ver = "C++ / Vulkan build";
+        std::string ver = std::string("v") + kGameVersion + "  -  Vulkan";
 #else
-        std::string ver = "C++ / raylib build";
+        std::string ver = std::string("v") + kGameVersion;
 #endif
         gfx.text(ver, W - 40 - gfx.textWidth(ver, 20), 1080 - 54, 20, {120, 115, 125, 255});
         EndDrawing();

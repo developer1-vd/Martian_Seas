@@ -48,10 +48,13 @@ with the icon, in your applications menu (`--remove` takes them out again).
 The icons are in `assets/icon/` and are drawn by `tools/make_icon.py`
 (`python3 tools/make_icon.py` redraws them; it needs numpy and Pillow).
 
-To publish a new release, push a tag that starts with `v`:
+To publish a new release, set the version in `CMakeLists.txt` (`project(... VERSION x.y.z ...)`,
+shown on the start screen; players need the same version to play together),
+add a `## vx.y.z` section to `CHANGELOG.md` (the release page shows it), then
+push a tag that starts with `v`:
 
 ```bash
-git tag v1.0.1 && git push origin v1.0.1
+git tag v1.1.0 && git push origin v1.1.0
 ```
 
 `.github/workflows/release.yml` builds all three on every push; on a `v` tag it
