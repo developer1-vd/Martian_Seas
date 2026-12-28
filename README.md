@@ -376,6 +376,29 @@ gets the Owner Gun: you have it in games you host, not in games you join.
 - Bots use both: they strike when you get too close and lob grenades from
   mid range.
 
+### Emotes
+
+Hold **H** for the emote wheel, point the mouse at one and let go (or press
+1-8 while holding H); on a touch screen, tap **Emote** and then one. Each
+emote has a body animation and a face that lights up on your helmet visor:
+
+| Emote | Face | Body |
+| --- | --- | --- |
+| Wave | happy ^ ^ eyes, smile | waves one hand |
+| Cheer | big eyes, open grin | arms up, little hops, confetti |
+| Laugh | > < eyes, laughing mouth | rocks back, hands on the belly |
+| Dance | sunglasses, smirk | steps, arm pumps, sways (5 s) |
+| Salute | steady eyes, set brows | hand at the brow |
+| Cry | sad eyes, frown, tears | hunched, hands under the chin |
+| Rage | red angry brows, gritted teeth | shakes a fist, steam from the ears |
+| Love | pink heart eyes | hands over the heart, hearts float up |
+
+The camera swings round to the front while yours plays, and your gun goes
+on your back. You can walk during an emote; shooting, melee, a grenade, the
+wingsuit or getting in a vehicle ends it. Bots sometimes emote after a
+knockout. Faces also show up by themselves: a wince when you are hit and
+X-eyes when you are knocked out.
+
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a
@@ -643,6 +666,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | X or right click | melee: strike with your gun | | |
 | Z | throw a grenade | | |
 | Q | swap to your pistol and back | | |
+| H (hold) | emote wheel | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
 | Tab | scoreboard | scoreboard | |

@@ -516,6 +516,8 @@ void World::spawn(Player& p) {
     p.shield = 1.5f;  // a moment of spawn protection
     p.grenades = kStartGrenades;
     p.meleeT = p.meleeCool = p.throwCool = 0;
+    p.emote = 0;
+    p.emoteT = 0;
     p.enemy = -1;
     p.hasGoal = false;
     p.path.clear();
@@ -850,6 +852,8 @@ void World::kill(Player& v, Player* k, int gun) {
     v.killedBy = k ? k->id : -1;
     v.streak = v.bobStreak = 0;
     v.regenT = 0;
+    v.emote = 0;
+    v.emoteT = 0;
     effects.push_back({FX_DEATH, v.x, v.y, v.x, v.y, 1.6f, v.id, v.z + 0.5f, v.z});
     leaveVehicle(v);
     v.gliding = false;
@@ -872,6 +876,11 @@ void World::kill(Player& v, Player* k, int gun) {
             addFeed(trf("{0} is on a {1} knockout streak!", {k->name, std::to_string(k->streak)}), 5);
         if (k->bobStreak == 5) addFeed(trf("{0}: 5 in a row with the Bob Gun!", {k->name}), 5);
         if (mode == Mode::TDM) teamScore[k->team]++;
+        if (!k->human && k->alive && k->vehicle < 0 && rng_.range(0, 2) == 0) {  // bots sometimes show off
+            static const int kShowOff[] = {EMOTE_WAVE, EMOTE_CHEER, EMOTE_LAUGH, EMOTE_DANCE, EMOTE_LOVE, EMOTE_SALUTE};
+            k->emote = kShowOff[rng_.range(0, 5)];
+            k->emoteT = kEmotes[k->emote].time;
+        }
         if (mode == Mode::GunGame && k->alive) {
             k->level++;
             if (k->level < kGunLadderSize) {
@@ -1068,6 +1077,8 @@ void World::step(float dt, std::vector<Input>& inputs) {
         p.meleeT = std::max(0.0f, p.meleeT - dt);
         p.meleeCool = std::max(0.0f, p.meleeCool - dt);
         p.throwCool = std::max(0.0f, p.throwCool - dt);
+        p.emoteT = std::max(0.0f, p.emoteT - dt);
+        if (p.emoteT <= 0) p.emote = 0;
         if (!p.alive) {
             if (mode == Mode::LMS && p.lives <= 0) continue;
             p.respawn -= dt;
@@ -1084,6 +1095,12 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (in.helper && p.human) spawnHelper(p);
         if (p.vehicle < 0) movePerson(p, in, dt);
         if (!p.alive) continue;  // a hard landing can kill
+        // Emotes stop when you shoot, punch, throw, glide or get in something; you can walk while one plays.
+        if (p.emoteT > 0 && (in.fire || in.melee || in.grenade || in.use || in.glide || p.vehicle >= 0 || p.gliding)) p.emoteT = 0, p.emote = 0;
+        if (in.emote > 0 && in.emote < EMOTE_COUNT && p.vehicle < 0 && !p.gliding) {
+            p.emote = in.emote;
+            p.emoteT = kEmotes[in.emote].time;
+        }
         if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.mayOwnerGun())) p.gun = in.gun;
         if (in.swap) {  // to your best secondary, and back to your best main gun
             int to = isSecondary(p.gun) ? p.bestOf(false) : p.bestOf(true);
@@ -1413,8 +1430,8 @@ std::string World::snapshot() const {
             s += buf;
         }
     for (auto& p : players) {
-        std::snprintf(buf, sizeof buf, "M %d %.2f %d %d %d %d %.1f %d\n", p.id, p.meleeT, p.grenades, p.streak, p.bobStreak, p.level,
-                      p.hillTime, p.gunSkin);
+        std::snprintf(buf, sizeof buf, "M %d %.2f %d %d %d %d %.1f %d %d %.2f\n", p.id, p.meleeT, p.grenades, p.streak, p.bobStreak, p.level,
+                      p.hillTime, p.gunSkin, p.emote, p.emoteT);
         s += buf;
     }
     for (auto& d : drops) {
@@ -1528,11 +1545,11 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 break;
             }
             case 'M': {
-                int id = -1, n = 0, st = 0, bob = 0, lv = 0, skin = 0;
-                float t = 0, hill = 0;
+                int id = -1, n = 0, st = 0, bob = 0, lv = 0, skin = 0, emo = 0;
+                float t = 0, hill = 0, emoT = 0;
                 in >> id >> t >> n;
                 bool ok = !in.fail();
-                in >> st >> bob >> lv >> hill >> skin;  // older hosts send only the first three
+                in >> st >> bob >> lv >> hill >> skin >> emo >> emoT;  // older hosts send only the first three
                 if (ok && id >= 0 && size_t(id) < players.size()) {
                     Player& q = players[size_t(id)];
                     q.streak = st;
@@ -1540,6 +1557,8 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                     q.level = std::clamp(lv, 0, kGunLadderSize);
                     q.hillTime = hill;
                     q.gunSkin = std::clamp(skin, 0, kGunSkinCount);
+                    q.emote = std::clamp(emo, 0, EMOTE_COUNT - 1);
+                    q.emoteT = q.emote ? std::clamp(emoT, 0.0f, 10.0f) : 0.0f;
                     players[size_t(id)].meleeT = t;
                     players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);
                 }

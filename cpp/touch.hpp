@@ -33,12 +33,13 @@ struct Scene {
 void gameFrame(const Scene& s);
 
 enum Button {
-    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, MELEE, GRENADE, PISTOL, STARMAP, BUTTON_COUNT
+    FIRE, JUMP, DOWN, WING, USE, ROVER, GUN, CAMERA, SCORES, MENU, CHAT, TALK, LAUNCH, BRAKE, BOOST, MELEE, GRENADE, PISTOL, STARMAP, EMOTE, BUTTON_COUNT
 };
 bool held(Button b);
 bool pressed(Button b);   // went down this frame
 Vector2 stick();          // joystick, -1..1 (y down)
 Vector2 look();           // drag-to-look this frame, in 1080p units
+bool tap(Vector2& at);    // a finger came down this frame: where (1080p units)
 
 void draw();              // the game controls, over the HUD
 

@@ -96,6 +96,7 @@ Spot spot(Button b) {
         case GRENADE: return {W - 560, 800, 52, "Grenade", !s.space && !s.explore};
         case STARMAP: return {W - 60, 640, 40, "Stars", s.space};
         case PISTOL: return {W - 360, 960, 46, "Pistol", !s.space && !s.explore};
+        case EMOTE: return {W - 60, 640, 40, "Emote", !s.space};
         default: return {0, 0, 0, "", false};
     }
 }
@@ -200,6 +201,12 @@ void poll() {
 }
 
 bool held(Button b) { return sceneLive && heldB[b]; }
+bool tap(Vector2& at) {
+    if (taps.empty()) return false;
+    at = taps.front();
+    return true;
+}
+
 bool pressed(Button b) { return sceneLive && pressedB[b]; }
 Vector2 stick() { return sceneLive ? stickVec : Vector2{0, 0}; }
 Vector2 look() { return sceneLive ? lookD : Vector2{0, 0}; }

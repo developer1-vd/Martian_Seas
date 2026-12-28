@@ -569,7 +569,9 @@ std::vector<int> carried(const Player& me) {
 }
 
 // 1-9 and 0 pick a carried gun; the mouse wheel, E and R go up and down the list.
+bool emoteWheelOpen();
 int gunInput(const Player* me) {
+    if (emoteWheelOpen() || IsKeyDown(KEY_H)) return -1;  // 1-8 pick an emote
     if (!me) return -1;
     std::vector<int> mine = carried(*me);
     if (mine.empty()) return -1;
@@ -592,9 +594,96 @@ struct Look {
     bool set = false;
 };
 
+bool chatTyping();
+
+// The emote wheel: hold H, point the mouse at one and let go (or press 1-8).
+// On a touch screen the Emote button opens it and a tap picks one.
+struct EmoteWheel {
+    bool open = false;
+    bool byTouch = false;  // opened with the Emote button: stays open until a tap
+    int hover = 0;
+    Vector2 aim{0, 0};
+    static constexpr float kR = 250, kSlot = 76;
+
+    Vector2 centre() const { return {RW() / 2, 540}; }
+    Vector2 slot(int e) const {  // emote 1 at the top, then clockwise
+        float a = -PI / 2 + (e - 1) * (2 * PI / (EMOTE_COUNT - 1));
+        return {centre().x + std::cos(a) * kR, centre().y + std::sin(a) * kR};
+    }
+    int pick(Vector2 d) const {  // which slot a direction from the centre points at
+        if (d.x * d.x + d.y * d.y < 40 * 40) return 0;
+        float a = std::atan2(d.y, d.x) + PI / 2;
+        int i = int(std::floor(a / (2 * PI / (EMOTE_COUNT - 1)) + 0.5f));
+        return ((i % (EMOTE_COUNT - 1)) + (EMOTE_COUNT - 1)) % (EMOTE_COUNT - 1) + 1;
+    }
+    // The emote chosen this frame (0: none).
+    int update(bool captured) {
+        if (chatTyping()) { open = false; return 0; }
+        if (!open && IsKeyPressed(KEY_H)) { open = true; byTouch = false; aim = {0, 0}; hover = 0; }
+        if (touch::pressed(touch::EMOTE)) {
+            if (open) { open = false; return 0; }
+            open = true; byTouch = true; aim = {0, 0}; hover = 0;
+            return 0;
+        }
+        if (!open) return 0;
+        for (int i = 1; i < EMOTE_COUNT; ++i)
+            if (IsKeyPressed(KEY_ONE + i - 1)) { open = false; return i; }
+        if (IsKeyPressed(KEY_ESCAPE)) { open = false; return 0; }
+        if (captured) {
+            Vector2 d = GetMouseDelta();
+            aim = {aim.x + d.x, aim.y + d.y};
+            float len = std::hypot(aim.x, aim.y);
+            if (len > 140) aim = {aim.x * 140 / len, aim.y * 140 / len};
+            hover = pick(aim);
+        } else {
+            Vector2 m = GetMousePosition(), c = centre();
+            hover = pick({m.x / K() - c.x, m.y / K() - c.y});
+        }
+        if (byTouch) {
+            Vector2 at;
+            if (touch::tap(at)) {
+                Vector2 c = centre();
+                int e = std::hypot(at.x - c.x, at.y - c.y) < kR + kSlot ? pick({at.x - c.x, at.y - c.y}) : 0;
+                open = false;
+                return e;
+            }
+            return 0;
+        }
+        if (!captured && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { open = false; return hover; }
+        if (!IsKeyDown(KEY_H)) { open = false; return hover; }
+        return 0;
+    }
+    void draw(float t) const {
+        if (!open) return;
+        Vector2 c = centre();
+        float k = K();
+        DrawCircleV({c.x * k, c.y * k}, (kR + kSlot + 26) * k, Color{8, 10, 18, 150});
+        DrawRing({c.x * k, c.y * k}, (kR - kSlot - 22) * k, (kR - kSlot - 18) * k, 0, 360, 64, fade(kGold, 0.35f));
+        for (int e = 1; e < EMOTE_COUNT; ++e) {
+            Vector2 s = slot(e);
+            bool on = e == hover;
+            DrawCircleV({s.x * k, s.y * k}, kSlot * k, on ? Color{40, 34, 22, 240} : Color{20, 22, 32, 230});
+            DrawRing({s.x * k, s.y * k}, (kSlot - (on ? 4 : 2)) * k, kSlot * k, 0, 360, 48, on ? kGold : Color{90, 90, 110, 255});
+            // the face it shows, drawn flat (u is the wearer's right: our left)
+            float sc = on ? 640 : 560, cy = s.y - 6;
+            faceDots(e, t, [&](float u, float v, float d, Color col) {
+                DrawCircleV({(s.x - u * sc) * k, (cy - v * sc) * k}, std::max(1.0f, d * sc * 0.5f * k), col);
+            });
+            std::string name = tr(kEmotes[e].name);
+            gfx.textCentered(name, s.x, s.y + kSlot * 0.5f, 20, on ? kGold : kText, true);
+            gfx.text(std::to_string(e), s.x - kSlot * 0.62f, s.y - kSlot * 0.78f, 16, kDim, true);
+        }
+        gfx.textCentered(hover ? tr(kEmotes[hover].name) : tr("Emotes"), c.x, c.y - 18, 34, hover ? kGold : kText, true);
+    }
+};
+EmoteWheel gWheel;
+bool emoteWheelOpen() { return gWheel.open; }
+
 Input readInput(Look& look, bool captured) {
     Input in;
-    if (captured) {
+    in.emote = gWheel.update(captured);
+    const bool wheel = gWheel.open;
+    if (captured && !wheel) {
         Vector2 d = GetMouseDelta();
         look.yaw = wrapAngle(look.yaw + d.x * settings.sensitivity);
         look.pitch = std::clamp(look.pitch - d.y * settings.sensitivity * (settings.invertY ? -1 : 1), -1.45f, 1.45f);
@@ -614,13 +703,13 @@ Input readInput(Look& look, bool captured) {
     in.useAngle = true;
     in.angle = look.yaw;
     in.pitch = look.pitch;
-    in.fire = (captured && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) || touch::held(touch::FIRE);
+    in.fire = (captured && !wheel && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) || touch::held(touch::FIRE);
     in.up = IsKeyDown(KEY_SPACE) || touch::held(touch::JUMP);
     in.down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_C) || touch::held(touch::DOWN);
     in.glide = IsKeyPressed(KEY_G) || touch::pressed(touch::WING);
     in.use = IsKeyPressed(KEY_F) || touch::pressed(touch::USE);
     in.helper = IsKeyPressed(KEY_B) || touch::pressed(touch::ROVER);
-    in.melee = (captured && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) || IsKeyPressed(KEY_X) || touch::pressed(touch::MELEE);
+    in.melee = (captured && !wheel && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) || IsKeyPressed(KEY_X) || touch::pressed(touch::MELEE);
     in.grenade = IsKeyPressed(KEY_Z) || touch::pressed(touch::GRENADE);
     in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
     return in;
@@ -1394,6 +1483,7 @@ struct Social {
     }
 };
 Social gSocial;
+bool chatTyping() { return gSocial.typing; }
 
 // Reports are kept on the reporter's computer (and the host's, when it comes
 // from another player) in reports.txt, with the last chat lines, and sent to
@@ -1539,7 +1629,9 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     int viewId = viewTarget(w, myId);
     const Player& vp = w.players[size_t(viewId)];
     float yaw = viewId == myId ? look.yaw : vp.a, pitch = viewId == myId ? look.pitch : vp.pitch;
-    sv.render(w, viewId, settings.camMode, yaw, pitch, time, dt);
+    int cam = settings.camMode;
+    if (vp.alive && vp.emoteT > 0 && vp.emote > 0 && vp.vehicle < 0) cam = CAM_EMOTE;  // turn round to see the face
+    sv.render(w, viewId, cam, yaw, pitch, time, dt);
     if (settings.autoQuality) gfx.adaptQuality(dt);
     BeginDrawing();
     ClearBackground(BLACK);
@@ -1558,7 +1650,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
         hud.explore(w, me, yaw);
         hud.status(w, me);
     } else {
-        if (me.alive) hud.crosshair(me, settings.camMode);
+        if (me.alive && cam != CAM_EMOTE) hud.crosshair(me, settings.camMode);
         hud.top(w, me, netInfo, yaw);
         hud.feed(w);
         hud.status(w, me);
@@ -1568,6 +1660,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     if (me.alive) hud.prompts(w, me, nearLander);
     if (w.mode == Mode::Explore) hud.feed(w);
     gSocial.draw(w);
+    gWheel.draw(time);
     if (!gSocial.typing) touch::draw();
     hud.camToastDraw(dt);
     if (!gSocial.typing && IsKeyPressed(KEY_M)) hud.bigMap = !hud.bigMap;
@@ -1831,10 +1924,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                                           std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
-                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0;
+                            int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                            is >> mel >> gren >> swp;  // older clients send none of these
+                            is >> mel >> gren >> swp >> emo;  // older clients send none of these
+                            if (emo > 0 && emo < EMOTE_COUNT) r.input.emote = emo;
                             if (swp == 1) r.input.swap = true;
                             if (mel == 1) r.input.melee = true;
                             if (gren == 1) r.input.grenade = true;
@@ -1899,6 +1993,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             wasAlive = me.alive;
             inputs[0] = active ? readInput(look, captured) : Input();
             if (active) inputs[0].gun = gunInput(&me);
+            static const int testEmote = std::getenv("MARTIAN_SEAS_EMOTE") ? std::atoi(std::getenv("MARTIAN_SEAS_EMOTE")) : 0;
+            if (testEmote > 0 && me.alive && me.emoteT <= 0) inputs[0].emote = testEmote;  // for screenshots: keep playing one
             if (active && typing) {  // keys are for the chat box; keep facing and aim
                 Input keep;
                 keep.angle = inputs[0].angle;
@@ -1912,6 +2008,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     inputs[size_t(r.conn.playerId)] = r.input;
                     r.input.gun = -1;
                     r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = r.input.swap = false;
+                    r.input.emote = 0;
                 }
             w.step(dt, inputs);
 
@@ -2102,8 +2199,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             wasAlive = me->alive;
         }
         char buf[176];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
-                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap));
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+                      look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap),
+                      in.emote);
         conn.out += buf;
         netPump(conn);
         return true;

@@ -647,6 +647,14 @@ void SurfaceView::computeCamera(const World& w, int viewId, int mode, float yaw,
             camera.fovy = 60;
             break;
         }
+        case CAM_EMOTE: {  // out in front, a little to one side, looking back at you
+            float a = p.a + 0.42f, d = 2.1f;
+            pivot = to3(p.x, p.y, p.z + 0.8f);
+            pos = Vector3Add(pivot, {std::cos(a) * d, 0.12f, std::sin(a) * d});
+            target = to3(p.x, p.y, p.z + 0.62f);
+            camera.fovy = 55;
+            break;
+        }
         case CAM_TOP:
             pivot = center;
             pos = Vector3Add(center, {-std::cos(yaw) * 4.0f, 16, -std::sin(yaw) * 4.0f});
@@ -827,6 +835,19 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
+        if (p.alive && p.emote > 0 && p.emote < EMOTE_COUNT && p.emoteT > 0) {
+            float age = kEmotes[p.emote].time - p.emoteT;
+            pose.emote = p.emote;
+            pose.emoteK = std::clamp(std::min(age, p.emoteT) / 0.3f, 0.0f, 1.0f);
+            pose.face = p.emote;
+            pose.faceK = std::clamp(std::min(age, p.emoteT) / 0.2f, 0.0f, 1.0f);
+        } else if (!p.alive) {
+            pose.face = FACE_KO;
+            pose.faceK = std::clamp((pose.dead - 0.3f) / 0.4f, 0.0f, 1.0f);
+        } else if (pose.flinch > 0.1f) {
+            pose.face = FACE_OUCH;
+            pose.faceK = std::clamp(pose.flinch * 2.5f, 0.0f, 1.0f);
+        }
         float px = p.alive ? p.x : an.deadX, py = p.alive ? p.y : an.deadY, pz = p.alive ? p.z : an.deadZ, pa = p.alive ? p.a : an.deadA;
         if (pose.air < 0.5f) {  // feet follow the slope underfoot
             float c = std::cos(pa) * 0.25f, s = std::sin(pa) * 0.25f;

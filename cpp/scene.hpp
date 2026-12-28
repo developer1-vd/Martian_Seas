@@ -9,6 +9,7 @@
 #include "anim.hpp"
 
 enum CamMode { CAM_FIRST, CAM_SHOULDER, CAM_CHASE, CAM_ORBIT, CAM_TOP, CAM_COUNT };
+constexpr int CAM_EMOTE = 50;  // in front of you, looking back, while you emote (not in the camera cycle)
 const char* camName(int mode);
 enum SpaceCam { SCAM_COCKPIT, SCAM_CHASE, SCAM_ORBIT, SCAM_COUNT };
 const char* spaceCamName(int mode);

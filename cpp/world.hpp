@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "emotes.hpp"
 #include "guns.hpp"
 #include "rng.hpp"
 #include "space.hpp"
@@ -87,6 +88,7 @@ struct Input {
     bool melee = false;    // pressed: punch with the gun butt
     bool grenade = false;  // pressed: throw a grenade
     bool swap = false;     // pressed: to your secondary (pistol) and back
+    int emote = 0;         // pressed: play this emote (emotes.hpp)
 };
 
 struct Player {
@@ -123,6 +125,8 @@ struct Player {
     int level = 0;         // Gun Game: place on the gun ladder
     float hillTime = 0;    // King of the Hill: seconds held
     float regenT = 0;      // health comes back: +1 every 5 seconds
+    int emote = 0;         // the emote playing (emotes.hpp), while emoteT > 0
+    float emoteT = 0;      // seconds of it left
 
     // guns: ammo[g] is 0 when you do not have gun g, -1 when it never runs out
     int gun = GUN_BOB;
