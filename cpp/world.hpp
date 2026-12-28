@@ -67,8 +67,10 @@ struct SiteStyle {
     float hills, craters, canyon, dunes, mound, mesas, maze, slope;
     bool ice;
     const char* blurb;
+    int city = 0;  // a settlement instead of wild ground: CITY_*
 };
-constexpr int kSiteCount = 14;  // the first 8 are free; the rest are bought in the shop (Maps)
+enum CityKind { CITY_NONE, CITY_DOWNTOWN, CITY_SPACEPORT, CITY_DOMES, CITY_TOWN };
+constexpr int kSiteCount = 18;  // the first 8 are free; the rest are bought in the shop (Maps)
 constexpr int kFreeSites = 8;
 extern const SiteStyle kSites[kSiteCount];
 // A spot anywhere on the planet: its look is worked out from the coordinates.
@@ -91,7 +93,11 @@ std::string globeNameFor(int style, uint32_t seed);  // also knows Mars, Phobos 
 const char* modeName(Mode m);
 
 // Wall types
-enum Cell : uint8_t { EMPTY = 0, ROCK = 1, METAL = 2, GLASS = 3, CLIFF = 4, BORDER = 5 };
+enum Cell : uint8_t { EMPTY = 0, ROCK = 1, METAL = 2, GLASS = 3, CLIFF = 4, BORDER = 5, TOWER = 6, SKYSCRAPER = 7 };
+constexpr int kCellKinds = 8;
+// Things in a city that are only for looks: street lamps, landing pads, domes over the glass rings, farm rows, statues.
+enum DecorKind { DEC_LAMP, DEC_PAD, DEC_DOME, DEC_FARM, DEC_STATUE };
+struct Decor { float x, y, r; int kind; };
 float wallHeight(int type);
 // Height of a wall's top in world units (the border can never be crossed).
 float wallTop(int type);
@@ -253,6 +259,7 @@ public:
     static constexpr float kHillRadius = 3.5f, kHillTarget = 45, kDropLife = 25, kRegenEvery = 5;
     std::vector<Effect> effects;
     std::vector<Landmark> landmarks;
+    std::vector<Decor> decor;  // city props (made by generate(), the same on every machine)
     std::vector<Vehicle> vehicles;
     std::vector<Helper> helpers;
     std::vector<Grenade> grenades;

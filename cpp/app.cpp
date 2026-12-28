@@ -3049,6 +3049,13 @@ void shopMenu(Profile& prof) {
                     DrawCircleLinesV({(px + std::cos(c * 2.1f + m.gun) * pr * 0.5f) * K(), (py + std::sin(c * 2.7f + m.gun) * pr * 0.45f) * K()},
                                      pr * (0.12f + 0.05f * (c % 2)) * K(), fade(BLACK, 0.35f));
                 if (site.ice) DrawCircleV({px * K(), (py - pr * 0.6f) * K()}, pr * 0.38f * K(), {240, 245, 255, 230});  // ice cap
+                if (site.city)  // a city: a skyline in front of the globe, with lit windows
+                    for (int b = 0; b < 7; ++b) {
+                        float bw = pr * 0.2f, bh = pr * (0.35f + 0.5f * float((b * 37 + m.gun * 11) % 7) / 6), bx = px - pr * 0.75f + b * bw * 1.08f;
+                        DrawRectangleRec({bx * K(), (py + pr * 0.55f - bh) * K(), bw * K(), bh * K()}, {40, 44, 58, 255});
+                        for (float wy = py + pr * 0.55f - bh + 4; wy < py + pr * 0.5f; wy += 6)
+                            if ((int(wy) + b) % 3) DrawRectangleRec({(bx + 2) * K(), wy * K(), (bw - 4) * K(), 2 * K()}, {255, 210, 140, 230});
+                    }
                 float tx2 = x + 132;
                 if (have) {
                     gfx.text(tr("OWNED"), tx2, y + 70, 20, kGreen, true);
@@ -4028,6 +4035,7 @@ int runGame(const std::string& ownerAccount) {
                 std::string a = st;
                 Where wh = randomWhere();
                 if (std::getenv("MARTIAN_SEAS_SEED")) wh = Where{};  // Jezero, for repeatable screenshots
+                if (const char* si = std::getenv("MARTIAN_SEAS_SITE")) wh = Where{}, wh.site = std::atoi(si);  // a map by number
                 int style = a == "moon" ? GLOBE_MOON : a == "rocky" ? STYLE_ROCKY : a == "ice" ? STYLE_ICE : a == "lava" ? STYLE_LAVA
                           : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
                 if (a == "space") next = runSpace(prof, true);

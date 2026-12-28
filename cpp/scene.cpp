@@ -239,7 +239,7 @@ void SurfaceView::clear() {
     if (!built) return;
     for (auto& m : ground_) UnloadMesh(m);
     ground_.clear();
-    for (int i = 0; i < 6; ++i) if (hasWalls_[i]) UnloadMesh(walls_[i]);
+    for (int i = 0; i < kWallMeshes; ++i) if (hasWalls_[i]) UnloadMesh(walls_[i]), hasWalls_[i] = false;
     for (auto& m : boulderMeshes_) UnloadMesh(m);
     boulderMeshes_.clear();
     UnloadMesh(moonMesh_[0]); UnloadMesh(moonMesh_[1]);
@@ -333,14 +333,14 @@ void SurfaceView::build(const World& w) {
     // Walls: one mesh per kind; only faces you can see are made. Metal and glass
     // stay crisp; cliffs and the border are finely divided and pushed around by a
     // 3D noise field that depends only on position, so neighbouring faces still meet.
-    MB mb[6];
+    MB mb[kWallMeshes];
     // Crags fade out next to metal and glass so they meet those flat faces cleanly.
     auto flatNear = [&](float x, float z) {
         float d = 9;
         for (int cy = int(std::floor(z)) - 1; cy <= int(std::floor(z)) + 1; ++cy)
             for (int cx = int(std::floor(x)) - 1; cx <= int(std::floor(x)) + 1; ++cx) {
                 int c = w.cell(cx, cy);
-                if (cx < 0 || cy < 0 || cx >= W || cy >= H || (c != METAL && c != GLASS)) continue;
+                if (cx < 0 || cy < 0 || cx >= W || cy >= H || (c != METAL && c != GLASS && c != TOWER && c != SKYSCRAPER)) continue;
                 float ex = std::max({cx - x, 0.0f, x - (cx + 1)}), ez = std::max({cy - z, 0.0f, z - (cy + 1)});
                 d = std::min(d, std::sqrt(ex * ex + ez * ez));
             }
@@ -442,6 +442,22 @@ void SurfaceView::build(const World& w) {
                                 return roundOff({ax + (bx - ax) * f, j ? h : lo, ay + (by - ay) * f});
                             },
                             [&](int i, int j) { return Vector2{u0 + (u1 - u0) * float(i) / DIV, -(j ? h : lo) * 0.5f}; }, nn);
+                    if (c == TOWER || c == SKYSCRAPER) {  // rows of windows, most of them lit
+                        int row = 0;
+                        for (float wy = base + 0.55f; wy + 0.42f < h - 0.25f; wy += 0.72f, ++row) {
+                            if (wy < lo + 0.1f) continue;
+                            for (int half = 0; half < 2; ++half) {
+                                unsigned hsh = unsigned(x * 73856093) ^ unsigned(y * 19349663) ^ unsigned(row * 83492791) ^ unsigned(k * 2654435761u + half * 97);
+                                hsh ^= hsh >> 13; hsh *= 0x5bd1e995; hsh ^= hsh >> 15;
+                                MB& wm = mb[(hsh % 10) < 7 ? kLitWindows : kDarkWindows];
+                                float f0 = half ? 0.58f : 0.12f, f1 = f0 + 0.3f;
+                                auto pt = [&](float f, float yy) {
+                                    return Vector3Add(roundOff({ax + (bx - ax) * f, yy, ay + (by - ay) * f}), Vector3Scale(nn, 0.02f));
+                                };
+                                wm.quad(pt(f0, wy), pt(f1, wy), pt(f1, wy + 0.42f), pt(f0, wy + 0.42f), nn, {0, 0}, {1, 0}, {1, 1}, {0, 1});
+                            }
+                        }
+                    }
                     continue;
                 }
                 std::vector<float> ys = rowsBetween(lo, h);
@@ -461,7 +477,7 @@ void SurfaceView::build(const World& w) {
                         [&](int i, int j) { return Vector2{(x + float(i) / DIV) * 0.5f, (y + float(j) / DIV) * 0.5f}; }, {0, 1, 0});
             }
         }
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < kWallMeshes; ++i) {
         hasWalls_[i] = !mb[i].empty();
         if (hasWalls_[i]) walls_[i] = mb[i].upload();
     }
@@ -539,7 +555,8 @@ void SurfaceView::build(const World& w) {
             for (int x = 0; x < W * S; ++x) {
                 int c = w.cell(x / S, y / S);
                 Color col = c == EMPTY ? look.mapGround : c == ROCK ? mapDark(look, 80, 40, 26, 230) : c == METAL ? Color{170, 172, 180, 240}
-                            : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? mapDark(look, 60, 28, 18, 240) : mapDark(look, 30, 14, 10, 240);
+                            : c == GLASS ? Color{120, 200, 225, 240} : c == CLIFF ? mapDark(look, 60, 28, 18, 240)
+                            : c == TOWER ? Color{150, 140, 130, 245} : c == SKYSCRAPER ? Color{110, 122, 150, 245} : mapDark(look, 30, 14, 10, 240);
                 if (c == EMPTY) {  // shade the ground by height and slope, with faint contour lines
                     float fx = (x + 0.5f) / S, fy = (y + 0.5f) / S, h = w.terrain(fx, fy);
                     float lit = std::clamp(1 + (w.terrain(fx - 0.5f, fy - 0.5f) - h) * 0.9f + h * 0.03f, 0.55f, 1.45f);
@@ -1089,6 +1106,11 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
     Color border{(unsigned char)(rt.r * 220 / 255), (unsigned char)(rt.g * 205 / 255), (unsigned char)(rt.b * 200 / 255), 255};
     for (int c : {METAL, CLIFF, BORDER})
         if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? border : c == CLIFF ? rt : WHITE);
+    if (hasWalls_[TOWER]) gfx.drawTextured(walls_[TOWER], MatrixIdentity(), gfx.metal, {196, 186, 176, 255});
+    if (hasWalls_[SKYSCRAPER]) gfx.drawTextured(walls_[SKYSCRAPER], MatrixIdentity(), gfx.metal, {150, 162, 186, 255});
+    if (hasWalls_[kLitWindows]) gfx.drawTextured(walls_[kLitWindows], MatrixIdentity(), gfx.white, {255, 214, 150, 255}, 0.85f);
+    if (hasWalls_[kDarkWindows]) gfx.drawTextured(walls_[kDarkWindows], MatrixIdentity(), gfx.white, {34, 46, 62, 255}, 0.0f);
+    if (!w.decor.empty()) drawDecor(w, time, shadow);
     for (auto& b : boulders_)
         gfx.drawTextured(boulderMeshes_[size_t(b.mesh)], TRS({b.x, b.ground + b.sy * 0.85f, b.y}, {0, b.rot, 0}, {b.sx, b.sy, b.sz}), gfx.rock, rt);
 
@@ -1212,6 +1234,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ALPHA);
         gfx.drawTextured(walls_[GLASS], MatrixIdentity(), gfx.glass, WHITE, 0.1f);
+        drawDomes(w);
         EndBlendMode();
         rlEnableBackfaceCulling();
     }
@@ -1319,6 +1342,77 @@ Vector3 v3(V3 a) { return {a.x, a.y, a.z}; }
 // ---------------------------------------------------------------------------
 // Survival
 // ---------------------------------------------------------------------------
+void SurfaceView::drawDecor(const World& w, float time, bool shadow) {
+    const Color steel{70, 72, 78, 255};
+    float night = light.night;
+    for (const auto& d : w.decor) {
+        float g = w.terrain(d.x, d.y);
+        switch (d.kind) {
+            case DEC_LAMP: {  // a street lamp: a pole, an arm and a warm light
+                Vector3 b{d.x, g, d.y}, top{d.x, g + 2.6f, d.y};
+                gfx.draw(gfx.cylinder, stretch(b, top, 0.055f), steel, 0, 0.5f);
+                gfx.draw(gfx.cylinder, stretch(top, Vector3Add(top, {0.55f, 0.05f, 0}), 0.035f), steel, 0, 0.5f);
+                Vector3 head = Vector3Add(top, {0.55f, -0.05f, 0});
+                gfx.draw(gfx.cubeSoft, TRS(head, {0, 0, 0}, {0.3f, 0.08f, 0.18f}), {255, 226, 170, 255}, 0.95f);
+                if (!shadow) {
+                    BeginBlendMode(BLEND_ADDITIVE);
+                    rlDisableDepthMask();
+                    DrawBillboard(camera, gfx.glow, Vector3Add(head, {0, -0.1f, 0}), 1.2f + 2.5f * night, {255, 200, 130, (unsigned char)(60 + 150 * night)});
+                    rlDrawRenderBatchActive();
+                    rlEnableDepthMask();
+                    EndBlendMode();
+                }
+                break;
+            }
+            case DEC_PAD: {  // a landing pad: a dark disc, a yellow ring and an H
+                Vector3 c{d.x, g, d.y};
+                gfx.draw(gfx.cylinder, TRS(Vector3Add(c, {0, -0.05f, 0}), {0, 0, 0}, {d.r, 0.1f, d.r}), {58, 58, 62, 255}, 0, 0.25f);
+                gfx.draw(gfx.torus, TRS(Vector3Add(c, {0, 0.06f, 0}), {0, 0, 0}, {d.r * 0.92f, 0.02f / 0.2f, d.r * 0.92f}), {240, 190, 40, 255}, 0.4f);
+                Color y{240, 190, 40, 255};
+                float s = d.r * 0.35f;
+                gfx.draw(gfx.cube, TRS(Vector3Add(c, {-s * 0.6f, 0.06f, 0}), {0, 0, 0}, {0.22f, 0.02f, s * 2}), y, 0.4f);
+                gfx.draw(gfx.cube, TRS(Vector3Add(c, {s * 0.6f, 0.06f, 0}), {0, 0, 0}, {0.22f, 0.02f, s * 2}), y, 0.4f);
+                gfx.draw(gfx.cube, TRS(Vector3Add(c, {0, 0.06f, 0}), {0, 0, 0}, {s * 1.2f, 0.02f, 0.22f}), y, 0.4f);
+                break;
+            }
+            case DEC_FARM: {  // rows of green under grow lights
+                for (float dy = -d.r + 0.4f; dy <= d.r - 0.4f; dy += 0.75f) {
+                    float half = std::sqrt(std::max(0.0f, d.r * d.r - dy * dy)) * 0.85f;
+                    if (half < 0.4f) continue;
+                    gfx.draw(gfx.cubeSoft, TRS({d.x, g + 0.14f, d.y + dy}, {0, 0, 0}, {half * 2, 0.28f, 0.34f}), {78, 158, 62, 255}, 0.12f, 0.1f);
+                }
+                break;
+            }
+            case DEC_STATUE: {  // on top of the monument: a flag of Mars that waves
+                int cx = int(std::floor(d.x)), cy = int(std::floor(d.y));
+                float top = w.wallBase(cx, cy) + wallTop(TOWER);
+                Vector3 b{d.x, top, d.y};
+                gfx.draw(gfx.sphereLow, TRS(Vector3Add(b, {0, 0.3f, 0}), {0, 0, 0}, {0.3f, 0.3f, 0.3f}), {214, 170, 70, 255}, 0.2f, 0.8f);
+                gfx.draw(gfx.cylinder, stretch(b, Vector3Add(b, {0, 2.4f, 0}), 0.04f), {200, 200, 205, 255}, 0, 0.6f);
+                for (int i = 0; i < 6; ++i) {  // the cloth, in strips that ripple
+                    float u = i / 6.0f, wv = std::sin(time * 4 - u * 5) * 0.08f * u;
+                    gfx.draw(gfx.cube, TRS(Vector3Add(b, {0.08f + u * 0.9f + 0.075f, 2.1f, wv}), {0, wv, 0}, {0.16f, 0.55f, 0.02f}),
+                             i % 2 ? Color{200, 70, 40, 255} : Color{214, 90, 50, 255}, 0.05f);
+                }
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
+void SurfaceView::drawDomes(const World& w) {
+    rlDisableBackfaceCulling();
+    rlDisableDepthMask();
+    for (const auto& d : w.decor)
+        if (d.kind == DEC_DOME) {
+            float g = w.terrain(d.x, d.y);
+            gfx.draw(gfx.sphere, TRS({d.x, g + 1.4f, d.y}, {0, 0, 0}, {d.r, d.r * 0.62f, d.r}), {175, 225, 245, 40}, 0.15f, 0.9f);
+        }
+    rlEnableDepthMask();
+    rlEnableBackfaceCulling();
+}
+
 void SurfaceView::drawPumps(const World& w, float time) {
     // A pumpjack: a slab, an A-frame, a walking beam that nods with a horse head at the front,
     // a crank with counterweights at the back, and a tank whose glowing gauge shows the oil.

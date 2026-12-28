@@ -272,6 +272,10 @@ the game asks **Where on Mars?**:
 | Hebes Chasma (shop, 550) | a closed canyon with a mesa in the middle |
 | Argyre Basin (shop, 600) | a frosty impact basin in the far south |
 | South Polar Cap (shop, 700) | ice pits and frozen cliffs at the bottom of Mars |
+| New Ares City (shop, 900) | civilization: a grid of streets, skyscrapers and towers with lit windows, habitats, parks and a flag in the central square |
+| Olympus Spaceport (shop, 800) | civilization: landing pads, hangars, a control tower and fuel tanks |
+| Hellas Dome Colony (shop, 750) | civilization: glass domes with farms inside, and a hub building |
+| Old Jezero Town (shop, 650) | civilization: the first settlement, little houses and blocks of flats round a square with a monument |
 | Anywhere | a random latitude and longitude; the same spot always gives the same kind of ground, and spots past 75° are icy |
 | Another world... | Phobos, or a planet from beyond Mars (see below) |
 
@@ -672,8 +676,12 @@ is kept.
   crates. **Weapon skins** recolour every gun you hold.
 - **Emotes**: every emote but the starter one (see Emotes below).
 - **Maps** (300-700 MarsCoin): Arsia Mons, Medusae Fossae, Elysium
-  Planitia, Hebes Chasma, Argyre Basin and South Polar Cap. Bought once;
-  they then show under "Where on Mars?" (until then they are marked [Shop]).
+  Planitia, Hebes Chasma, Argyre Basin and South Polar Cap. **Civilization
+  maps** (650-900): New Ares City, Olympus Spaceport, Hellas Dome Colony and Old
+  Jezero Town, cities and settlements with streets, tall buildings you take
+  cover behind, street lamps that glow at night, landing pads and domes. Bought
+  once; they then show under "Where on Mars?" (until then they are marked [Shop]).
+  Every mode plays on them, Survival and Explore Mars included.
 - **Early access** guns: seven new main guns (Deimos Burst Rifle, Cryo Beam,
   Arc Thrower, Hellas Minigun, Valles Sniper, Olympus Rocket Launcher,
   Graviton Mortar) and two pistols (Spark Pistol, Tharsis Hand Cannon). Until

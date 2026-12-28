@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <queue>
 #include <sstream>
 
@@ -33,6 +34,8 @@ float wallHeight(int type) {
         case METAL: return 1.3f;
         case GLASS: return 1.3f;
         case CLIFF: return 2.6f;
+        case TOWER: return 2.7f;
+        case SKYSCRAPER: return 4.6f;
         case BORDER: return 3.2f;
         default: return 1.0f;
     }
@@ -76,6 +79,11 @@ const SiteStyle kSites[kSiteCount] = {
     {"Hebes Chasma",         -1.1f,  -76.2f, 0.30f, 0.1f, 0.8f, 0.1f, 1.0f, 0.0f, 0.0f, 0.0f, false, "a closed canyon with a mesa in the middle"},
     {"Argyre Basin",        -49.7f,  -43.4f, 0.35f, 0.8f, 0.0f, 0.2f, 0.0f, 0.3f, 0.0f, 0.0f, true, "a frosty impact basin in the far south"},
     {"South Polar Cap",     -86.0f,    0.0f, 0.25f, 0.15f, 0.0f, 0.3f, 0.0f, 0.4f, 0.3f, 0.0f, true, "ice pits and frozen cliffs at the bottom of Mars"},
+    // civilization: places people have built (also from the shop)
+    {"New Ares City",        22.0f,  -40.0f, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, "towers and streets of the biggest city on Mars", CITY_DOWNTOWN},
+    {"Olympus Spaceport",    15.0f, -128.0f, 0.06f, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, false, "landing pads, hangars and a control tower", CITY_SPACEPORT},
+    {"Hellas Dome Colony",  -38.0f,   66.0f, 0.08f, 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, false, "glass domes full of farms", CITY_DOMES},
+    {"Old Jezero Town",      18.6f,   77.0f, 0.10f, 0.05f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f, 0.0f, false, "the first settlement: little houses round a square", CITY_TOWN},
 };
 
 std::string siteLabel(float lat, float lon) {
@@ -301,14 +309,126 @@ void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo, const 
             }
     };
 
-    if (!explore) {
+    decor.clear();
+    // Is this patch of ground still open (with a margin)?
+    auto clear = [&](int x0, int y0, int w0, int h0, int m) {
+        for (int y = y0 - m; y < y0 + h0 + m; ++y)
+            for (int x = x0 - m; x < x0 + w0 + m; ++x)
+                if (x < 1 || y < 1 || x >= W - 1 || y >= H - 1 || get(x, y) != EMPTY) return false;
+        return true;
+    };
+    auto fill = [&](int x0, int y0, int w0, int h0, uint8_t type) {
+        for (int y = y0; y < y0 + h0; ++y)
+            for (int x = x0; x < x0 + w0; ++x) set(x, y, type);
+        flats.push_back({x0, y0, w0, h0});
+    };
+    auto nearMiddle = [&](float x, float y, float rad) { return std::hypot(x - W * 0.5f, y - H * 0.5f) < rad; };
+    if (style.city == CITY_DOWNTOWN) {
+        // a grid of blocks between streets three cells wide; towers, habitats and little parks
+        const int street = 3, blk = 7;
+        for (int by = 3; by + 4 < H - 2; by += blk + street)
+            for (int bx = 3; bx + 4 < W - 2; bx += blk + street) {
+                int bw = std::min(blk, W - 3 - bx), bh = std::min(blk, H - 3 - by);
+                if (bw < 4 || bh < 4) continue;
+                decor.push_back({bx - street * 0.5f, by - street * 0.5f, 0, DEC_LAMP});  // a lamp at each crossing
+                flats.push_back({bx, by, bw, bh});
+                if (nearMiddle(bx + bw * 0.5f, by + bh * 0.5f, blk)) {  // the square in the middle, with a statue
+                    fill(bx + bw / 2, by + bh / 2, 1, 1, TOWER);
+                    decor.push_back({bx + bw / 2 + 0.5f, by + bh / 2 + 0.5f, 0, DEC_STATUE});
+                    continue;
+                }
+                int roll = r.range(0, 9);
+                if (roll < 3) {  // one skyscraper
+                    fill(bx + 1, by + 1, bw - 2, bh - 2, SKYSCRAPER);
+                } else if (roll < 5) {  // two towers with an alley between
+                    int half = (bw - 2) / 2;
+                    fill(bx + 1, by + 1, half - 1 + 1, bh - 2, TOWER);
+                    fill(bx + 1 + half + 1, by + 1, bw - 2 - half - 1, bh - 2, r.range(0, 1) ? TOWER : SKYSCRAPER);
+                } else if (roll < 8) {  // a habitat you can walk into
+                    building(bx, by, bw, bh);
+                } else {  // a park: farm rows and a lamp
+                    decor.push_back({bx + bw * 0.5f, by + bh * 0.5f, bw * 0.4f, DEC_FARM});
+                    decor.push_back({bx + 1.0f, by + 1.0f, 0, DEC_LAMP});
+                }
+            }
+    } else if (style.city == CITY_SPACEPORT) {
+        // landing pads first, then hangars, the control tower and fuel tanks around them
+        struct Pad { float x, y, r; };
+        std::vector<Pad> pads = {{W * 0.28f, H * 0.3f, 4.5f}, {W * 0.72f, H * 0.3f, 4.5f}, {W * 0.5f, H * 0.74f, 5.5f}};
+        if (explore) pads.push_back({W * 0.2f, H * 0.75f, 5}), pads.push_back({W * 0.8f, H * 0.7f, 5});
+        for (auto& p : pads) {
+            decor.push_back({p.x, p.y, p.r, DEC_PAD});
+            for (int k = 0; k < 4; ++k)
+                decor.push_back({p.x + std::cos(k * PI / 2 + PI / 4) * (p.r + 0.8f), p.y + std::sin(k * PI / 2 + PI / 4) * (p.r + 0.8f), 0, DEC_LAMP});
+            int x0 = int(p.x - p.r), y0 = int(p.y - p.r);
+            flats.push_back({x0, y0, int(p.r * 2), int(p.r * 2)});
+        }
+        auto offPads = [&](int x0, int y0, int w0, int h0) {
+            for (auto& p : pads)
+                if (x0 < p.x + p.r + 2 && x0 + w0 > p.x - p.r - 2 && y0 < p.y + p.r + 2 && y0 + h0 > p.y - p.r - 2) return false;
+            return true;
+        };
+        auto place = [&](int w0, int h0, int tries, const std::function<void(int, int)>& put) {
+            for (int t = 0; t < tries; ++t) {
+                int x0 = r.range(2, W - w0 - 3), y0 = r.range(2, H - h0 - 3);
+                if (offPads(x0, y0, w0, h0) && clear(x0, y0, w0, h0, 1) && !nearMiddle(x0 + w0 * 0.5f, y0 + h0 * 0.5f, 4)) { put(x0, y0); return; }
+            }
+        };
+        place(3, 3, 300, [&](int x, int y) { fill(x, y, 3, 3, SKYSCRAPER); });  // the control tower
+        for (int i = 0; i < (explore ? 7 : 3); ++i) place(10, 7, 200, [&](int x, int y) { building(x, y, 10, 7); });  // hangars
+        for (int i = 0; i < (explore ? 10 : 5); ++i) place(2, 2, 100, [&](int x, int y) { fill(x, y, 2, 2, TOWER); });  // fuel tanks
+        for (int i = 0; i < 14; ++i) blob(r.range(2, W - 3), r.range(2, H - 3), 0, ROCK);
+    } else if (style.city == CITY_DOMES) {
+        // glass domes with doors, farms inside, and a hub in the middle
+        int domes = explore ? 14 : 6;
+        for (int i = 0, tries = 0; i < domes && tries < 400; ++tries) {
+            int R = r.range(4, 6), cx = r.range(R + 2, W - R - 3), cy = r.range(R + 2, H - R - 3);
+            if (!clear(cx - R, cy - R, 2 * R + 1, 2 * R + 1, 1) || nearMiddle(float(cx), float(cy), R + 4)) continue;
+            for (int y = cy - R; y <= cy + R; ++y)
+                for (int x = cx - R; x <= cx + R; ++x) {
+                    float d = std::hypot(float(x - cx), float(y - cy));
+                    if (d > R - 0.5f && d <= R + 0.5f) set(x, y, GLASS);
+                }
+            float da = r.uni(0, PI);  // two doors, opposite each other
+            for (int k = 0; k < 2; ++k) {
+                float a = da + k * PI;
+                for (int s = -1; s <= 1; ++s) {
+                    int x = int(std::round(cx + std::cos(a) * R - std::sin(a) * s * 0.8f)), y = int(std::round(cy + std::sin(a) * R + std::cos(a) * s * 0.8f));
+                    if (get(x, y) == GLASS) set(x, y, EMPTY);
+                }
+            }
+            flats.push_back({cx - R, cy - R, 2 * R + 1, 2 * R + 1});
+            decor.push_back({cx + 0.5f, cy + 0.5f, R + 0.5f, DEC_DOME});
+            decor.push_back({cx + 0.5f, cy + 0.5f, R * 0.55f, DEC_FARM});
+            ++i;
+        }
+        building(W / 2 - 4, H / 2 + 3, 9, 6);  // the hub
+        for (int i = 0; i < 8; ++i) decor.push_back({r.uni(3, W - 3.0f), r.uni(3, H - 3.0f), 0, DEC_LAMP});
+        for (int i = 0; i < 18; ++i) blob(r.range(2, W - 3), r.range(2, H - 3), 0, ROCK);
+    } else if (style.city == CITY_TOWN) {
+        // the old town: a square with a monument, little houses and a few taller blocks round it
+        int sq = 6;
+        fill(W / 2, H / 2 - 3, 1, 1, TOWER);  // the monument
+        decor.push_back({W / 2 + 0.5f, H / 2 - 2.5f, 0, DEC_STATUE});
+        for (int k = 0; k < 4; ++k) decor.push_back({W / 2 + 0.5f + std::cos(k * PI / 2) * sq, H / 2 + 0.5f + std::sin(k * PI / 2) * sq, 0, DEC_LAMP});
+        int houses = explore ? 50 : 16;
+        for (int i = 0, tries = 0; i < houses && tries < 600; ++tries) {
+            int bw = r.range(4, 6), bh = r.range(4, 5), x0 = r.range(2, W - bw - 3), y0 = r.range(2, H - bh - 3);
+            if (!clear(x0, y0, bw, bh, 1) || nearMiddle(x0 + bw * 0.5f, y0 + bh * 0.5f, sq + 3)) continue;
+            if (r.range(0, 4) == 0) fill(x0 + 1, y0 + 1, bw - 2, bh - 2, TOWER);  // a block of flats
+            else building(x0, y0, bw, bh);
+            if (r.range(0, 2) == 0) decor.push_back({x0 - 0.6f, y0 - 0.6f, 0, DEC_LAMP});
+            ++i;
+        }
+        for (int i = 0; i < 4; ++i) decor.push_back({r.uni(4, W - 4.0f), r.uni(4, H - 4.0f), r.uni(1.5f, 2.5f), DEC_FARM});
+    } else if (!explore) {
         for (int i = 0; i < 5; ++i) {
             int bw = r.range(6, 9), bh = r.range(5, 8);
             building(r.range(2, W - bw - 3), r.range(2, H - bh - 3), bw, bh);
         }
         for (int i = 0; i < 28; ++i) blob(r.range(2, W - 3), r.range(2, H - 3), r.range(0, 1), ROCK);
         for (int i = 0; i < 3; ++i) blob(r.range(4, W - 5), r.range(4, H - 5), 2, CLIFF);
-    } else {
+    } else {  // Explore Mars in the wild
         for (int i = 0; i < 14; ++i) blob(r.range(4, W - 5), r.range(4, H - 5), r.range(2, 5), CLIFF);
         for (int i = 0; i < 140; ++i) blob(r.range(2, W - 3), r.range(2, H - 3), r.range(0, 1), ROCK);
         // Home base in the middle
@@ -373,6 +493,11 @@ void World::generate(uint32_t s, Mode m, int siteIdx, float la, float lo, const 
             else free_.push_back(int(i));
         }
     }
+    // lamps and statues only where there is open ground (or the statue's plinth) under them
+    decor.erase(std::remove_if(decor.begin(), decor.end(), [&](const Decor& d) {
+        uint8_t c = cell(int(std::floor(d.x)), int(std::floor(d.y)));
+        return d.kind == DEC_LAMP ? c != EMPTY : d.kind == DEC_STATUE ? c != TOWER : false;
+    }), decor.end());
     startX = startIdx % W + 0.5f;
     startY = startIdx / W + 0.5f;
 
@@ -1166,6 +1291,13 @@ void World::nextWave() {
 
 void World::stepSurvival(float dt) {
     if (mode != Mode::Survival || over()) return;
+    if (colony <= 0) {  // a world, or enough falling rocks, got through
+        winner = trf("Mars has fallen on wave {0}.", {std::to_string(wave + 1)});
+        winnerTeam = winnerId = -1;
+        overTimer = 12;
+        addFeed(winner, 12);
+        return;
+    }
     for (auto& pj : pumps) pj.oil = std::min(kPumpCap, pj.oil + kPumpRate * dt);
     waveT += dt;
     const Invader& iv = invader();
@@ -1212,14 +1344,7 @@ void World::stepSurvival(float dt) {
             if (p.vehicle < 0) p.vz = std::max(p.vz, 4.0f);
             crush(p, d < iv.radius * 0.5f ? 200 : int(35 * (0.5f + frac)));
         }
-        if (colony <= 0) {
-            winner = trf("Mars has fallen on wave {0}.", {std::to_string(wave + 1)});
-            winnerTeam = winnerId = -1;
-            overTimer = 12;
-            addFeed(winner, 12);
-            return;
-        }
-        nextWave();
+        if (colony > 0) nextWave();
     }
 }
 

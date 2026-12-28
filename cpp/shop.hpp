@@ -93,6 +93,11 @@ inline constexpr ShopItem kShop[] = {
     {"map_hebes",    "Hebes Chasma",      550, SHOP_MAP, 180, 100,  70, 0, 11},
     {"map_argyre",   "Argyre Basin",      600, SHOP_MAP, 200, 190, 200, 0, 12},
     {"map_southcap", "South Polar Cap",   700, SHOP_MAP, 230, 235, 245, 0, 13},
+    // civilization maps: cities and settlements people have built
+    {"map_newares",  "New Ares City",     900, SHOP_MAP, 120, 135, 165, 0, 14},
+    {"map_spaceport","Olympus Spaceport", 800, SHOP_MAP, 150, 150, 155, 0, 15},
+    {"map_domes",    "Hellas Dome Colony",750, SHOP_MAP, 130, 190, 200, 0, 16},
+    {"map_jezero",   "Old Jezero Town",   650, SHOP_MAP, 190, 150, 120, 0, 17},
     // emotes ("Look both ways before crossing the road" is free for everyone)
     {"emote_serious", "Are you serious right now?", 200, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_SERIOUS},
     {"emote_happy", "Happy", 150, SHOP_EMOTE, 0, 0, 0, 0, EMOTE_HAPPY},

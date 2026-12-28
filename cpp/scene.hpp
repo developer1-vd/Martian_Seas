@@ -53,8 +53,9 @@ public:
 private:
     std::vector<Mesh> ground_;
     float waterLevel_ = -1e9f;
-    Mesh walls_[6]{};
-    bool hasWalls_[6]{};
+    static constexpr int kLitWindows = kCellKinds, kDarkWindows = kCellKinds + 1, kWallMeshes = kCellKinds + 2;
+    Mesh walls_[kWallMeshes]{};      // one per cell kind, then the towers' lit and dark windows
+    bool hasWalls_[kWallMeshes]{};
     std::vector<Mesh> boulderMeshes_;
     struct Boulder { float x, y, rot, sx, sy, sz; int mesh; float ground = 0; };
     std::vector<Boulder> boulders_;
@@ -79,6 +80,8 @@ private:
     void drawDoom(const World& w, float time);
     void drawSurvival(const World& w, float time);  // the incoming world, falling rocks, blasts
     void drawPumps(const World& w, float time);      // pumpjacks
+    void drawDecor(const World& w, float time, bool shadow);  // city lamps, landing pads, farms, statues
+    void drawDomes(const World& w);                  // glass domes (see-through, drawn with the glass)
     void drawCracks(const World& w, float open, int count, uint32_t seed);
 };
 
