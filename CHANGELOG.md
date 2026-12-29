@@ -5,6 +5,11 @@ says so when you try to join.
 
 ## Unreleased
 
+**Time paradoxes.** Now and then during a match time goes wrong: everyone
+is rewound 5 seconds, time runs slow or fast, time stops for everyone but one
+person, echoes of everyone's past walk around, or the ancient seas of Mars come
+back and flood the low ground. Settings > Time paradoxes sets how often.
+
 **Official servers.** A match server with no window (`martian_seas_server`)
 runs one mode around the clock with bots in the empty places, and the online
 server's Docker setup starts four of them. Join a game lists them, with the

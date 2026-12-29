@@ -62,6 +62,7 @@ struct Settings {
     bool voiceOn = true;       // multiplayer voice chat (hold Q)
     float voiceVolume = 1.0f;  // others' voices, 0..2
     int doom = 1;              // doomsday rocket: 0 never, 1 sometimes, 2 often
+    int paradox = 1;           // time paradoxes: the same
 } settings;
 
 // ---------------------------------------------------------------------------
@@ -1261,6 +1262,7 @@ struct Hud {
             meter(bx, by, bw, 22, w.colony / 100, Color{cc.r, cc.g, cc.b, 200}, tr("Mars"), std::to_string(int(std::ceil(w.colony))) + "%");
             chips({{trf("OIL {0}", {std::to_string(int(me.oil))}), Color{255, 170, 40, 255}},
                    {trf("WEAPONS LV {0}", {std::to_string(me.up + 1)}), kGold}, {"K " + std::to_string(me.kills), kGood}});
+            paradoxBadge(w, me, by + 34);
             return;
         }
         if (me.streak >= 2)
@@ -1269,6 +1271,21 @@ struct Hud {
         else
             chips({{mmss(w.timeLeft), w.timeLeft < 30 ? kBad : kCopper}, {"K " + std::to_string(me.kills), kGood}, {"D " + std::to_string(me.deaths), kBad}});
         (void)sc;
+        paradoxBadge(w, me, netInfo.empty() ? 150 : 174);
+    }
+
+    // Under the top bar while time is wrong: what is going on and how long it has left.
+    void paradoxBadge(const World& w, const Player& me, float y) {
+        if (w.paradox == World::PARA_NONE || w.paradox == World::PARA_REWIND) return;
+        std::string what = w.paradox == World::PARA_SLOW ? tr("Slow time")
+                         : w.paradox == World::PARA_FAST ? tr("Fast time")
+                         : w.paradox == World::PARA_FREEZE ? (me.id == w.paraHero ? tr("Time stopped - except for you!") : tr("Time stopped"))
+                         : w.paradox == World::PARA_ECHO ? tr("Echoes of the past")
+                                                         : tr("The ancient seas");
+        std::string s = trf("TIME PARADOX: {0}  {1} s", {what, std::to_string(int(std::ceil(std::max(0.0f, w.paraLen - w.paraT))))});
+        float tw = gfx.textWidth(s, 20, true);
+        slant(RW() / 2 - tw / 2 - 20, y, tw + 40, 30, Color{40, 20, 70, 220}, 8);
+        gfx.textCentered(s, RW() / 2, y + 5, 20, Color{225, 190, 255, 255}, true);
     }
 
     // Top left: what just happened.
@@ -1809,6 +1826,52 @@ void chatAndVoiceMenu() {
 }
 
 // ---------------------------------------------------------------------------
+// Time paradoxes on screen: a tint for each, the rewind's tape, a label
+// ---------------------------------------------------------------------------
+void paradoxScreen(const World& w, int myId, const Camera3D& cam, float time) {
+    const int SW = GetScreenWidth(), SH = GetScreenHeight();
+    float sea = w.seaNow();
+    if (sea > -1e8f && cam.position.y < sea) DrawRectangle(0, 0, SW, SH, Color{20, 70, 120, 120});  // under the old sea
+    if (w.paradox == World::PARA_NONE) return;
+    float t = w.paraT, edge = std::clamp(std::min(t, w.paraLen - t) / 0.8f, 0.0f, 1.0f);
+    auto frame = [&](Color c, float a) {  // a soft glow round the edges of the screen
+        int b = SH / 6;
+        Color in = fade(c, 0.45f * a), out = fade(c, 0);
+        DrawRectangleGradientV(0, 0, SW, b, in, out);
+        DrawRectangleGradientV(0, SH - b, SW, b, out, in);
+        DrawRectangleGradientH(0, 0, b, SH, in, out);
+        DrawRectangleGradientH(SW - b, 0, b, SH, out, in);
+    };
+    switch (w.paradox) {
+        case World::PARA_REWIND: {
+            // the picture winds back like an old tape: torn bands, colours split, then a flash
+            float wind = std::clamp(t / 0.6f, 0.0f, 1.0f), after = std::clamp(1 - (t - 0.6f) / 1.2f, 0.0f, 1.0f);
+            float a = t < 0.6f ? wind : after;
+            DrawRectangle(0, 0, SW, SH, fade(Color{120, 40, 140, 255}, 0.25f * a));
+            for (int i = 0; i < 9; ++i) {
+                float y = std::fmod(time * 900 + i * 137.0f, float(SH));
+                int h = 4 + (i * 7) % 18;
+                DrawRectangle(int(std::sin(time * 40 + i) * 30 * a), int(y), SW, h, fade(Color{255, 255, 255, 255}, 0.12f * a));
+            }
+            if (t >= 0.6f) DrawRectangle(0, 0, SW, SH, fade(Color{255, 220, 255, 255}, 0.7f * after * after));
+            if (t < 0.6f) gfx.textCentered("<<", RW() / 2, 440, 150, fade(Color{255, 255, 255, 255}, 0.8f * wind), true);
+            break;
+        }
+        case World::PARA_SLOW: frame({80, 150, 255, 255}, edge); DrawRectangle(0, 0, SW, SH, fade(Color{40, 80, 160, 255}, 0.12f * edge)); break;
+        case World::PARA_FAST: frame({255, 150, 60, 255}, edge); break;
+        case World::PARA_FREEZE: {
+            bool hero = myId == w.paraHero;
+            DrawRectangle(0, 0, SW, SH, fade(Color{150, 160, 175, 255}, (hero ? 0.12f : 0.28f) * edge));
+            frame(hero ? Color{255, 210, 90, 255} : Color{200, 215, 235, 255}, edge);
+            break;
+        }
+        case World::PARA_ECHO: frame({110, 220, 255, 255}, edge * 0.6f); break;
+        case World::PARA_SEAS: frame({60, 140, 220, 255}, edge * 0.5f); break;
+        default: break;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Drawing a frame of the surface game
 // ---------------------------------------------------------------------------
 void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const Look& look, float time, float dt,
@@ -1830,12 +1893,14 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
         float a = std::max(f, end);
         if (a > 0) DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), fade({255, 236, 205, 255}, a));
     }
+    paradoxScreen(w, myId, sv.camera, time);
     const Player& me = w.players[size_t(myId)];
     hud.nameTags(w, sv.camera, viewId);
     hud.minimap(w, sv, viewId, yaw);
     if (w.mode == Mode::Explore) {
         hud.explore(w, me, yaw);
         hud.status(w, me);
+        hud.paradoxBadge(w, me, 150);
     } else {
         if (me.alive && cam != CAM_EMOTE) hud.crosshair(me, settings.camMode);
         hud.top(w, me, netInfo, yaw);
@@ -2008,6 +2073,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         w.addFeed(trf(mode == Mode::Explore ? "Landed at {0} - {1}" : "Battle at {0} - {1}", {at, tr(w.style.blurb)}), 8);
     }
     w.doomRate = settings.doom;
+    w.paradoxRate = settings.paradox;
     w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
@@ -4376,6 +4442,7 @@ void settingsMenu() {
             opt("Show FPS", onOff(settings.showFps)),
             opt("Touch controls", touch::modeName(touch::mode)),
             opt("Doomsday rocket", tr(settings.doom == 0 ? "never" : settings.doom == 1 ? "sometimes" : "often")),
+            opt("Time paradoxes", tr(settings.paradox == 0 ? "never" : settings.paradox == 1 ? "sometimes" : "often")),
             tr("Chat and voice"),
             opt("Online server", [] {
                 OnlineServer o = loadOnlineServer();
@@ -4383,10 +4450,10 @@ void settingsMenu() {
             }()),
             tr("Back"),
         };
-        if (kWebDemo) items.erase(items.begin() + 11, items.begin() + 13);  // no multiplayer in the browser demo
-        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 11 ? sel - 2 : sel);
-        if (kWebDemo && c >= 11) c += 2;
-        if (c < 0 || c == 13) return;
+        if (kWebDemo) items.erase(items.begin() + 12, items.begin() + 14);  // no multiplayer in the browser demo
+        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 12 ? sel - 2 : sel);
+        if (kWebDemo && c >= 12) c += 2;
+        if (c < 0 || c == 14) return;
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -4400,8 +4467,9 @@ void settingsMenu() {
             case 8: settings.showFps = !settings.showFps; break;
             case 9: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
             case 10: settings.doom = (settings.doom + 1) % 3; break;
-            case 11: chatAndVoiceMenu(); break;
-            case 12: onlineServerMenu(); break;
+            case 11: settings.paradox = (settings.paradox + 1) % 3; break;
+            case 12: chatAndVoiceMenu(); break;
+            case 13: onlineServerMenu(); break;
         }
     }
 }

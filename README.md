@@ -335,6 +335,26 @@ often it comes: **sometimes** (the default; about one battle in three), **often*
 or **never**. In multiplayer, the host's setting decides, and everyone sees the
 same rocket.
 
+## Time paradoxes
+
+Every so often during a match, time goes wrong for a while. A label under the
+score says which paradox is on and how long it has left. It's one of these, at
+random:
+
+| Paradox | What happens |
+|---|---|
+| **Rewind** | The picture winds back like a tape, and everyone on foot is pulled back to where they were 5 seconds ago, with the health they had then. Grenades in the air were never thrown. |
+| **Slow time** | For 10 seconds everything runs at under half speed: people, bullets, grenades, the clock. |
+| **Fast time** | For 10 seconds everything runs at 1.7 times the speed. |
+| **Time stopped** | For 6 seconds everyone stands frozen except one person, picked at random. If it's you, go! Grenades hang in the air until time starts again. |
+| **Echoes of the past** | For 15 seconds glowing copies of everyone walk the paths they took 6 seconds ago. They're harmless, but they can give away where someone went. |
+| **The ancient seas** | The seas Mars had billions of years ago come back for 25 seconds and fill the low ground. Wading and swimming are slow, the water holds you up, and it softens a hard landing. |
+
+**Settings > Time paradoxes** sets how often they come: **sometimes** (the
+default; about every two minutes), **often**, or **never**. In multiplayer, the
+host's setting decides and everyone has the same paradox; the official servers
+use *sometimes*.
+
 ## Flying and vehicles
 
 | | How it works |

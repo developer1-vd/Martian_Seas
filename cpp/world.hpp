@@ -315,6 +315,26 @@ public:
     void startDoom();
     Vector3f doomRocket() const { return doomRocketAt(doomT); }  // x, y on the map; z up
     Vector3f doomRocketAt(float t) const;
+    // Time paradoxes: now and then time itself goes wrong for a while.
+    enum Paradox { PARA_NONE, PARA_REWIND, PARA_SLOW, PARA_FAST, PARA_FREEZE, PARA_ECHO, PARA_SEAS, PARA_COUNT };
+    static constexpr float kRewindBack = 5;   // a rewind pulls everyone this many seconds back
+    static constexpr float kEchoBack = 6;     // echoes walk where everyone was this long ago
+    int paradoxRate = 1;      // 0 never, 1 sometimes, 2 often (set before setupPlayers)
+    int paradox = PARA_NONE;  // the one going on now
+    float paraT = 0, paraLen = 0;  // seconds into it, and how long it lasts
+    int paraHero = -1;        // PARA_FREEZE: the one person time didn't stop for
+    float paraSea = 0;        // PARA_SEAS: the level the old seas rise to
+    float paraIn = -1;        // seconds until the next one (-1: none coming)
+    void startParadox(int kind);
+    float timeScale() const;   // how fast time runs now (1: normal)
+    float seaNow() const;      // the old seas' surface now (-1e9: none)
+    bool frozen(const Player& p) const { return paradox == PARA_FREEZE && p.id != paraHero && paraT > 0.3f && paraT < paraLen - 0.3f; }
+    // Where everyone was, a few times a second over the last seconds (for rewinds and echoes).
+    struct Past { float x, y, z, a, walk; int hp; bool alive; int vehicle; };
+    struct PastFrame { float clock; std::vector<Past> who; };
+    std::deque<PastFrame> past;
+    const PastFrame* pastAt(float secondsAgo) const;
+    void remember();           // the host after every step, a guest after every snapshot
     int site = -1;
     float lat = 0, lon = 0;
     SiteStyle style{};
@@ -400,6 +420,7 @@ private:
     int rollCrate();
     void checkWin();
     void stepDoom(float dt);
+    void stepParadox(float dt);
     void crush(Player& v, int amount);  // hurt by the world itself (no attacker)
     struct Meteor { float x, y, t; float sx = 0, sy = 0, z0 = 0, zg = 0, hp = 0; };  // hp > 0: a Survival rock you can shoot
     Vector3f rockPos(const Meteor& m) const;

@@ -651,6 +651,16 @@ void World::newMatch() {
         else if (rng_.uni() < (doomRate == 2 ? 0.8f : 0.3f)) doomIn = rng_.uni(60, 220);
     }
     if (const char* e = std::getenv("MARTIAN_SEAS_DOOM")) doomIn = std::max(0.1f, float(std::atof(e)));  // for testing
+    // Time paradoxes: the first one comes a while into the match
+    paradox = PARA_NONE;
+    paraT = paraLen = 0;
+    paraHero = -1;
+    past.clear();
+    paraIn = paradoxRate == 0 ? -1 : paradoxRate == 2 ? rng_.uni(25, 60) : rng_.uni(50, 130);
+    if (const char* e = std::getenv("MARTIAN_SEAS_PARADOX")) {  // for testing: "kind[,seconds]" (kind 1-6)
+        const char* c = std::strchr(e, ',');
+        paraIn = c ? std::max(0.1f, float(std::atof(c + 1))) : 7;
+    }
 }
 
 bool World::enemies(const Player& a, const Player& b) const {
@@ -1380,6 +1390,120 @@ void World::stepSurvival(float dt) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Time paradoxes
+// ---------------------------------------------------------------------------
+void World::remember() {
+    // a new match, a jump in the clock (a guest's first snapshot): start again
+    if (!past.empty() && (clock < past.back().clock - 0.01f || clock - past.back().clock > 5)) past.clear();
+    if (!past.empty() && clock - past.back().clock < 0.1f) return;
+    PastFrame f;
+    f.clock = clock;
+    for (const auto& p : players) f.who.push_back({p.x, p.y, p.z, p.a, p.walk, p.hp, p.alive, p.vehicle});
+    past.push_back(std::move(f));
+    while (past.size() > 2 && clock - past[1].clock > 9) past.pop_front();
+}
+
+const World::PastFrame* World::pastAt(float ago) const {
+    float t = clock - ago;
+    if (past.empty() || past.front().clock > t + 0.3f) return nullptr;  // not that far back yet
+    const PastFrame* best = &past.front();
+    for (const auto& f : past) {
+        if (f.clock > t) break;
+        best = &f;
+    }
+    return best;
+}
+
+float World::timeScale() const {
+    if (paradox != PARA_SLOW && paradox != PARA_FAST) return 1;
+    float to = paradox == PARA_SLOW ? 0.45f : 1.7f;
+    float k = std::clamp(std::min(paraT, paraLen - paraT) / 0.8f, 0.0f, 1.0f);  // eases in and out
+    return 1 + (to - 1) * k;
+}
+
+float World::seaNow() const {
+    if (paradox != PARA_SEAS) return -1e9f;
+    float k = std::clamp(std::min(paraT, paraLen - paraT) / 5.0f, 0.0f, 1.0f);  // five seconds to rise, five to drain
+    if (k <= 0) return -1e9f;
+    k = k * k * (3 - 2 * k);
+    return paraSea - 3.5f * (1 - k);
+}
+
+void World::startParadox(int kind) {
+    paradox = std::clamp(kind, 1, PARA_COUNT - 1);
+    paraT = 0;
+    paraHero = -1;
+    static const float lengths[] = {0, 2.0f, 10, 10, 6, 15, 25};
+    paraLen = lengths[paradox];
+    if (const char* e = std::getenv("MARTIAN_SEAS_PARADOX"))  // for testing: "kind,seconds,into" starts it that far in
+        if (const char* c = std::strchr(e, ','))
+            if ((c = std::strchr(c + 1, ','))) paraT = std::clamp(float(std::atof(c + 1)), 0.0f, paraLen - 0.1f);
+    switch (paradox) {
+        case PARA_REWIND: addFeed(trf("Time paradox! Everyone is pulled {0} seconds back in time.", {"5"}), 6); break;
+        case PARA_SLOW: addFeed(tr("Time paradox! Time is running slow."), 6); break;
+        case PARA_FAST: addFeed(tr("Time paradox! Time is running fast."), 6); break;
+        case PARA_FREEZE: {
+            std::vector<int> alive;
+            for (const auto& p : players) if (p.alive) alive.push_back(p.id);
+            paraHero = alive.empty() ? 0 : alive[size_t(rng_.range(0, int(alive.size()) - 1))];
+            addFeed(trf("Time paradox! Time stopped for everyone but {0}.", {players[size_t(paraHero)].name}), 6);
+            break;
+        }
+        case PARA_ECHO: addFeed(tr("Time paradox! Echoes of the past walk among you."), 6); break;
+        case PARA_SEAS: {
+            // the ancient seas come back and fill the low ground
+            std::vector<float> hs(hgt_);
+            std::sort(hs.begin(), hs.end());
+            paraSea = hs.empty() ? 0 : hs[hs.size() * 2 / 5] + 0.3f;
+            addFeed(tr("Time paradox! The ancient seas are back."), 6);
+            break;
+        }
+    }
+}
+
+void World::stepParadox(float dt) {
+    if (paradox == PARA_NONE) {
+        if (paraIn <= 0 || over() || doomT >= 0 || (paraIn -= dt) > 0) return;
+        int kind = 0;
+        if (const char* e = std::getenv("MARTIAN_SEAS_PARADOX")) kind = std::atoi(e);
+        if (kind < 1 || kind >= PARA_COUNT) {
+            int alive = 0;
+            for (const auto& p : players) alive += p.alive;
+            std::vector<int> can = {PARA_SLOW, PARA_FAST, PARA_SEAS};
+            if (pastAt(kRewindBack)) can.push_back(PARA_REWIND);
+            if (pastAt(kEchoBack)) can.push_back(PARA_ECHO);
+            if (alive >= 2) can.push_back(PARA_FREEZE);
+            kind = can[size_t(rng_.range(0, int(can.size()) - 1))];
+        }
+        startParadox(kind);
+        return;
+    }
+    if (over()) { paradox = PARA_NONE; return; }
+    float before = paraT;
+    paraT += dt;
+    if (paradox == PARA_REWIND && before < 0.6f && paraT >= 0.6f)  // the moment of the jump
+        if (const PastFrame* f = pastAt(kRewindBack + 0.6f))
+            for (auto& p : players) {
+                if (size_t(p.id) >= f->who.size()) continue;
+                const Past& then = f->who[size_t(p.id)];
+                // only people who were up and on foot then and are now (the dead stay dead)
+                if (!p.alive || !then.alive || p.vehicle >= 0 || then.vehicle >= 0) continue;
+                p.x = then.x; p.y = then.y; p.z = then.z;
+                if (!p.human) p.a = then.a;  // a person keeps looking where they look
+                p.hp = std::max(1, then.hp);
+                p.vx = p.vy = p.vz = 0;
+                p.gliding = false;
+            }
+    if (paradox == PARA_REWIND && before < 0.6f && paraT >= 0.6f) grenades.clear();  // they were never thrown
+    if (paraT >= paraLen) {
+        if (paradox != PARA_REWIND) addFeed(tr("Time is back to normal."), 4);
+        paradox = PARA_NONE;
+        paraIn = paradoxRate == 2 ? rng_.uni(35, 75) : rng_.uni(80, 170);
+        if (std::getenv("MARTIAN_SEAS_PARADOX")) paraIn = 4;
+    }
+}
+
 void World::stepDoom(float dt) {
     if (!globe.mars()) return;
     if (doomT < 0) {
@@ -1420,7 +1544,10 @@ void World::stepDoom(float dt) {
 }
 
 void World::step(float dt, std::vector<Input>& inputs) {
+    stepParadox(dt);   // on the real clock
+    dt *= timeScale();  // ... everything else on the paradox's
     clock += dt;
+    remember();
     stepDoom(dt);
     for (auto& f : feed) f.ttl -= dt;
     while (!feed.empty() && feed.front().ttl <= 0) feed.pop_front();
@@ -1440,7 +1567,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
     for (auto& e : effects) e.ttl -= dt;
     for (auto& d : drops) d.ttl -= dt;
     drops.erase(std::remove_if(drops.begin(), drops.end(), [](const Drop& d) { return d.ttl <= 0; }), drops.end());
-    stepGrenades(dt);
+    if (paradox != PARA_FREEZE) stepGrenades(dt);  // a grenade hangs in the air while time stands still
     effects.erase(std::remove_if(effects.begin(), effects.end(), [](const Effect& e) { return e.ttl <= 0; }), effects.end());
     inputs.resize(players.size());
 
@@ -1464,6 +1591,10 @@ void World::step(float dt, std::vector<Input>& inputs) {
             continue;
         }
         Input& in = inputs[i];
+        if (frozen(p)) {  // stopped in time, even in mid-air
+            in = Input();
+            continue;
+        }
         if (!p.human) { in = Input(); botThink(p, in, dt); }
         // Anti-cheat: note a sudden big turn (over 20 degrees at once); a dead-on hit
         // right after one is what an aimbot does (see fire()).
@@ -1559,7 +1690,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
             }
     }
     for (auto& v : vehicles) stepVehicle(v, dt, inputs);
-    stepHelpers(dt);
+    if (paradox != PARA_FREEZE) stepHelpers(dt);
     checkWin();
 }
 
@@ -1823,6 +1954,10 @@ std::string World::snapshot() const {
         std::snprintf(buf, sizeof buf, "D %.2f %.1f %.1f %d\n", doomT, doomX, doomY, int(doomDone));
         s += buf;
     }
+    if (paradox != PARA_NONE) {
+        std::snprintf(buf, sizeof buf, "T %d %.2f %.2f %d %.2f\n", paradox, paraT, paraLen, paraHero, paraSea);
+        s += buf;
+    }
     for (auto& p : players) {
         std::snprintf(buf, sizeof buf, "P %d %d %d %d %.3f %.3f %.3f %d %d %d %d %.2f %.2f %.2f %.2f %.2f %d %d %d", p.id,
                       int(p.human), p.hp, int(p.alive), p.x, p.y, p.a, p.team, p.kills, p.deaths, p.lives, p.flash,
@@ -1913,6 +2048,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     for (auto& p : players) p.suit = p.hidden = 0;  // a 'U' line below for each suit worn
     doomT = -1;
     doomDone = false;
+    paradox = PARA_NONE;
     for (const auto& line : lines) {
         if (line.size() < 1) continue;
         std::istringstream in(line.substr(1));
@@ -1923,6 +2059,12 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 break;
             }
             case 'W': winner = line.size() > 2 ? line.substr(2) : ""; break;
+            case 'T': {
+                int k = 0;
+                in >> k >> paraT >> paraLen >> paraHero >> paraSea;
+                paradox = in.fail() ? PARA_NONE : std::clamp(k, 0, PARA_COUNT - 1);
+                break;
+            }
             case 'D': {
                 int done = 0;
                 in >> doomT >> doomX >> doomY >> done;
@@ -2075,4 +2217,5 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             default: break;
         }
     }
+    remember();  // echoes of the past need a guest to remember too
 }

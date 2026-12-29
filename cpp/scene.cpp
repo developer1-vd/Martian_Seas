@@ -930,6 +930,54 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
     EndBlendMode();
 }
 
+void SurfaceView::drawEchoes(const World& w, float time) {
+    // An echo: a see-through, glowing copy walking the path its player took a
+    // few seconds ago. A rewind shows where everyone is about to be pulled back to.
+    bool rewind = w.paradox == World::PARA_REWIND;
+    float ago = rewind ? World::kRewindBack + std::min(w.paraT, 0.6f) : World::kEchoBack;
+    float k = rewind ? sstep(0.0f, 0.4f, w.paraT) * (1 - sstep(0.6f, 1.2f, w.paraT))
+                     : std::clamp(std::min(w.paraT, w.paraLen - w.paraT) / 1.0f, 0.0f, 1.0f);
+    if (k <= 0 || w.past.empty()) return;
+    // the two remembered moments either side of then, to glide between them
+    float t = w.clock - ago;
+    const World::PastFrame *a = nullptr, *b = nullptr;
+    for (const auto& f : w.past) {
+        if (f.clock <= t) a = &f;
+        else { b = &f; break; }
+    }
+    if (!a) return;
+    if (!b) b = a;
+    float u = b->clock > a->clock ? std::clamp((t - a->clock) / (b->clock - a->clock), 0.0f, 1.0f) : 0.0f;
+    BeginBlendMode(BLEND_ADDITIVE);
+    rlDisableDepthMask();
+    for (size_t i = 0; i < a->who.size() && i < b->who.size(); ++i) {
+        const World::Past &p0 = a->who[i], &p1 = b->who[i];
+        if (!p0.alive || !p1.alive || p0.vehicle >= 0) continue;
+        float x = p0.x + (p1.x - p0.x) * u, y = p0.y + (p1.y - p0.y) * u, z = p0.z + (p1.z - p0.z) * u;
+        if (Vector3Distance(camera.position, to3(x, y, z + 0.9f)) < 1.6f) continue;  // standing where your eyes are
+        float ang = p0.a + wrapAngle(p1.a - p0.a) * u;
+        float stride = std::hypot(p1.x - p0.x, p1.y - p0.y) / std::max(0.05f, b->clock - a->clock);
+        AstroPose pose;
+        pose.time = time + float(i);
+        pose.gait = (p0.walk + (p1.walk - p0.walk) * u) * 1.3f;
+        pose.moving = std::clamp(stride / 2.5f, 0.0f, 1.0f);
+        pose.run = std::clamp((stride - 2) / 2, 0.0f, 1.0f);
+        pose.air = std::clamp((z - w.groundAt(x, y)) / 1.0f, 0.0f, 1.0f);
+        float flicker = 0.75f + 0.25f * std::sin(time * 23 + float(i) * 1.7f);
+        unsigned char lv = (unsigned char)(150 * k * flicker);
+        Color glow = rewind ? Color{255, 110, 220, 255} : Color{110, 220, 255, 255};
+        pose.suit = {(unsigned char)(glow.r * lv / 255), (unsigned char)(glow.g * lv / 255), (unsigned char)(glow.b * lv / 255), 255};
+        pose.team = pose.suit;
+        pose.visor = pose.suit;
+        pose.suitShine = 0;
+        pose.showGun = false;
+        drawAstronaut(pose, place(x, y, z, ang));
+        DrawBillboard(camera, gfx.glow, to3(x, y, z + 0.9f), 1.6f, Color{glow.r, glow.g, glow.b, (unsigned char)(40 * k)});
+    }
+    rlEnableDepthMask();
+    EndBlendMode();
+}
+
 void SurfaceView::drawEffects(const World& w) {
     BeginBlendMode(BLEND_ADDITIVE);
     rlDisableDepthMask();
@@ -1175,8 +1223,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         camera.target = Vector3Add(camera.target, Vector3Scale(off, 0.5f));
     }
     updateParticles(w, dt);
-    for (const auto& p : w.players)
-        anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)].update(p, w.groundAt(p.x, p.y), dt);
+    for (const auto& p : w.players)  // stopped in time: stopped mid-stride too
+        if (!w.frozen(p)) anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)].update(p, w.groundAt(p.x, p.y), dt);
 
     // Sun shadows over the area around you (a little ahead of where you look).
     {
@@ -1210,7 +1258,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         gfx.setPostView(camera, toSun, rays, 0.04f, 1500, true, airDust);
     }
     drawSolids(w, viewId, camMode, time, false);
-    bool reflective = waterLevel_ > -1e8f || look.iceGround;
+    const float sea = std::max(waterLevel_, w.seaNow());  // a time paradox can bring the old seas back
+    bool reflective = sea > -1e8f || look.iceGround;
     if (reflective) gfx.copyScene();  // reflections pick their colours from this frame
     if (look.iceGround) {  // polished ice gives back the rocks, the bases and the sky
         BeginBlendMode(BLEND_ADDITIVE);
@@ -1219,12 +1268,13 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         rlEnableDepthMask();
         EndBlendMode();
     }
-    if (waterLevel_ > -1e8f) {  // shallow seas, rippled and mirroring the shore
+    if (sea > -1e8f) {  // shallow seas, rippled and mirroring the shore
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ALPHA);
         float ripple = 0.03f * std::sin(time * 0.8f);
-        gfx.drawReflective(gfx.sharpCube, TRS({w.W * 0.5f, waterLevel_ + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
-                           {46, 118, 136, 175}, 0, 1.0f, time);
+        Color water = sea > waterLevel_ ? Color{38, 96, 150, 190} : Color{46, 118, 136, 175};  // the ancient seas run deeper and bluer
+        gfx.drawReflective(gfx.sharpCube, TRS({w.W * 0.5f, sea + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
+                           water, 0, 1.0f, time);
         EndBlendMode();
         rlEnableBackfaceCulling();
     }
@@ -1240,6 +1290,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     }
     drawEffects(w);
     drawParticles();
+    if (w.paradox == World::PARA_ECHO || w.paradox == World::PARA_REWIND) drawEchoes(w, time);
     if (w.doomT >= 0) drawDoom(w, time);
     drawSurvival(w, time);
     if (w.globe.style == STYLE_LAVA) {  // lava shows through cracks in the basalt

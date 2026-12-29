@@ -101,7 +101,10 @@ void World::movePerson(Player& p, Input& in, float dt) {
     float mv = std::clamp(in.move, -1.0f, 1.0f), st = std::clamp(in.strafe, -1.0f, 1.0f);
     float len = std::hypot(mv, st);
     if (len > 1) { mv /= len; st /= len; }
-    const float speed = mode == Mode::Explore ? 4.0f : 3.4f;
+    // the old seas of a time paradox: wading and swimming are slow, and the water holds you up
+    const float sea = seaNow();
+    const bool swim = sea > p.z + 0.5f;
+    const float speed = (mode == Mode::Explore ? 4.0f : 3.4f) * (swim ? 0.55f : sea > p.z + 0.15f ? 0.8f : 1.0f);
     float c = std::cos(p.a), s = std::sin(p.a);
     float wx = (c * mv - s * st) * speed, wy = (s * mv + c * st) * speed;
 
@@ -186,6 +189,12 @@ void World::movePerson(Player& p, Input& in, float dt) {
         }
     }
     if (!p.gliding) p.vz -= gravity * dt;
+    if (swim) {
+        p.gliding = false;
+        p.vz += gravity * 0.85f * dt;   // floating
+        p.vz *= 1 - std::min(1.0f, 3 * dt);  // the water slows you
+        if (in.up) p.vz = std::max(p.vz, 2.2f);  // swim up
+    }
 
     float glideBefore = p.gliding ? std::hypot(p.vx, p.vy) : 0;
     float vx0 = p.vx, vy0 = p.vy;
@@ -203,7 +212,7 @@ void World::movePerson(Player& p, Input& in, float dt) {
     // walking down a slope: stay on the ground instead of hopping off it
     if (onGround && !in.up && !p.gliding && p.z > g && p.z - g < 0.45f) { p.z = g; p.vz = 0; }
     if (p.z <= g) {
-        if (p.vz < -8.5f) {  // hard landing (flying into the ground counts too)
+        if (p.vz < -8.5f && sea < g + 0.5f) {  // hard landing (water breaks a fall) (flying into the ground counts too)
             p.hp -= int((-p.vz - 8.5f) * 9);
             p.hurt = 0.35f;
             if (p.hp <= 0) { addFeed(trf("{0} hit the ground too hard", {p.name})); kill(p, nullptr, GUN_BOB); return; }
