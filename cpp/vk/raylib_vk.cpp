@@ -50,6 +50,8 @@ struct Core {
     int keyQueue[16]{}, keyCount = 0, keyRead = 0;
     int charQueue[16]{}, charCount = 0, charRead = 0;
     char buttons[8]{}, prevButtons[8]{};
+    char releaseLater[8]{};  // a click pressed and released before any frame saw it: let go after one frame
+    unsigned pollNo = 0, pressedIn[8]{};
     Vector2 mouse{}, prevMouse{};
     float wheel = 0, wheelNext = 0;
     // window
@@ -80,7 +82,16 @@ void onChar(GLFWwindow*, unsigned int cp) {
     if (C.charCount < 16) C.charQueue[C.charCount++] = int(cp);
 }
 void onButton(GLFWwindow*, int b, int action, int) {
-    if (b >= 0 && b < 8) C.buttons[b] = action == GLFW_PRESS ? 1 : 0;
+    if (b < 0 || b >= 8) return;
+    if (action == GLFW_PRESS) {
+        C.buttons[b] = 1;
+        C.releaseLater[b] = 0;
+        C.pressedIn[b] = C.pollNo;
+    } else if (C.pressedIn[b] == C.pollNo) {
+        C.releaseLater[b] = 1;  // quick click: keep it down for one frame so it is not lost
+    } else {
+        C.buttons[b] = 0;
+    }
 }
 void onScroll(GLFWwindow*, double, double y) { C.wheelNext += float(y); }
 void onCursor(GLFWwindow*, double x, double y) { C.mouse = {float(x), float(y)}; }
@@ -99,6 +110,9 @@ void pollInput() {
     C.keyCount = C.keyRead = 0;
     C.charCount = C.charRead = 0;
     std::memcpy(C.prevButtons, C.buttons, sizeof(C.buttons));
+    for (int b = 0; b < 8; ++b)
+        if (C.releaseLater[b]) { C.buttons[b] = 0; C.releaseLater[b] = 0; }
+    ++C.pollNo;
     C.prevMouse = C.mouse;
     C.wheelNext = 0;
     glfwPollEvents();

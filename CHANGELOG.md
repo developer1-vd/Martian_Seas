@@ -3,6 +3,13 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
+## Unreleased
+
+**Fixes.** The shop no longer crashes when you click the Emotes or Maps tab.
+Quick mouse clicks are no longer missed when the game runs slowly. In the
+browser, turning with the mouse uses all of your mouse movement, so it is no
+longer slow and uneven.
+
 ## v1.1.0
 
 **New mode: Survival.** The whole server against 14 waves of worlds falling on

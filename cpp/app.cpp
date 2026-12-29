@@ -257,6 +257,85 @@ struct Backdrop {
 };
 Backdrop* gBack = nullptr;
 
+// Quick clicks. raylib sees a click only if the button is still down when the
+// next frame starts, so a click pressed and released within one frame (common
+// when frames are slow, as in a browser) was lost. This sits in front of
+// raylib's mouse-button handler and holds such a release back one frame, so
+// every click shows up as pressed for at least one frame.
+extern "C" {
+typedef struct GLFWwindow GLFWwindow;
+typedef void (*GLFWmousebuttonfun)(GLFWwindow*, int, int, int);
+GLFWmousebuttonfun glfwSetMouseButtonCallback(GLFWwindow*, GLFWmousebuttonfun);
+GLFWwindow* glfwGetCurrentContext(void);
+}
+namespace clicks {
+GLFWmousebuttonfun inner = nullptr;
+GLFWwindow* win = nullptr;
+bool tried = false;
+unsigned frame = 1;                         // counts finished frames
+unsigned pressedIn[8]{}, releaseFrom[8]{};  // when the button went down; a held-back release (0: none)
+void onButton(GLFWwindow* w, int b, int action, int mods) {
+    if (b < 0 || b >= 8) { inner(w, b, action, mods); return; }
+    if (action == 1) {  // down
+        if (releaseFrom[b]) { inner(w, b, 0, mods); releaseFrom[b] = 0; }
+        pressedIn[b] = frame;
+        inner(w, b, action, mods);
+    } else if (action == 0 && pressedIn[b] == frame) {
+        releaseFrom[b] = frame;  // no frame has seen it down yet: let it go after the next one
+    } else {
+        inner(w, b, action, mods);
+    }
+}
+// After each frame (and its input polling).
+void afterFrame() {
+    if (!tried) {  // the OpenGL and browser builds; the Vulkan build does this in its own input code
+        tried = true;
+        win = glfwGetCurrentContext();
+        if (win) {
+            inner = glfwSetMouseButtonCallback(win, onButton);
+            if (!inner) { glfwSetMouseButtonCallback(win, nullptr); win = nullptr; }
+        }
+    }
+    if (win)
+        for (int b = 0; b < 8; ++b)
+            if (releaseFrom[b] && releaseFrom[b] < frame) { inner(win, b, 0, 0); releaseFrom[b] = 0; }
+    ++frame;
+}
+}  // namespace clicks
+#define EndDrawing() (EndDrawing(), clicks::afterFrame())
+
+// Mouse look. In a browser with the pointer locked, raylib counts only the last
+// mouse movement of each frame and drops the rest, so turning felt slow and
+// uneven. There the page adds up every movement instead.
+#if defined(__EMSCRIPTEN__)
+EM_JS(void, webLookInstall, (), {
+    if (Module.msLook) return;
+    Module.msLook = {x: 0, y: 0};
+    document.addEventListener('mousemove', function(e) {
+        if (!document.pointerLockElement) return;
+        Module.msLook.x += e.movementX; Module.msLook.y += e.movementY;
+    }, {capture: true, passive: true});
+});
+EM_JS(double, webLookTake, (int axis), {
+    var l = Module.msLook; if (!l) return 0;
+    var v = axis ? l.y : l.x;
+    if (axis) l.y = 0; else l.x = 0;
+    return v;
+});
+#endif
+// How far the mouse moved this frame, for turning the camera.
+Vector2 lookDelta() {
+#if defined(__EMSCRIPTEN__)
+    static unsigned taken = 0;
+    static Vector2 d{};
+    webLookInstall();
+    if (taken != clicks::frame) { taken = clicks::frame; d = {float(webLookTake(0)), float(webLookTake(1))}; }
+    return d;
+#else
+    return GetMouseDelta();
+#endif
+}
+
 // Set while a multiplayer match is open: keeps the match (network and world)
 // running behind menus, called once per menu frame.
 std::function<void(float)> gMenuTick;
@@ -664,7 +743,7 @@ struct EmoteWheel {
             if (IsKeyPressed(numKey(i))) { open = false; return play(i); }
         if (IsKeyPressed(KEY_ESCAPE)) { open = false; return 0; }
         if (captured) {
-            Vector2 d = GetMouseDelta();
+            Vector2 d = lookDelta();
             aim = {aim.x + d.x, aim.y + d.y};
             float len = std::hypot(aim.x, aim.y);
             if (len > 140) aim = {aim.x * 140 / len, aim.y * 140 / len};
@@ -736,7 +815,7 @@ Input readInput(Look& look, bool captured) {
     in.emote = gWheel.update(captured);
     const bool wheel = gWheel.open;
     if (captured && !wheel) {
-        Vector2 d = GetMouseDelta();
+        Vector2 d = lookDelta();
         look.yaw = wrapAngle(look.yaw + d.x * settings.sensitivity);
         look.pitch = std::clamp(look.pitch - d.y * settings.sensitivity * (settings.invertY ? -1 : 1), -1.45f, 1.45f);
     }
@@ -2492,7 +2571,7 @@ Next runSpace(Profile& prof, bool fresh = false) {
         if (mapOpen || warpT >= 0) {
             // no flying while the map is up or the warp drive runs
         } else if (captured) {
-            Vector2 d = GetMouseDelta();
+            Vector2 d = lookDelta();
             s.steer(-d.x * settings.sensitivity, -d.y * settings.sensitivity * (settings.invertY ? -1 : 1));
         }
         {  // touch screens: drag to steer, the stick for thrust and turning
@@ -3194,6 +3273,7 @@ void shopMenu(Profile& prof) {
         }
         // tabs
         const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Maps", "Parts", "Extras", "Workshop"};
+        const int tabWas = tab;
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
@@ -3203,6 +3283,11 @@ void shopMenu(Profile& prof) {
             Hud::slant(tx, 200, w, 50, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
             gfx.text(label, tx + 23, 212, 26, on ? Color{20, 14, 10, 255} : kText, true);
             tx += w + 12;
+        }
+        if (tab != tabWas) {  // clicked another tab: this frame's cards are the old tab's, so start over
+            scrollRow = 0;
+            EndDrawing();
+            continue;
         }
 
         const float x0 = 90, y0 = 290, gap = 18;
@@ -3323,8 +3408,8 @@ void shopMenu(Profile& prof) {
                 continue;
             }
             if (tab == TAB_EMOTES) {  // an emote: buy it once, then it is on your wheel (hold H)
-                const ShopItem* m = items[size_t(i)] >= 0 ? &kShop[items[size_t(i)]] : nullptr;
-                int e = m ? m->gun : EMOTE_LOOK;
+                const ShopItem* m = itemAt(items[size_t(i)]);
+                int e = m && m->kind == SHOP_EMOTE ? std::clamp(m->gun, 0, EMOTE_COUNT - 1) : EMOTE_LOOK;
                 bool have = !m || prof.owns(m->id);
                 frame(x, y, cwd, ch, onSel ? kGold : have ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
                 std::string name = tr(kEmotes[e].label);
@@ -3358,7 +3443,9 @@ void shopMenu(Profile& prof) {
                 continue;
             }
             if (tab == TAB_MAPS) {  // a place on Mars: buy it once, then pick it under "Where on Mars?"
-                const ShopItem& m = kShop[items[size_t(i)]];
+                const ShopItem* mp = itemAt(items[size_t(i)]);
+                if (!mp || mp->kind != SHOP_MAP) continue;
+                const ShopItem& m = *mp;
                 const SiteStyle& site = kSites[std::clamp(m.gun, 0, kSiteCount - 1)];
                 bool have = prof.owns(m.id);
                 frame(x, y, cwd, ch, onSel ? kGold : have ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
