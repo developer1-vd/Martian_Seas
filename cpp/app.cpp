@@ -13,7 +13,9 @@
 #if !defined(_WIN32)
 #include <sys/stat.h>
 #endif
+#include <atomic>
 #include <fstream>
+#include <thread>
 #include <sstream>
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -2342,6 +2344,79 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
 // ---------------------------------------------------------------------------
 // Joining someone else's game
 // ---------------------------------------------------------------------------
+// Official servers (server/README.md): match servers on the same machine as the
+// online accounts server, on ports from kOfficialPort up. Each answers "INFO"
+// with its version, mode, people, places, map and name.
+constexpr int kOfficialPort = 47100, kOfficialCount = 6;
+struct OfficialServer {
+    std::string host, name, version;
+    int port = 0, mode = 0, people = 0, places = 0, site = 0;
+};
+std::vector<OfficialServer> findOfficialServers() {
+    std::string host = loadOnlineServer().host;
+    if (const char* h = std::getenv("MARTIAN_SEAS_OFFICIAL")) host = h;  // for testing
+    std::vector<OfficialServer> found;
+#if defined(__EMSCRIPTEN__)
+    host.clear();  // a browser can't open game connections
+#endif
+    if (host.empty()) return found;
+    std::vector<std::string> replies(kOfficialCount);
+    std::vector<std::thread> asks;
+    for (int i = 0; i < kOfficialCount; ++i)  // all at once: a firewall that drops a port makes it wait
+        asks.emplace_back([&, i] { replies[size_t(i)] = netAsk(host, kOfficialPort + i, "INFO", 3.0); });
+    // keep the window alive while they answer
+    std::atomic<bool> done{false};
+    std::thread joiner([&] { for (auto& t : asks) t.join(); done = true; });
+    while (!done) {
+        if (closing()) break;
+        gBack->draw();
+        gfx.text(tr("Looking for official servers..."), 90, 330, 40, kText, true);
+        EndDrawing();
+    }
+    joiner.join();
+    for (int i = 0; i < kOfficialCount; ++i) {
+        std::istringstream is(replies[size_t(i)]);
+        std::string tag;
+        OfficialServer o;
+        if (!(is >> tag >> o.version >> o.mode >> o.people >> o.places >> o.site) || tag != "INFO") continue;
+        std::getline(is, o.name);
+        while (!o.name.empty() && o.name[0] == ' ') o.name.erase(0, 1);
+        o.host = host;
+        o.port = kOfficialPort + i;
+        found.push_back(o);
+    }
+    return found;
+}
+
+Next runJoin(const std::string& host, int port, Profile& prof);
+
+// "Join a game": the official servers, or any host by its address.
+Next joinMenu(Profile& prof, std::string& host, std::string& portStr) {
+    std::vector<OfficialServer> servers = findOfficialServers();
+    std::vector<std::string> items, notes;
+    for (auto& o : servers) {
+        std::string where = o.site >= 0 && o.site < kSiteCount ? kSites[o.site].name : "";
+        items.push_back(o.name.empty() ? std::string(modeName(Mode(o.mode))) : o.name);
+        if (o.version != kGameVersion) notes.push_back(trf("needs Martian Seas {0}", {o.version}));
+        else notes.push_back(trf("{0}   {1}/{2} people", {where, std::to_string(o.people), std::to_string(o.places)}));
+    }
+    items.push_back(tr("Enter an address"));
+    notes.push_back(tr("a friend's game, or another server"));
+    items.push_back(tr("Back"));
+    notes.push_back("");
+    int c = Menu::choose(servers.empty() ? tr("Join a game") : tr("Join a game - official servers"), items, 0, notes);
+    if (c < 0 || c == int(items.size()) - 1) return Next::Menu;
+    if (c < int(servers.size())) {
+        if (servers[size_t(c)].version != kGameVersion) {
+            Menu::tell(trf("That game runs Martian Seas {0} and you have {1}. You both need the same version.", {servers[size_t(c)].version, kGameVersion}));
+            return Next::Menu;
+        }
+        return runJoin(servers[size_t(c)].host, servers[size_t(c)].port, prof);
+    }
+    if (!Menu::ask(tr("Host address"), host) || !Menu::ask(tr("Port"), portStr)) return Next::Menu;
+    return runJoin(host, std::atoi(portStr.c_str()), prof);
+}
+
 Next runJoin(const std::string& host, int port, Profile& prof) {
     gWheel.prof = &prof;
     loadingFrame(trf("Connecting to {0} ...", {host + ":" + std::to_string(port)}));
@@ -4511,6 +4586,18 @@ int runGame(const std::string& ownerAccount) {
                 if (a == "space") next = runSpace(prof, true);
                 else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
                 else if (a == "host") next = runLocal(Mode::FFA, prof, kDefaultPort, "", wh);  // hosting a match
+                else if (a == "join") {  // MARTIAN_SEAS_JOIN=host:port joins it; without it, the Join menu
+                    std::string h = "127.0.0.1", ps = std::to_string(kDefaultPort);
+                    if (const char* j = std::getenv("MARTIAN_SEAS_JOIN")) {
+                        std::string js = j;
+                        size_t colon = js.rfind(':');
+                        h = js.substr(0, colon);
+                        if (colon != std::string::npos) ps = js.substr(colon + 1);
+                        next = runJoin(h, std::atoi(ps.c_str()), prof);
+                    } else {
+                        next = joinMenu(prof, h, ps);
+                    }
+                }
                 else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
                 else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
                 else if (a == "survival") next = runLocal(Mode::Survival, prof, -1, "", wh);
@@ -4553,8 +4640,7 @@ int runGame(const std::string& ownerAccount) {
                             if (m < 0 || !pickWhere(wh, prof) || !Menu::ask(tr("Port"), portStr)) break;
                             next = runLocal(modeIds[m], prof, std::atoi(portStr.c_str()), "", wh);
                         } else {
-                            if (!Menu::ask(tr("Host address"), host) || !Menu::ask(tr("Port"), portStr)) break;
-                            next = runJoin(host, std::atoi(portStr.c_str()), prof);
+                            next = joinMenu(prof, host, portStr);
                         }
                         break;
                     }

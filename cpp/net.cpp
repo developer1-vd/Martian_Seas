@@ -180,6 +180,23 @@ void netPump(Conn& c) {
     }
 }
 
+std::string netAsk(const std::string& host, int port, const std::string& line, double seconds) {
+    std::string err;
+    Conn c;
+    c.fd = netConnect(host, port, err);
+    if (c.fd < 0) return "";
+    c.out = line + "\n";
+    std::string reply;
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < seconds) {
+        netPump(c);
+        if (netLine(c, reply) || c.closed) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    netClose(c);
+    return reply;
+}
+
 bool netLine(Conn& c, std::string& line) {
     size_t nl = c.in.find('\n');
     if (nl == std::string::npos) return false;

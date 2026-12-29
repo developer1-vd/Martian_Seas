@@ -1,0 +1,16 @@
+# The match servers (martian_seas_server), built from this repository's source.
+# docker-compose.yml builds it; it works on ARM (Oracle Cloud's free servers) and x86.
+FROM debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends g++ cmake make && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY cpp ./cpp
+RUN cmake -S . -B build -DMARTIAN_SEAS_SERVER_ONLY=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build -j"$(nproc)"
+
+FROM debian:bookworm-slim
+COPY --from=build /src/build/martian_seas_server /usr/local/bin/martian_seas_server
+# bans.txt and reports.txt live under /data (a volume, kept between restarts)
+ENV MARTIAN_SEAS_HOME=/data
+RUN mkdir -p /data && useradd --system --home /data martian && chown martian /data
+USER martian
+ENTRYPOINT ["martian_seas_server"]

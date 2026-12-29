@@ -621,6 +621,140 @@ a certificate: `docker compose logs caddy` says why. A server with a
 certificate from your own certificate authority works too: start the game with
 `MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
 
+### Official match servers
+
+`server/` also runs **match servers**: `martian_seas_server`, the game with no
+window, hosting one mode around the clock with bots in the empty places. Nobody
+plays on the machine, so nobody can cheat as the host, and anti-cheat covers
+everyone. `docker compose up -d` starts four next to Nakama (the first start
+builds them from the source, a few minutes):
+
+| Port  | Mode            |
+|-------|-----------------|
+| 47100 | Free For All    |
+| 47101 | Team Deathmatch |
+| 47102 | Survival        |
+| 47103 | Gun Game        |
+
+Players who use this machine as their online server see them under **Join a
+game**, with the map and how many people are on, above *Enter an address*. At
+home, forward ports 47100-47103 in your router too.
+
+- **Logs**: `docker compose logs match-ffa` (joins, leaves, reports, removals).
+- **Reports and anti-cheat removals**: `docker compose exec match-ffa cat /data/reports.txt`.
+- **Bans** (all four servers share one list, read at every join):
+  `docker compose exec match-ffa sh -c 'echo name:somename >> /data/bans.txt'`, or
+  `ip:<address>`.
+- **After a new version of the game**: `git pull`, then
+  `docker compose --profile public up -d --build`. Players need the same
+  version as the servers.
+- On a computer without Docker: `cmake -B build -DMARTIAN_SEAS_SERVER_ONLY=ON`,
+  `cmake --build build`, then `build/martian_seas_server --mode ffa --port 47100`
+  (`--help` lists the options). It needs only a C++ compiler and CMake.
+
+### What the online server checks
+
+A changed copy of the game could save any MarsCoin or items to its account, so
+the online server checks every save (`server/modules/martian_seas.lua`) and
+keeps only what is allowed:
+
+- **Earning**: MarsCoin, MarsGems, knockouts, matches and time played come out
+  of allowances that fill up with time on the server's clock: 2 MarsCoin a
+  second, up to half an hour's worth, far more than a very good player earns.
+  Saving more often doesn't add anything.
+- **The daily reward** is worked out by the server, from its own clock.
+- **Buying**: every new item is paid for at the shop's price, a one-day item
+  with a MarsGem (for one day), and nobody spends more than they have. What
+  can't be paid for isn't kept. You can't wear or carry what you don't own.
+- Stats can't be deleted to start over. The owner's account isn't limited.
+
+Honest players don't notice. Two things are capped that weren't before: a
+local account moved to the cloud, and stats kept on a computer while the server
+was away, both bring at most half an hour's worth of earnings.
+
+After changing a price or adding an item in `cpp/shop.hpp`, update the
+server's price list:
+
+```bash
+g++ -std=c++17 -Icpp tools/export_prices.cpp -o /tmp/export_prices && /tmp/export_prices > server/modules/prices.lua
+```
+
+`server/tests/check_accounts.py` tests the checks against a running server.
+
+### Free on Oracle Cloud
+
+Oracle's **Always Free** tier includes an ARM server with up to 4 cores and
+24 GB of memory, enough for Nakama and all four match servers, at no cost.
+
+1. **Sign up** at [cloud.oracle.com](https://cloud.oracle.com) (Start for
+   free). It asks for a card to check you're a person; Always Free resources
+   aren't charged. Pick your **home region** close to your players (for
+   example US West (San Jose) or US West (Phoenix)): it can't be changed later,
+   and the free ARM servers are only in your home region.
+2. **Make the server**: Compute → Instances → Create instance.
+   - Image: **Canonical Ubuntu 24.04**.
+   - Shape: Change shape → Ampere → **VM.Standard.A1.Flex**, 2 OCPUs and 12 GB
+     of memory (up to 4 and 24 stay free).
+   - Networking: keep "Assign a public IPv4 address".
+   - SSH keys: *Generate a key pair for me* and **save the private key**.
+   - Create. If it says *Out of capacity*, try another availability domain, or
+     try again later: free ARM servers are popular.
+3. **Open the ports** in Oracle's firewall: on the instance's page, click its
+   subnet → the *Default Security List* → Add Ingress Rules, source
+   `0.0.0.0/0`, TCP, destination ports `80,443` and again `47100-47103`.
+4. **Log in** with the key (its public IP is on the instance's page):
+
+   ```bash
+   ssh -i path/to/the-private.key ubuntu@<public IP>
+   ```
+
+5. **Open the same ports on the server itself** (Oracle's Ubuntu blocks all
+   but SSH), and keep the rule after restarts:
+
+   ```bash
+   sudo iptables -I INPUT 5 -p tcp -m multiport --dports 80,443,47100:47103 -j ACCEPT && sudo netfilter-persistent save
+   ```
+
+6. **Install Docker and Git**, then log out and back in:
+
+   ```bash
+   curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker ubuntu && sudo apt-get install -y git
+   ```
+
+7. **A name for it**: at [DuckDNS](https://www.duckdns.org) make a name (say
+   `martianseas.duckdns.org`) and set its address to the server's public IP.
+8. **Start everything**:
+
+   ```bash
+   git clone https://github.com/developer1-vd/Martian_Seas.git && cd Martian_Seas/server && cp public.env.example .env
+   ```
+
+   Edit `.env` (`nano .env`): your DuckDNS name, your own server key and admin
+   password. Then:
+
+   ```bash
+   docker compose --profile public up -d --build
+   ```
+
+   The first start takes several minutes (it builds the match servers).
+   `https://<your name>.duckdns.org/healthcheck` shows `{}` when it's up.
+9. **In the game**: Settings → Online server → `https://<your name>.duckdns.org`
+   and the server key. Join a game now lists the official servers.
+
+Good to know:
+
+- **Keep it from being taken back**: Oracle may reclaim an Always Free server
+  that sits nearly idle for a week. Upgrading the account to *Pay As You Go*
+  (Billing → Upgrade) stops that and still costs nothing while you stay within
+  the Always Free limits; setting a budget alert of $1 tells you if anything
+  ever would cost money.
+- **The admin page** (Nakama's console) isn't open to the internet. Reach it
+  through SSH: `ssh -i key -L 7351:127.0.0.1:7351 ubuntu@<public IP>`, then
+  open `http://127.0.0.1:7351` on your computer.
+- **Backups**: the accounts are in Docker's `accounts` volume;
+  `docker compose exec postgres pg_dump -U postgres nakama > backup.sql` saves
+  them to a file.
+
 ## Other star systems
 
 In Explore Space, **J** (or the touch **Stars** button) opens the star map.

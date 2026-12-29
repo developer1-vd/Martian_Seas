@@ -1,0 +1,4 @@
+# Only CMakeLists.txt and cpp/ go into the match server's image.
+*
+!CMakeLists.txt
+!cpp

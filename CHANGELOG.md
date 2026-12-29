@@ -5,6 +5,16 @@ says so when you try to join.
 
 ## Unreleased
 
+**Official servers.** A match server with no window (`martian_seas_server`)
+runs one mode around the clock with bots in the empty places, and the online
+server's Docker setup starts four of them. Join a game lists them, with the
+map and how many people are on. README.md explains how to run it all free on
+Oracle Cloud.
+
+**Safer MarsCoin.** The online server checks every save: earnings can't come
+faster than a very good player's, the daily reward is the server's, and items
+must be paid for. Cheated MarsCoin and free items aren't kept.
+
 **Anti-cheat.** The host now removes players who use an aimbot or flood the
 game with messages, tells everyone, and files a report for the moderators.
 

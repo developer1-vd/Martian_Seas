@@ -1,4 +1,5 @@
-# A Martian Seas online server: Nakama and its database, in Docker.
+# A Martian Seas online server: Nakama and its database, and the official
+# match servers (ports 47100-47103), in Docker.
 #   docker compose up -d      start it (the first time downloads about 200 MB)
 #   docker compose down       stop it (accounts and stats are kept)
 # Then in the game: Settings -> Online server -> 127.0.0.1:7350 on this
@@ -49,6 +50,41 @@ services:
       - "127.0.0.1:7351:7351"  # the admin page: this computer only
     restart: unless-stopped
 
+  # Official match servers (cpp/server/main.cpp): one mode each, bots fill the
+  # empty places. The game lists them under Join a game when its online server
+  # is this machine. Ports 47100 and up must be open (server/README.md).
+  match-ffa:
+    build: {context: .., dockerfile: server/Dockerfile.match}
+    image: martian-seas-match
+    command: ["--mode", "ffa", "--port", "47100", "--name", "Official Free For All"]
+    ports: ["47100:47100"]
+    volumes: ["matches:/data"]
+    restart: unless-stopped
+
+  match-tdm:
+    build: {context: .., dockerfile: server/Dockerfile.match}
+    image: martian-seas-match
+    command: ["--mode", "tdm", "--port", "47101", "--name", "Official Team Deathmatch"]
+    ports: ["47101:47101"]
+    volumes: ["matches:/data"]
+    restart: unless-stopped
+
+  match-survival:
+    build: {context: .., dockerfile: server/Dockerfile.match}
+    image: martian-seas-match
+    command: ["--mode", "survival", "--port", "47102", "--name", "Official Survival"]
+    ports: ["47102:47102"]
+    volumes: ["matches:/data"]
+    restart: unless-stopped
+
+  match-gungame:
+    build: {context: .., dockerfile: server/Dockerfile.match}
+    image: martian-seas-match
+    command: ["--mode", "gungame", "--port", "47103", "--name", "Official Gun Game"]
+    ports: ["47103:47103"]
+    volumes: ["matches:/data"]
+    restart: unless-stopped
+
   # HTTPS for players outside your home network (only with --profile public).
   caddy:
     image: caddy:2.8
@@ -69,4 +105,5 @@ services:
 
 volumes:
   accounts:
+  matches:
   certificates:
