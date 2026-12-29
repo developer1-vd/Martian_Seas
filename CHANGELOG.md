@@ -5,6 +5,9 @@ says so when you try to join.
 
 ## Unreleased
 
+**Anti-cheat.** The host now removes players who use an aimbot or flood the
+game with messages, tells everyone, and files a report for the moderators.
+
 **Fixes.** The shop no longer crashes when you click the Emotes or Maps tab.
 Quick mouse clicks are no longer missed when the game runs slowly. In the
 browser, turning with the mouse uses all of your mouse movement, so it is no

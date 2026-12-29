@@ -1,8 +1,13 @@
 #pragma once
+#include <cstddef>
 // Tiny non-blocking TCP helpers. Messages are text lines ending in '\n'.
 #include <string>
 #include <vector>
 
+// Limits on one connection: what is read in one frame, and what may wait
+// unsent or unread before the connection is dropped.
+constexpr size_t kMaxReadPerPump = 1 << 20;  // 1 MB
+constexpr size_t kMaxBuffered = 8 << 20;     // 8 MB
 struct Conn {
     int fd = -1;
     std::string in, out;

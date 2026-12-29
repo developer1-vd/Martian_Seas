@@ -1577,6 +1577,7 @@ struct Social {
                         : code == "unmuted" ? trf("{0} can talk again.", {name})
                         : code == "kicked"  ? trf("{0} was removed by the host.", {name})
                         : code == "banned"  ? trf("{0} was banned by the host.", {name})
+                        : code == "cheat"   ? trf("{0} was removed by anti-cheat.", {name})
                         : code == "youmuted" ? std::string(tr("The host has muted you."))
                         : code == "slow"    ? std::string(tr("Slow down: wait a moment before sending more."))
                                             : std::string();
@@ -1892,6 +1893,10 @@ struct Remote {
     bool muted = false;         // muted by the host, for everyone
     double closeAt = 0;         // kicked or banned: close once the message is out
     std::string version;        // the game version they said they have ("" before 1.1.0)
+    // Anti-cheat: how many messages they may still send (refilled every second)
+    // and how many were thrown away for coming too fast.
+    double budget = 800, voxBudget = 50, budgetAt = 0, dropSince = 0;
+    int dropped = 0;
 };
 
 void loadingFrame(const std::string& what) {
@@ -2061,6 +2066,21 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         r->conn.playerId = -1;
         notice(action == 2 ? "banned" : "kicked", name);
     };
+    // Anti-cheat: remove someone (a flood of messages, an aimbot), tell everyone,
+    // and file a report for the moderators.
+    auto cheatKick = [&](Remote& r, const std::string& why) {
+        if (r.closeAt > 0) return;
+        const Player* p = findPlayer(w, r.conn.playerId);
+        std::string name = p ? p->name : r.addr;
+        r.conn.out += "CHEAT\n";
+        r.closeAt = GetTime() + 0.5;
+        if (r.conn.playerId >= 0) w.humanLeave(r.conn.playerId);
+        r.conn.playerId = -1;
+        notice("cheat", name);
+        std::deque<std::string> context = gSocial.history;
+        context.push_back("[anti-cheat] " + why);
+        fileReport(nullptr, "anti-cheat", name, 0, context);
+    };
     std::function<void()> players;
     if (lfd >= 0)
         players = [&] {
@@ -2100,8 +2120,24 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                         r.conn.in.clear();
                         if (GetTime() > r.closeAt) r.conn.closed = true;
                     }
+                    // Anti-cheat: a normal copy sends one input a frame (at most 240 a
+                    // second) and 25 voice packets a second. Anything far beyond that
+                    // is thrown away, and someone who keeps it up is removed.
+                    {
+                        double now = GetTime(), gap = r.budgetAt > 0 ? now - r.budgetAt : 0;
+                        r.budgetAt = now;
+                        r.budget = std::min(800.0, r.budget + 400 * gap);
+                        r.voxBudget = std::min(50.0, r.voxBudget + 30 * gap);
+                        if (now - r.dropSince > 10) { r.dropSince = now; r.dropped = 0; }
+                    }
                     std::string line;
                     while (netLine(r.conn, line)) {
+                        if (r.closeAt > 0) break;
+                        if (r.budget < 1) {
+                            if (++r.dropped > 1500) cheatKick(r, "flooding the game with messages");
+                            continue;
+                        }
+                        r.budget -= 1;
                         if (line.rfind("VER ", 0) == 0) {
                             r.version = line.substr(4, 20);
                         } else if (line.rfind("JOIN ", 0) == 0 && r.conn.playerId < 0) {
@@ -2166,6 +2202,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             r.lastSaidAt = now;
                             hostChat(r.conn.playerId, text);
                         } else if (line.rfind("VOX ", 0) == 0 && r.conn.playerId >= 0) {
+                            if (r.voxBudget < 1) { ++r.dropped; continue; }
+                            r.voxBudget -= 1;
                             std::string pk = line.substr(4);
                             if (r.muted || pk.size() > 1200) continue;
                             broadcast("VOX " + std::to_string(r.conn.playerId) + " " + pk + "\n", r.conn.playerId);
@@ -2217,6 +2255,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     r.input.emote = 0;
                 }
             w.step(dt, inputs);
+            for (int id : w.cheaters)  // anti-cheat caught an aimbot (never the host: their game decides)
+                if (Remote* r = remoteFor(id)) cheatKick(*r, "aimbot: snapped dead onto targets again and again");
+            w.cheaters.clear();
             static const bool testKO = std::getenv("MARTIAN_SEAS_KO") != nullptr;  // for screenshots: go down every few seconds
             static float koT = 0;
             if (testKO && w.players[0].alive && (koT += dt) > 1.5f) { koT = 0; w.knockOut(0); }
@@ -2393,6 +2434,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
                 size_t sp = rest.find(' ');
                 gSocial.system(rest.substr(0, sp), sp == std::string::npos ? "" : rest.substr(sp + 1));
             } else if (line == "KICK") { lost = tr("The host removed you from the game."); return false; }
+            else if (line == "CHEAT") { lost = tr("Anti-cheat removed you from the game."); return false; }
             else if (line == "BANNED") { lost = tr("The host banned you from their games."); return false; }
             else pending.push_back(line);
         }
@@ -4458,7 +4500,7 @@ int runGame(const std::string& ownerAccount) {
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
-            // For testing: MARTIAN_SEAS_START=mars|space|ffa|moon|rocky|ice|lava|ocean jumps straight in.
+            // For testing: MARTIAN_SEAS_START=mars|space|ffa|host|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
                 std::string a = st;
                 Where wh = randomWhere();
@@ -4468,6 +4510,7 @@ int runGame(const std::string& ownerAccount) {
                           : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
                 if (a == "space") next = runSpace(prof, true);
                 else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
+                else if (a == "host") next = runLocal(Mode::FFA, prof, kDefaultPort, "", wh);  // hosting a match
                 else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
                 else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
                 else if (a == "survival") next = runLocal(Mode::Survival, prof, -1, "", wh);

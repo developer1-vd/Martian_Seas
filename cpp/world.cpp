@@ -869,6 +869,19 @@ void World::fire(Player& p) {
         std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.t < b.t; });
         float endT = wallT;
         if (!g.pierce && !hits.empty()) { hits.resize(1); endT = hits[0].t; }
+        // Anti-cheat: right after a big sudden turn, aim that passes within 4 cm of
+        // someone's middle. People land a flick like that now and then; four in about
+        // a minute is an aimbot.
+        if (p.human && pellet == 0 && p.snapWindow > 0 && !hits.empty() && hits[0].pl) {
+            const Player& q = *hits[0].pl;
+            float d = std::hypot(q.x - p.x, q.y - p.y);
+            float off = d * std::sin(std::fabs(wrapAngle(std::atan2(q.y - p.y, q.x - p.x) - p.a)));
+            if (d > 4 && off < 0.04f) {
+                p.snapWindow = 0;
+                p.snapScore += 1;
+                if (p.snapScore >= 4) { cheaters.push_back(p.id); p.snapScore = 0; }
+            }
+        }
         for (auto& h : hits) {
             if (h.pl) damage(*h.pl, g.damage, p, gun);
             else if (h.hb) {
@@ -1452,6 +1465,11 @@ void World::step(float dt, std::vector<Input>& inputs) {
         }
         Input& in = inputs[i];
         if (!p.human) { in = Input(); botThink(p, in, dt); }
+        // Anti-cheat: note a sudden big turn (over 20 degrees at once); a dead-on hit
+        // right after one is what an aimbot does (see fire()).
+        p.snapWindow = std::max(0.0f, p.snapWindow - dt);
+        p.snapScore = std::max(0.0f, p.snapScore - dt / 15.0f);
+        if (p.human && in.useAngle && std::fabs(wrapAngle(in.angle - p.a)) > 0.35f) p.snapWindow = 0.15f;
         if (in.useAngle) p.a = in.angle;
         else p.a += in.turn * dt * 2.4f;
         p.a = wrapAngle(p.a);
@@ -1771,6 +1789,7 @@ int World::humanJoin(const std::string& name) {
         p.suit = 0;  // their own, from a KIT line
         p.kitGun = -1;
         p.hidden = 0;
+        p.snapScore = p.snapWindow = 0;
         addFeed(trf("{0} joined", {name}));
         return p.id;
     }

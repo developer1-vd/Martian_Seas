@@ -160,10 +160,19 @@ void netPump(Conn& c) {
         c.closed = true;
         return;
     }
+    // Someone who stops reading (or can't keep up) would make this grow forever.
+    if (c.out.size() > kMaxBuffered) { c.closed = true; return; }
     char buf[8192];
-    for (;;) {
+    // Take at most this much a frame, so a flood can't hold up the game, and drop
+    // a connection whose unread data piles up (or that sends a line without end).
+    for (size_t got = 0; got < kMaxReadPerPump;) {
         ssize_t n = recv(c.fd, buf, int(sizeof buf), 0);
-        if (n > 0) { c.in.append(buf, size_t(n)); continue; }
+        if (n > 0) {
+            c.in.append(buf, size_t(n));
+            got += size_t(n);
+            if (c.in.size() > kMaxBuffered) { c.closed = true; return; }
+            continue;
+        }
         if (n == 0) { c.closed = true; return; }
         if (wouldBlock()) return;
         c.closed = true;

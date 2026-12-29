@@ -181,6 +181,9 @@ struct Player {
     int gun = GUN_BOB;
     int ammo[GUN_SLOTS] = {};  // custom guns too: each player's own slot (addons.hpp)
     bool owner = false;  // may use the Owner Gun
+    // Anti-cheat (host only): a big jump in aim that lands dead on someone.
+    float snapWindow = 0;  // > 0 just after such a jump
+    float snapScore = 0;   // dead-on hits right after a jump; slowly goes back down
     bool mayOwnerGun() const { return owner || kitGun == GUN_OWNER; }  // or has it for a day (MarsGem)
     bool has(int g) const { return g >= 0 && g < GUN_SLOTS && ammo[g] != 0; }
     int bestGun() const {
@@ -263,6 +266,7 @@ public:
     std::vector<Decor> decor;  // city props (made by generate(), the same on every machine)
     std::vector<Vehicle> vehicles;
     std::vector<Helper> helpers;
+    std::vector<int> cheaters;  // people anti-cheat caught aimbotting; the host reads and clears it
     std::vector<Grenade> grenades;
 
     // Survival

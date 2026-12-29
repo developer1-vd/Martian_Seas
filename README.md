@@ -889,6 +889,30 @@ it works wherever multiplayer works, with no extra ports.
 - The server admin can ban an online account in the Nakama console; the game
   then tells the player the account is banned.
 
+## Anti-cheat
+
+The host's copy of the game runs the match: other players only send what they
+press and where they aim, and the host works out movement, shots, damage and
+ammo. So speed hacks, teleporting, extra damage, faster firing and endless ammo
+don't work against a normal host. On top of that the host watches for:
+
+- **Aimbots**: a sudden big turn (over 20 degrees at once) that lands a shot
+  within 4 cm of the middle of someone more than 4 m away. People manage that
+  now and then; doing it again and again, about four times a minute, gets the
+  player removed.
+- **Flooding**: a normal copy sends one input a frame and 25 voice packets a
+  second. Far more than that is thrown away, and someone who keeps it up is
+  removed. A connection that sends a huge amount of data, or stops reading what
+  the host sends, is dropped.
+
+Anyone removed sees *Anti-cheat removed you from the game*, everyone else sees
+a notice, and a report goes to `reports.txt` (and, with an online account, to
+the online server for its admins), like a report from a player.
+
+What it can't stop: a host who changes their own copy of the game, and coins or
+purchases changed in a modified copy, which would need checks on the online
+server.
+
 ## The website and the browser demo
 
 `web/site` is the game's website and `web/shell.html` the page around the demo.
