@@ -43,6 +43,7 @@ services:
         --console.password "${MARTIAN_SEAS_ADMIN_PASSWORD:-martianseas}"
     volumes:
       - ./nakama.yml:/nakama/data/martian-seas.yml:ro
+      - ./modules:/nakama/data/modules:ro   # the server-side checks (modules/martian_seas.lua)
     ports:
       - "7350:7350"            # the game: reachable from your home network
       - "127.0.0.1:7351:7351"  # the admin page: this computer only

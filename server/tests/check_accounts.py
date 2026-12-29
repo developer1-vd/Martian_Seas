@@ -1,0 +1,76 @@
+# Tests the online server's account checks (modules/martian_seas.lua) against a
+# running test server: docker compose up -d, then python3 tests/check_accounts.py
+# It makes test accounts (honest..., cheater..., daily..., renter...).
+import json, urllib.request, base64, time, sys
+B = "http://127.0.0.1:7350"
+def req(method, path, body=None, token=None, basic=False):
+    h = {"Content-Type": "application/json"}
+    if basic: h["Authorization"] = "Basic " + base64.b64encode(b"defaultkey:").decode()
+    elif token: h["Authorization"] = "Bearer " + token
+    r = urllib.request.Request(B + path, data=None if body is None else json.dumps(body).encode(), headers=h, method=method)
+    try:
+        with urllib.request.urlopen(r) as f: return f.status, json.loads(f.read() or b"{}")
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+def login(name):
+    st, j = req("POST", f"/v2/account/authenticate/email?create=true&username={name}", {"email": name + "@test.invalid", "password": "password123"}, basic=True)
+    assert st == 200, (st, j)
+    tok = j["token"]; st, a = req("GET", "/v2/account", token=tok)
+    return tok, a["user"]["id"]
+def read(tok, uid):
+    st, j = req("POST", "/v2/storage", {"object_ids": [{"collection": "stats", "key": "profile", "user_id": uid}]}, token=tok)
+    objs = j.get("objects", [])
+    return (json.loads(objs[0]["value"]), objs[0]["version"]) if objs else ({}, "*")
+def save(tok, uid, change):
+    v, ver = read(tok, uid)
+    for k, x in change.items():
+        if isinstance(x, list): v[k] = sorted(set(v.get(k, [])) | set(x))
+        elif isinstance(x, (int, float)) and k not in ("shields", "daily_day", "daily_streak"): v[k] = v.get(k, 0) + x
+        else: v[k] = x
+    st, j = req("PUT", "/v2/storage", {"objects": [{"collection": "stats", "key": "profile", "value": json.dumps(v), "version": ver, "permission_read": 1, "permission_write": 1}]}, token=tok)
+    return st, read(tok, uid)[0]
+results = []
+def check(name, ok, detail=""):
+    results.append(ok); print(("PASS " if ok else "FAIL ") + name + ("  (" + detail + ")" if detail else ""))
+run = str(int(time.time()))[-6:]
+tok, uid = login("honest" + run)
+st, v = save(tok, uid, {"coins": 250, "kills": 3, "matches": 1, "play_seconds": 300})
+check("honest player keeps what they earned", st == 200 and v["coins"] == 250 and v["kills"] == 3, f"coins {v.get('coins')}")
+st, v = save(tok, uid, {"spent": 120, "owned": ["suit_dune"], "skin": "suit_dune"})
+check("buying a suit they can afford works", "suit_dune" in v["owned"] and v["spent"] == 120 and v["skin"] == "suit_dune")
+tok2, uid2 = login("cheater" + run)
+st, v = save(tok2, uid2, {"coins": 1000000})
+check("a million MarsCoin is cut to the earning limit", v["coins"] <= 3600, f"kept {v['coins']}")
+st, v = save(tok2, uid2, {"coins": 1000000})
+check("right away again: nothing more", v["coins"] <= 3600 + 5, f"kept {v['coins']}")
+for i in range(20): save(tok2, uid2, {"coins": 100, "gems": 1})
+v, _ = read(tok2, uid2)
+check("twenty quick saves gain (almost) nothing", v["coins"] <= 3600 + 5 and v.get("gems", 0) <= 2, f"coins {v['coins']} gems {v.get('gems')}")
+st, v = save(tok2, uid2, {"owned": ["suit_phobos", "gun_burst", "suit_fake", "map_newares"], "weapon": "gun_burst"})
+c = v.get("coins", 0)
+check("free items are paid for out of their balance", v["spent"] >= 600 and v["coins"] - v["spent"] >= 0, f"spent {v['spent']} of {c}")
+check("an early-access gun can't be bought with MarsCoin", "gun_burst" not in v["owned"] and v.get("weapon", "") != "gun_burst")
+check("a made-up item isn't kept", "suit_fake" not in v["owned"])
+st, v = save(tok2, uid2, {"owned": ["suit_founder", "suit_flare", "gun_owner"]})
+check("owner-only and unreleased items aren't kept", not any(x in v["owned"] for x in ("suit_founder", "suit_flare", "gun_owner")))
+tok5, uid5 = login("renter" + run)
+st, v = save(tok5, uid5, {"rentals": ["suit_flare@" + str(int(time.time()) + 999999)], "skin": "suit_flare"})
+check("a one-day item without a MarsGem isn't kept", not v.get("rentals") and v.get("skin") != "suit_flare", str(v.get("rentals")))
+st, v = save(tok2, uid2, {"rentals": ["suit_flare@" + str(int(time.time()) + 999999)], "gems_spent": 1, "skin": "suit_flare"})
+ends = int(v["rentals"][0].split("@")[1]) if v.get("rentals") else 0
+check("with a MarsGem it's rented, for one day only", v.get("skin") == "suit_flare" and ends <= time.time() + 86400 + 300, f"{v.get('rentals')}")
+st, v = save(tok2, uid2, {"kills": 100000, "wins": 5000})
+check("100000 knockouts at once are cut down", v["kills"] < 1000 and v["wins"] < 100, f"kills {v['kills']} wins {v['wins']}")
+st, j = req("DELETE", "/v2/storage?object_ids.collection=stats&object_ids.key=profile", token=tok2)
+st2, j2 = req("PUT", "/v2/storage/stats", {"object_ids": [{"collection": "stats", "key": "profile"}]}, token=tok2)
+v, _ = read(tok2, uid2)
+check("deleting the account's stats to start over is refused", bool(v), f"status {st}/{st2}")
+st, j = req("PUT", "/v2/storage", {"objects": [{"collection": "stats_meta", "key": "profile", "value": json.dumps({"at": 0})}]}, token=tok2)
+check("writing the server's own record is refused", st != 200, f"status {st}")
+tok3, uid3 = login("daily" + run)
+today = int(time.time()) // 86400
+st, v = save(tok3, uid3, {"daily_day": today, "daily_streak": 500, "coins": 25, "gems": 9})
+check("the daily reward uses the server's streak, not the player's", v["daily_day"] == today and v["daily_streak"] == 1 and v["gems"] <= 2 and v["coins"] == 25, f"streak {v['daily_streak']} gems {v['gems']}")
+tok4, uid4 = login("developer1xd")
+st, v = save(tok4, uid4, {"coins": 1000000, "owned": ["suit_founder"]})
+check("the owner's account is not limited", v["coins"] >= 1000000 and "suit_founder" in v["owned"])
+print(f"{sum(results)}/{len(results)} passed")
