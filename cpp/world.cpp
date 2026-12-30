@@ -765,6 +765,15 @@ void World::armPlayer(Player& p) {
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
 }
 
+void World::setEmotes(int id, const std::vector<std::string>& recipes) {
+    if (id < 0 || size_t(id) >= players.size()) return;
+    Player& p = players[size_t(id)];
+    for (int i = 0; i < kMaxEmotes; ++i) {
+        const std::string r = size_t(i) < recipes.size() ? recipes[size_t(i)] : "";
+        p.emotes[i] = emoteFor(r) ? r : "";
+    }
+}
+
 void World::setCustom(int id, const std::string& gun, const std::string& suit, const std::string& skin) {
     if (id < 0 || size_t(id) >= players.size() || id >= kCustomSlots) return;
     Player& p = players[size_t(id)];
@@ -1139,12 +1148,6 @@ void World::kill(Player& v, Player* k, int gun) {
             addFeed(trf("{0} is on a {1} knockout streak!", {k->name, std::to_string(k->streak)}), 5);
         if (k->bobStreak == 5) addFeed(trf("{0}: 5 in a row with the Bob Gun!", {k->name}), 5);
         if (mode == Mode::TDM) teamScore[k->team]++;
-        if (!k->human && k->alive && k->vehicle < 0 && rng_.range(0, 2) == 0) {  // bots sometimes show off
-            static const int kShowOff[] = {EMOTE_SERIOUS, EMOTE_HAPPY, EMOTE_SUS, EMOTE_GG, EMOTE_COOL, EMOTE_GOOFY,
-                                           EMOTE_POINT, EMOTE_VICTORY, EMOTE_LOOK, EMOTE_TSPIN, EMOTE_GIGGLE, EMOTE_SHOCK};
-            k->emote = kShowOff[rng_.range(0, 11)];
-            k->emoteT = kEmotes[k->emote].time;
-        }
         if (mode == Mode::GunGame && k->alive) {
             k->level++;
             if (k->level < kGunLadderSize) {
@@ -1611,9 +1614,11 @@ void World::step(float dt, std::vector<Input>& inputs) {
         if (!p.alive) continue;  // a hard landing can kill
         // Emotes stop when you shoot, punch, throw, glide or get in something; you can walk while one plays.
         if (p.emoteT > 0 && (in.fire || in.melee || in.grenade || in.use || in.glide || p.vehicle >= 0 || p.gliding)) p.emoteT = 0, p.emote = 0;
-        if (in.emote > 0 && in.emote < EMOTE_COUNT && p.vehicle < 0 && !p.gliding) {
-            p.emote = in.emote;
-            p.emoteT = kEmotes[in.emote].time;
+        if (in.emote > 0 && in.emote <= kMaxEmotes && p.vehicle < 0 && !p.gliding)
+            if (const CustomEmote* e = emoteFor(p.emotes[in.emote - 1])) {
+                p.emote = in.emote;
+                p.emoteT = p.emoteLen = e->length;
+                p.emoteNow = p.emotes[in.emote - 1];
         }
         if (in.gun >= 0 && p.has(in.gun) && (in.gun != GUN_OWNER || p.mayOwnerGun())) p.gun = in.gun;
         if (in.swap) {  // to your best secondary, and back to your best main gun
@@ -1921,6 +1926,9 @@ int World::humanJoin(const std::string& name) {
         p.kitGun = -1;
         p.hidden = 0;
         p.snapScore = p.snapWindow = 0;
+        for (auto& e : p.emotes) e.clear();  // theirs come in an EMOTES line
+        p.emote = 0;
+        p.emoteT = 0;
         addFeed(trf("{0} joined", {name}));
         return p.id;
     }
@@ -1999,6 +2007,11 @@ std::string World::snapshot() const {
                       p.hillTime, p.gunSkin, p.emote, p.emoteT);
         s += buf;
     }
+    for (auto& p : players)  // an emote's recipe: at its start, then now and then (it's long)
+        if (p.emoteT > 0 && !p.emoteNow.empty() && (p.emoteLen - p.emoteT < 0.5f || snapN_ % 10 == 0)) {
+            std::snprintf(buf, sizeof buf, "Z %d %.2f ", p.id, p.emoteLen);
+            s += buf + p.emoteNow + "\n";
+        }
     if (mode == Mode::Survival) {
         std::snprintf(buf, sizeof buf, "Q %d %d %.2f %.1f %.1f %.2f %.4f\n", wave, int(waveOn), waveT, invHp, invHpMax, colony, invA);
         s += buf;
@@ -2135,6 +2148,17 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 if (id >= 0 && size_t(id) < players.size()) players[size_t(id)].helperCool = cool;
                 break;
             }
+            case 'Z': {
+                int id = -1;
+                float len = 0;
+                std::string r;
+                in >> id >> len >> r;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size() && emoteFor(r)) {
+                    players[size_t(id)].emoteNow = r;
+                    players[size_t(id)].emoteLen = std::clamp(len, 1.0f, 10.0f);
+                }
+                break;
+            }
             case 'M': {
                 int id = -1, n = 0, st = 0, bob = 0, lv = 0, skin = 0, emo = 0;
                 float t = 0, hill = 0, emoT = 0;
@@ -2148,7 +2172,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                     q.level = std::clamp(lv, 0, kGunLadderSize);
                     q.hillTime = hill;
                     q.gunSkin = std::clamp(skin, 0, kGunSkinNumbers);
-                    q.emote = std::clamp(emo, 0, EMOTE_COUNT - 1);
+                    q.emote = std::clamp(emo, 0, kMaxEmotes);
                     q.emoteT = q.emote ? std::clamp(emoT, 0.0f, 10.0f) : 0.0f;
                     players[size_t(id)].meleeT = t;
                     players[size_t(id)].grenades = std::clamp(n, 0, kMaxGrenades);

@@ -438,6 +438,12 @@ LegAngles legPose(const AstroPose& p, int s) {
         L.abd = mixf(L.abd, 0.07f, p.air);
     }
     // landing: soak it up in the knees and hips, feet flat
+    if (p.crouch > 0) {  // an emote's crouch: knees bent, feet flat
+        float c = p.crouch;
+        L.h += 1.05f * c;
+        L.k -= 1.95f * c;
+        L.a = -(L.h + L.k) + p.slope;
+    }
     if (p.land > 0) {
         float k = p.land;
         L.h += 0.62f * k;
@@ -496,322 +502,26 @@ void armIK(Vector3 S, Vector3 T, Vector3 pole, Matrix& upper, Matrix& fore) {
     fore = frameM(X2, Y2, Z2, E);
 }
 
-// ---- emotes ----
-struct ArmTarget {
-    float flex, abd, elbow, w;  // w: 0 leaves the arm alone
-    bool open;                  // open hand
-    bool ik = false;            // place the wrist at hand (hip frame, +Z the arm's own side) instead
-    Vector3 hand{0, 0, 0}, pole{0, 0, 0};
-};
-ArmTarget emoteArm(int e, int s, float t) {
-    bool right = s > 0;
-    const ArmTarget hip{0, 0, 0, 1, false, true, {0.0f, 0.03f, 0.2f}, {-0.5f, 0.2f, 1}};  // fist on the hip
-    switch (e) {
-        case EMOTE_SERIOUS: return hip;  // hands on hips, head on one side
-        case EMOTE_HAPPY:
-            if (right) return {2.1f, 1.05f + 0.3f * std::sin(t * 9), 0.55f, 1, true};  // a wave, out to the side
-            return {0, 0, 0, 0, false};
-        case EMOTE_MAD:
-            if (right) return {2.0f + 0.18f * std::sin(t * 16), 0.75f, 1.25f, 1, false};  // shaking a fist, off to the side
-            return hip;
-        case EMOTE_SUS:
-            if (right) return {1.5f + 0.06f * std::sin(t * 10), 0.12f, 0.05f, 1, false};  // pointing right at you
-            return hip;
-        case EMOTE_GG: {  // clapping
-            float gap = 0.015f + 0.045f * (0.5f + 0.5f * std::sin(t * 13));
-            return {0, 0, 0, 1, true, true, {0.25f, 0.2f, gap}, {0, -1, 0.8f}};
-        }
-        case EMOTE_COOL: return {1.0f + 0.75f * std::sin(t * 5.5f + (right ? 0.0f : PI)), 0.35f, 1.55f, 1, false};  // dancing
-        case EMOTE_GOOFY:  // floppy arms flailing every which way
-            return {0.6f + 0.9f * std::sin(t * 7.3f + s * 1.7f), 1.1f + 0.7f * std::sin(t * 5.1f + s), 0.8f + 0.7f * std::sin(t * 9.0f + s * 2), 1, true};
-        case EMOTE_POINT:
-            if (right) return {1.5f, 0.15f + 0.3f * std::sin(t * 1.4f), 0.04f, 1, false};  // pointing, sweeping slowly
-            return {0, 0, 0, 0, false};
-        case EMOTE_GOODGAME:
-            if (right) return {0.9f, 0.6f, 1.7f, 1, false};  // a thumbs up by the shoulder
-            return {0, 0, 0, 0, false};
-        case EMOTE_VICTORY: return {0.35f, 2.45f + 0.35f * std::sin(t * 9 + (right ? 0.0f : PI)), 0.3f, 1, false};  // fists pumping up
-        case EMOTE_LOSS: return {0.3f * std::sin(t * 2.5f + (right ? 0.0f : PI)), 0.04f, 0.1f, 1, true};         // arms dangling
-        case EMOTE_SLEEP: return {0.08f, 0.05f, 0.12f, 1, true};                                                  // limp
-        case EMOTE_WAVE:  // the classic: a straight arm swinging big over the head
-            if (right) return {2.75f, 0.25f + 0.55f * std::sin(t * 5), 0.2f + 0.15f * std::sin(t * 5 + 1), 1, true};
-            return {0, 0, 0, 0, false};
-        case EMOTE_HANDUP:  // one hand stuck straight up, and that's it
-            if (right) return {2.95f, 0.1f, 0.0f, 1, true};
-            return {0.0f, 0.06f, 0.05f, 1, true};
-        case EMOTE_LOOK: return {0.0f, 0.08f, 0.1f, 1, false};  // arms at the sides, waiting at the kerb
-        case EMOTE_TSPIN: return {0.0f, PI / 2, 0.0f, 1, true};  // arms straight out
-        case EMOTE_SHOCK: {  // arms flung out, trembling
-            float tr = 0.08f * std::sin(t * 37 + s);
-            return {0.7f + tr, 1.15f + tr, 0.5f, 1, true};
-        }
-        case EMOTE_GIGGLE:
-            if (right) return {0, 0, 0, 1, true, true, {0.2f, 0.33f + 0.008f * std::sin(t * 18), 0.03f}, {0.2f, -1, 0.7f}};  // hand at the mouth
-            return {0, 0, 0, 1, false, true, {0.14f, 0.12f, 0.06f}, {0, -1, 0.8f}};                                    // arm across the belly
-        case EMOTE_OMG:  // hands on the helmet
-            return {0, 0, 0, 1, true, true, {0.03f, 0.5f, 0.15f}, {0.4f, 0.6f, 1}};
-    }
-    return {0, 0, 0, 0, false};
+// ---- emotes: a face of lit dots on the visor ----
+void faceGrid(const FaceDots& f, Color c, const std::function<void(float, float, float, Color)>& put) {
+    const float pitch = 0.0135f, d = 0.0105f;
+    for (int y = 0; y < kFaceH; ++y)
+        for (int x = 0; x < kFaceW; ++x)
+            if (f[size_t(y * kFaceW + x)])  // as you look at it: x to your right is the wearer's left (-u)
+                put(-(x - (kFaceW - 1) * 0.5f) * pitch, 0.005f - (y - (kFaceH - 1) * 0.5f) * pitch, d, c);
 }
 
-// A face drawn in light on the visor. (u, v): across and up on the glass, in metres.
-struct VisorFace {
-    const std::function<void(float, float, float, Color)>& put;
-    Color c;
-    void dot(float u, float v, float d, Color col) const { put(u, v, d, col); }
-    void dot(float u, float v, float d) const { put(u, v, d, c); }
-    void line(float u0, float v0, float u1, float v1, float d) const {
-        int n = std::max(1, int(std::hypot(u1 - u0, v1 - v0) / (d * 0.4f)));
-        for (int i = 0; i <= n; ++i) dot(u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * i / n, d);
-    }
-    void arc(float cu, float cv, float ru, float rv, float a0, float a1, float d) const {
-        int n = std::max(2, int(std::fabs(a1 - a0) * std::max(ru, rv) / (d * 0.4f)));
-        for (int i = 0; i <= n; ++i) {
-            float a = a0 + (a1 - a0) * i / n;
-            dot(cu + ru * std::cos(a), cv + rv * std::sin(a), d);
-        }
-    }
-    // a filled half-oval opening downward: a laughing mouth
-    void openMouth(float cv, float w, float hgt, float d) const {
-        for (float v = 0; v <= hgt; v += d * 0.5f) {
-            float half = w * std::sqrt(std::max(0.0f, 1 - sq(v / hgt)));
-            line(-half, cv - v, half, cv - v, d);
-        }
-    }
-};
-
-// Letters as strokes in a box (x0, y0 bottom left, screen x to the right).
-void letter(const VisorFace& f, char ch, float x0, float y0, float w, float h, float d) {
-    auto L = [&](float ax, float ay, float bx, float by) { f.line(-(x0 + ax * w), y0 + ay * h, -(x0 + bx * w), y0 + by * h, d); };
-    switch (ch) {
-        case 'S': L(1, 1, 0, 1); L(0, 1, 0, 0.5f); L(0, 0.5f, 1, 0.5f); L(1, 0.5f, 1, 0); L(1, 0, 0, 0); break;
-        case 'U': L(0, 1, 0, 0); L(0, 0, 1, 0); L(1, 0, 1, 1); break;
-        case 'G': L(1, 1, 0, 1); L(0, 1, 0, 0); L(0, 0, 1, 0); L(1, 0, 1, 0.45f); L(1, 0.45f, 0.5f, 0.45f); break;
-        case '!': L(0.5f, 1, 0.5f, 0.3f); f.dot(-(x0 + 0.5f * w), y0, d * 1.2f); break;
-        case 'Z': L(0, 1, 1, 1); L(1, 1, 0, 0); L(0, 0, 1, 0); break;
-        case 'L': L(0, 1, 0, 0); L(0, 0, 1, 0); break;
-    }
-}
-
-void faceShapes(int face, float t, const std::function<void(float, float, float, Color)>& put) {
-    if (face <= FACE_NONE || face >= FACE_COUNT) return;
-    Color cyan{140, 235, 255, 255}, red{255, 80, 55, 255};
-    VisorFace f{put, face == FACE_MAD || face == FACE_SUS ? red : cyan};
-    const float d = 0.0085f;
-    // Drawn as you see it from the front: x to your right (the wearer's left), y up.
-    auto P = [&](float x, float y) { return Vector2{-x, y}; };
-    auto outline = [&](std::initializer_list<Vector2> pts, float w) {  // a closed shape through the points
-        std::vector<Vector2> v(pts);
-        for (size_t i = 0; i < v.size(); ++i) {
-            Vector2 a = P(v[i].x, v[i].y), b = P(v[(i + 1) % v.size()].x, v[(i + 1) % v.size()].y);
-            f.line(a.x, a.y, b.x, b.y, w);
-        }
-    };
-    auto blob = [&](float cx, float cy, float rx, float ry, float top) {  // a filled oval, cut flat above y = top
-        for (float y = cy - ry; y <= std::min(cy + ry, top); y += d * 0.5f) {
-            float half = rx * std::sqrt(std::max(0.0f, 1 - sq((y - cy) / ry)));
-            f.line(-(cx - half), y, -(cx + half), y, d);
-        }
-    };
-    switch (face) {
-        case FACE_SERIOUS: {  // one flat, unimpressed eye: the lid comes down over the pupil
-            outline({{-0.06f, 0.03f}, {-0.03f, 0.04f}, {0.01f, 0.038f}, {0.042f, 0.024f}, {0.064f, -0.004f}, {0.04f, -0.03f},
-                     {0.0f, -0.044f}, {-0.04f, -0.04f}, {-0.062f, -0.02f}, {-0.062f, 0.01f}},
-                    d * 1.2f);
-            float look = 0.006f * std::sin(t * 0.9f);
-            blob(-0.012f + look, 0.012f, 0.03f, 0.016f, 0.03f);
-            break;
-        }
-        case FACE_HAPPY: {  // one round eye looking up, with a lid line above
-            float bob = 0.004f * std::sin(t * 6);
-            f.arc(0, -0.004f + bob, 0.056f, 0.046f, 0, 2 * PI, d * 1.2f);
-            f.arc(-0.004f, 0.0f + bob, 0.062f, 0.06f, PI * 0.42f, PI * 0.95f, d * 1.2f);  // the lid's crease (screen left)
-            blob(0.008f, 0.012f + bob, 0.025f, 0.02f, 1);
-            break;
-        }
-        case FACE_MAD: {  // one eye under a heavy flat brow
-            float j = 0.0015f * std::sin(t * 30);
-            outline({{-0.056f, 0.048f}, {0.05f, 0.044f}, {0.062f, 0.012f}, {0.04f, -0.03f}, {0.0f, -0.042f}, {-0.04f, -0.03f}, {-0.058f, 0.0f}},
-                    d * 1.2f);
-            f.line(-(-0.068f), 0.062f + j, -(0.036f), 0.068f + j, d * 1.8f);  // the brow bar
-            f.line(-(0.036f), 0.068f + j, -(0.056f), 0.06f + j, d * 1.8f);
-            blob(0.004f, 0.012f, 0.032f, 0.028f, 0.038f);
-            break;
-        }
-        case FACE_SUS: {  // a pointed shape round "SUS!"
-            outline({{-0.068f, 0.012f}, {-0.02f, 0.042f}, {0.04f, 0.044f}, {0.066f, 0.026f}, {0.056f, -0.012f}, {0.02f, -0.042f},
-                     {-0.026f, -0.042f}, {-0.058f, -0.016f}},
-                    d * 1.2f);
-            float w = 0.018f, h = 0.03f, x = -0.045f, y = -0.016f + 0.002f * std::sin(t * 8);
-            letter(f, 'S', x, y, w, h, d * 0.8f);
-            letter(f, 'U', x + 0.025f, y, w, h, d * 0.8f);
-            letter(f, 'S', x + 0.05f, y, w, h, d * 0.8f);
-            letter(f, '!', x + 0.068f, y, w, h, d * 0.8f);
-            break;
-        }
-        case FACE_GG: {  // "GG" between two lines across the visor
-            f.line(0.085f, 0.03f, -0.085f, 0.03f, d);
-            f.line(0.08f, -0.032f, -0.09f, -0.03f, d);
-            float w = 0.03f, h = 0.044f;
-            letter(f, 'G', -0.036f, -0.021f, w, h, d);
-            letter(f, 'G', 0.008f, -0.021f, w, h, d);
-            break;
-        }
-        case FACE_COOL: {  // a glowing band across the visor, with a glint running along it
-            for (float y = -0.014f; y <= 0.014f; y += d * 0.5f) f.line(0.092f, y, -0.092f, y, d);
-            f.line(0.096f, 0.024f, -0.096f, 0.024f, d * 0.6f);
-            float gx = -0.09f + std::fmod(t * 0.12f, 0.24f);
-            if (gx < 0.09f)
-                for (int i = 0; i <= 6; ++i) f.dot(-(gx + 0.002f * i), -0.012f + 0.004f * i, d, WHITE);
-            break;
-        }
-        case FACE_GOOFY: {  // one huge eye and one tiny one, pupils rolling, tongue out
-            float r = t * 5;
-            f.arc(-0.03f, 0.008f, 0.034f, 0.034f, 0, 2 * PI, d * 1.1f);
-            blob(-0.03f + 0.016f * std::cos(r), 0.008f + 0.016f * std::sin(r), 0.01f, 0.01f, 1);
-            f.arc(0.04f, 0.022f, 0.016f, 0.016f, 0, 2 * PI, d);
-            blob(0.04f + 0.006f * std::cos(-r * 1.3f), 0.022f + 0.006f * std::sin(-r * 1.3f), 0.005f, 0.005f, 1);
-            for (int i = 0; i <= 10; ++i) f.dot(-(-0.03f + i * 0.007f), -0.038f + 0.004f * std::sin(i * 1.2f + t * 6), d);  // wobbly mouth
-            f.arc(-0.004f, -0.046f, 0.012f, 0.016f, PI, 2 * PI, d);  // tongue
-            break;
-        }
-        case FACE_POINT: {  // an eye looking hard to the side, and an arrow the same way
-            float sw = 0.012f * std::sin(t * 1.4f);
-            outline({{-0.056f, 0.02f}, {-0.02f, 0.044f}, {0.03f, 0.042f}, {0.06f, 0.016f}, {0.03f, -0.014f}, {-0.02f, -0.016f}}, d * 1.1f);
-            blob(-0.028f + sw, 0.014f, 0.017f, 0.017f, 1);
-            f.line(-(0.03f), -0.04f, -(-0.05f), -0.04f, d);  // the arrow points where the arm does
-            f.line(-(-0.05f), -0.04f, -(-0.034f), -0.03f, d);
-            f.line(-(-0.05f), -0.04f, -(-0.034f), -0.05f, d);
-            break;
-        }
-        case FACE_GOODGAME: {  // a tick in a ring, nodding
-            float nod = 0.004f * std::sin(t * 5);
-            f.arc(0, nod, 0.05f, 0.05f, 0, 2 * PI, d * 1.1f);
-            f.line(-(-0.026f), 0.0f + nod, -(-0.006f), -0.022f + nod, d * 1.3f);
-            f.line(-(-0.006f), -0.022f + nod, -(0.03f), 0.026f + nod, d * 1.3f);
-            break;
-        }
-        case FACE_VICTORY: {  // a spinning star with sparkles
-            float a0 = t * 2.5f, cy = 0.002f;
-            std::vector<Vector2> star;
-            for (int i = 0; i < 10; ++i) {
-                float a = a0 + i * PI / 5, r = i % 2 ? 0.02f : 0.048f;
-                star.push_back({r * std::cos(a), cy + r * std::sin(a)});
-            }
-            for (size_t i = 0; i < star.size(); ++i) {
-                Vector2 a = star[i], b = star[(i + 1) % star.size()];
-                f.line(-a.x, a.y, -b.x, b.y, d * 1.1f);
-            }
-            for (int i = 0; i < 3; ++i) {
-                float ph = std::fmod(t * 1.5f + i / 3.0f, 1.0f), x = (i - 1) * 0.06f, y = 0.045f - 0.02f * float(i % 2);
-                f.dot(-x, y, d * (1.6f - ph), WHITE);
-            }
-            break;
-        }
-        case FACE_LOSS: {  // a big "L" and a droopy eye with a tear
-            letter(f, 'L', -0.06f, -0.03f, 0.03f, 0.06f, d * 1.3f);
-            f.arc(0.03f, 0.018f, 0.022f, 0.012f, PI + 0.2f, 2 * PI - 0.2f, d);  // a half-shut eye
-            f.line(-(0.012f), 0.03f, -(0.048f), 0.022f, d);                   // a droopy lid
-            float ph = std::fmod(t * 0.6f, 1.0f);
-            f.dot(-(0.032f), 0.0f - ph * 0.05f, d * 1.2f * (1 - 0.4f * ph), {90, 160, 255, 255});
-            break;
-        }
-        case FACE_LOOK: {  // one eye, the pupil going left, right, left
-            float side = std::sin(t * 2.2f);
-            f.arc(0, 0.0f, 0.056f, 0.036f, 0, 2 * PI, d * 1.2f);
-            blob(side * 0.03f, 0.0f, 0.016f, 0.016f, 1);
-            break;
-        }
-        case FACE_TSPIN: {  // a dizzy spiral that winds faster
-            float a0 = -t * 6;
-            for (float a = 0; a < 5.5f * PI; a += 0.22f) {
-                float r = 0.004f + a * 0.0029f;
-                f.dot(r * std::cos(a + a0), r * std::sin(a + a0) * 0.9f, d);
-            }
-            break;
-        }
-        case FACE_SHOCK: {  // a wide eye, a tiny pupil, and spikes all round
-            float pulse = 1 + 0.08f * std::sin(t * 20);
-            f.arc(0, 0.0f, 0.04f, 0.038f, 0, 2 * PI, d * 1.2f);
-            f.dot(0.002f * std::sin(t * 40), 0.0f, d * 1.1f);
-            for (int i = 0; i < 8; ++i) {
-                float a = i * PI / 4 + 0.2f;
-                f.line(std::cos(a) * 0.05f, std::sin(a) * 0.048f, std::cos(a) * 0.066f * pulse, std::sin(a) * 0.062f * pulse, d);
-            }
-            break;
-        }
-        case FACE_GIGGLE: {  // the eye squeezed into a sly arch >:)
-            float sh = 0.002f * std::sin(t * 18);
-            outline({{-0.064f, 0.004f}, {-0.04f, 0.03f}, {-0.01f, 0.042f}, {0.03f, 0.04f}, {0.058f, 0.016f}, {0.054f, -0.018f},
-                     {0.02f, -0.04f}, {-0.03f, -0.036f}},
-                    d * 1.2f);
-            f.arc(-0.002f, 0.046f, 0.022f, 0.01f, 0.2f, PI - 0.2f, d);  // the little bump on top
-            for (float w = 0; w <= 0.012f; w += d * 0.5f)                // a thick arch
-                f.arc(0.0f, -0.016f + sh, 0.03f - w * 0.5f, 0.026f - w, 0.25f, PI - 0.1f, d);
-            break;
-        }
-        case FACE_WAVE: {  // a big closed smiling eye, ^
-            f.arc(0, -0.02f, 0.055f, 0.05f, 0.15f, PI - 0.15f, d * 1.4f);
-            break;
-        }
-        case FACE_HANDUP: {  // a blank stare that doesn't move at all
-            f.arc(0, 0.0f, 0.05f, 0.04f, 0, 2 * PI, d * 1.2f);
-            f.dot(0, 0.0f, d * 1.4f);
-            break;
-        }
-        case FACE_OMG: {  // a huge eye, the pupil shaking, and "!!"
-            float jx = 0.004f * std::sin(t * 41), jy = 0.003f * std::sin(t * 33);
-            f.arc(-0.012f + jx, 0.002f + jy, 0.052f, 0.05f, 0, 2 * PI, d * 1.2f);
-            blob(-0.012f + jx * 2.5f, 0.002f + jy * 2.5f, 0.008f, 0.008f, 1);
-            letter(f, '!', 0.05f + jx, -0.03f + jy, 0.012f, 0.06f, d);
-            letter(f, '!', 0.066f + jx, -0.03f + jy, 0.012f, 0.06f, d);
-            break;
-        }
-        case FACE_SLEEP: {  // a shut eye and Zs drifting up
-            f.arc(-0.025f, 0.0f, 0.03f, 0.018f, PI + 0.15f, 2 * PI - 0.15f, d * 1.1f);
-            for (int i = 0; i < 3; ++i)
-                f.line(-(-0.04f + i * 0.015f), -0.016f, -(-0.044f + i * 0.019f), -0.026f, d * 0.8f);  // lashes
-            for (int i = 0; i < 3; ++i) {
-                float ph = std::fmod(t * 0.35f + i / 3.0f, 1.0f), sz = 0.012f + 0.012f * ph;
-                letter(f, 'Z', 0.012f + ph * 0.04f, -0.02f + ph * 0.07f, sz, sz, d * 0.7f);
-            }
-            break;
-        }
-    }
-}
-
-void drawFace(const Rig& head, int face, float k, float t) {
-    if (k <= 0.01f) return;
-    faceShapes(face, t, [&](float u, float v, float d, Color col) {
+void drawFace(const Rig& head, const FaceDots* face, Color c, float k) {
+    if (!face || k <= 0.01f) return;
+    faceGrid(*face, c, [&](float u, float v, float d, Color col) {
         float a = 1 - sq((v - 0.004f) / 0.14f) - sq(u / 0.131f);  // onto the curved glass
         Vector3 at{0.141f * std::sqrt(std::max(a, 0.05f)) + 0.0035f, v, u};
         head.ball(at, {d * 0.45f, d * k, d * k}, col, {0, 0, 0}, 1.0f, 0.1f);
     });
 }
-
-// What floats round the head during some emotes (head frame).
-void emoteExtras(const Rig& head, int e, float k, float t) {
-    if (k <= 0.05f) return;
-    if (e == EMOTE_MAD) {
-        for (int s = -1; s <= 1; s += 2)
-            for (int i = 0; i < 3; ++i) {  // steam from the ears
-                float ph = std::fmod(t * 1.6f + i / 3.0f + (s > 0 ? 0.5f : 0.0f), 1.0f), r = (0.02f + 0.05f * ph) * k;
-                head.ball({-0.01f, 0.02f + ph * 0.16f, s * (0.17f + ph * 0.12f)}, {r, r, r}, {235, 235, 240, 255}, {0, 0, 0}, 0.35f);
-            }
-    } else if (e == EMOTE_GG) {
-        static const Color kConfetti[] = {{255, 90, 90, 255}, {255, 220, 80, 255}, {90, 220, 120, 255}, {90, 170, 255, 255}, {220, 120, 255, 255}};
-        for (int i = 0; i < 14; ++i) {  // confetti drifting down
-            float ph = std::fmod(t * 0.45f + i * 0.137f, 1.0f);
-            float a = i * 2.39f;
-            head.box({0.25f * std::cos(a) * (0.6f + 0.4f * ph), 0.55f - ph * 0.9f, 0.25f * std::sin(a) * (0.6f + 0.4f * ph)},
-                     {0.022f * k, 0.004f, 0.014f * k}, kConfetti[i % 5], {t * 3 + i, t * 2 + i, 0}, 0.7f);
-        }
-    }
-}
-
 }  // namespace
 
-void faceDots(int face, float t, const std::function<void(float u, float v, float d, Color c)>& dot) { faceShapes(face, t, dot); }
+void faceDots(const FaceDots& f, Color c, const std::function<void(float u, float v, float d, Color c)>& dot) { faceGrid(f, c, dot); }
 
 void drawAstronaut(const AstroPose& pose, Matrix base) {
     AstroPose p = pose;
@@ -823,13 +533,17 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         p.land = std::max(p.land, std::sin(std::clamp((a - 0.45f) / 0.45f, 0.0f, 1.0f) * PI) * 0.9f);
     }
     if (p.dead >= 0) p.flinch = std::max(p.flinch, 1 - p.dead / 0.4f);  // the hit jolts the body back first
-    const int emote = p.dead < 0 && p.emote > 0 && p.emote < EMOTE_COUNT ? p.emote : 0;
+    const CustomEmote* emote = p.dead < 0 ? p.emote : nullptr;
     const float ek = emote ? std::clamp(p.emoteK, 0.0f, 1.0f) : 0.0f;
-    if (emote == EMOTE_HANDUP) p.idle *= 1 - ek;  // standing dead still
-    if ((emote == EMOTE_COOL || emote == EMOTE_GOOFY || emote == EMOTE_LOSS) && p.moving < 0.3f) {  // dancing feet
-        p.gait = p.time * (emote == EMOTE_LOSS ? 2.5f : emote == EMOTE_GOOFY ? 7.0f : 5.5f);
-        p.moving = std::max(p.moving, 0.4f * ek);
-        p.run = 0;
+    const EmotePose ep = emote ? emotePoseAt(*emote, p.emoteAge) : EmotePose();
+    if (emote) {
+        p.idle *= 1 - ek;
+        p.crouch = std::max(p.crouch, ep.crouch * ek * (1 - p.air));
+        if (emote->dance && p.moving < 0.3f) {  // dancing feet, in time with the poses
+            p.gait = p.emoteAge * PI / std::max(0.1f, emote->beat);
+            p.moving = std::max(p.moving, 0.4f * ek);
+            p.run = 0;
+        }
     }
     makeKit();
     const AstroKit& K = kit[p.lod];
@@ -853,11 +567,7 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         float pitch = 1.25f + std::clamp(p.glide, -0.6f, 0.9f) * 0.6f;
         root = root.child({0, 0.55f, 0}, {p.bank, 0, -pitch}).child({0, -0.55f, 0}, {0, 0, 0});
     }
-    if (emote == EMOTE_TSPIN) {  // spinning, a little faster every second
-        float a = pose.emoteAge;
-        root = root.child({0, 0, 0}, {0, (2.0f * a + 1.4f * a * a) * ek, 0});
-    }
-    if (emote == EMOTE_VICTORY) root = root.child({0, 0, 0}, {0, std::sin(p.time * 1.6f) * 2.2f * ek, 0});  // twirling
+    if (emote && emote->spin != 0) root = root.child({0, 0, 0}, {0, 2 * PI * emote->spin * p.emoteAge * ek, 0});  // spinning
     if (p.seated) root = Rig{MatrixMultiply(MatrixTranslate(0, -0.3f, 0), root.base)};
     if (p.dead >= 0) {
         float k = sstep(0.0f, 0.75f, p.dead);
@@ -879,43 +589,11 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
     float twist = p.showGun ? 0.0f : -0.07f * std::sin(p.gait) * mv;      // shoulders swing against the hips
     float roll = p.bank + 0.03f * std::cos(p.gait) * mv * (1 - p.run) * (1 - p.air);
     if (emote) {
-        float still = ek * (1 - std::min(1.0f, pose.moving * 2)) * (1 - p.air);  // the big moves only standing
-        switch (emote) {
-            case EMOTE_SERIOUS: lean -= 0.06f * ek; break;
-            case EMOTE_HAPPY: hipY += 0.03f * std::max(0.0f, std::sin(t * 6)) * still; break;
-            case EMOTE_MAD: lean += 0.12f * ek; hipY += 0.025f * std::max(0.0f, std::sin(t * 9)) * still; break;
-            case EMOTE_SUS: lean += 0.12f * ek; break;
-            case EMOTE_GG: hipY += 0.02f * std::max(0.0f, std::sin(t * 6.5f)) * still; break;
-            case EMOTE_GOOFY:
-                roll += 0.18f * std::sin(t * 6.3f) * ek;
-                hipY += 0.04f * std::fabs(std::sin(t * 7)) * still;
-                break;
-            case EMOTE_GOODGAME: lean -= 0.04f * ek; break;
-            case EMOTE_VICTORY: hipY += 0.08f * std::max(0.0f, std::sin(t * 9)) * still; break;
-            case EMOTE_LOSS: lean += 0.3f * ek; roll += 0.08f * std::sin(t * 1.5f) * ek; break;
-            case EMOTE_SLEEP: lean += 0.12f * ek; hipY += 0.006f * std::sin(t * 1.4f) * ek; break;
-            case EMOTE_WAVE: roll += 0.05f * std::sin(t * 5) * ek; break;
-            case EMOTE_LOOK: lean *= 1 - ek; break;
-            case EMOTE_SHOCK: {  // jumps back at the start, then stands rigid
-                float a = pose.emoteAge;
-                lean -= (0.22f + 0.15f * std::max(0.0f, 1 - a / 0.4f)) * ek;
-                hipY += 0.12f * std::sin(std::clamp(a / 0.35f, 0.0f, 1.0f) * PI) * still;
-                break;
-            }
-            case EMOTE_GIGGLE: lean += (0.12f + 0.03f * std::sin(t * 18)) * ek; roll += 0.03f * std::sin(t * 18) * ek; break;  // shoulders shaking
-            case EMOTE_TSPIN: lean *= 1 - ek; roll *= 1 - ek; break;
-            case EMOTE_HANDUP: lean *= 1 - ek; roll *= 1 - ek; hipY -= 0.004f * std::sin(t * 1.7f) * ek; break;  // not even breathing
-            case EMOTE_OMG:
-                lean -= 0.15f * ek;
-                hipY += 0.13f * std::fabs(std::sin(t * 8)) * still;  // jumping about
-                twist += 0.3f * std::sin(t * 4.3f) * ek;
-                break;
-            case EMOTE_COOL:
-                roll += 0.12f * std::sin(t * 5.5f) * ek;
-                twist += 0.25f * std::sin(t * 2.75f) * ek;
-                hipY += 0.03f * std::fabs(std::sin(t * 5.5f)) * still;
-                break;
-        }
+        float still = ek * (1 - std::min(1.0f, pose.moving * 2)) * (1 - p.air);  // the hop only standing
+        lean = mixf(lean, ep.lean, ek);
+        roll += ep.sway * ek;
+        twist += ep.twist * ek;
+        hipY += ep.hop * still;
     }
     Rig hipL = Rig{MatrixIdentity()}.child({0, hipY, shiftZ}, {roll, twist, -lean});
     Rig hip{MatrixMultiply(hipL.base, root.base)};
@@ -1051,14 +729,12 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
             flex += 0.5f * p.flinch;
             if (p.driving) { flex = 0.95f; abd = 0.04f; elbow = 0.75f; }
             bool openHand = p.gliding || p.air > 0.5f || p.dead >= 0;
-            ArmTarget at{0, 0, 0, 0, false};
             if (emote) {
-                at = emoteArm(emote, s, t);
-                float w = ek * at.w;
-                flex = mixf(flex, at.flex - lean, w);  // emote arms ignore the lean
-                abd = mixf(abd, at.abd, w);
-                elbow = mixf(elbow, at.elbow, w);
-                if (w > 0.5f && at.w > 0) openHand = at.open;
+                int side = s > 0 ? 1 : 0;
+                flex = mixf(flex, ep.raise[side] - lean, ek);  // emote arms ignore the lean
+                abd = mixf(abd, ep.out[side], ek);
+                elbow = mixf(elbow, ep.bend[side], ek);
+                if (ek > 0.5f) openHand = ep.open[side];
             }
             if (p.dead >= 0) {
                 float k = sstep(0.0f, 0.75f, p.dead);
@@ -1070,21 +746,11 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
             if (p.gliding) rot = {-1.45f * s, 0, 0.1f + 0.04f * std::sin(t * 6 + s)};  // spread wide to hold the wing
             Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
             Rig lower = upper.child({0, -0.21f, 0}, {0, 0, p.gliding ? 0.0f : elbow});
-            if (at.ik && ek > 0) {  // the hand goes to a place on the body
-                float sf = float(s);
-                Vector3 S = Vector3Transform({0, 0.27f, 0.2f * sf}, hipL.base);
-                Vector3 rest = Vector3Transform({0.02f, -0.12f, 0.24f * sf}, hipL.base);
-                Vector3 goal = Vector3Transform({at.hand.x, at.hand.y, at.hand.z * sf}, hipL.base);
-                Matrix um, fm;
-                armIK(S, Vector3Lerp(rest, goal, ek), Vector3Normalize({at.pole.x, at.pole.y, at.pole.z * sf}), um, fm);
-                upper = Rig{MatrixMultiply(um, root.base)};
-                lower = Rig{MatrixMultiply(fm, root.base)};
-            }
             upper.mesh(K.upper, tint, shine);
             shoulderPad(upper, s);
             lower.mesh(K.fore[s > 0 ? 1 : 0], acc, shine);
             if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
-            glove(lower.child({0, -0.165f, 0}, {0, at.ik && ek > 0 ? 0.5f * s : 0.0f, 0}), p.team, fine, openHand);
+            glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, openHand);
         }
         if (emote && p.showGun && !p.gliding)  // the gun slung on the back
             drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.5f, 0.5f, 0.5f), hip.child({-0.27f, 0.2f, 0}, {0.9f, PI / 2, 0}).base), t, 0, p.gunSkin);
@@ -1096,32 +762,13 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
     float headYaw = 0.3f * std::sin(t * 0.23f) * p.idle * (aiming ? 0.3f : 1.0f);
     float headRoll = 0;
     if (emote) {  // the head joins in, and faces the way the body does
-        float hl = emote == EMOTE_SERIOUS ? -0.08f : emote == EMOTE_HAPPY ? 0.12f : emote == EMOTE_LOSS ? -0.3f
-                 : emote == EMOTE_SLEEP ? -0.42f + 0.05f * std::sin(t * 1.4f) : emote == EMOTE_GOODGAME ? 0.1f * std::sin(t * 5) : 0.0f;
-        look = mixf(look, hl + lean * 0.3f, ek);
-        headYaw *= 1 - ek;
-        if (emote == EMOTE_COOL) headRoll = 0.15f * std::sin(t * 5.5f + 0.6f) * ek;
-        if (emote == EMOTE_SERIOUS) headRoll = 0.22f * ek;  // head on one side
-        if (emote == EMOTE_SUS) headRoll = -0.12f * ek;
-        if (emote == EMOTE_MAD) headYaw += 0.08f * std::sin(t * 18) * ek;
-        if (emote == EMOTE_GOOFY) headRoll = 0.3f * std::sin(t * 4.7f) * ek;
-        if (emote == EMOTE_SLEEP) headRoll = 0.18f * ek;
-        if (emote == EMOTE_HANDUP || emote == EMOTE_TSPIN) look = mixf(look, 0.0f, ek);
-        if (emote == EMOTE_SHOCK) look = mixf(look, 0.15f, ek), headYaw += 0.04f * std::sin(t * 37) * ek;
-        if (emote == EMOTE_LOOK) {  // left, right, left again, then straight on
-            float a = pose.emoteAge, turn = 0.95f;
-            float y = a < 0.8f ? turn * sstep(0.0f, 0.5f, a)
-                    : a < 1.7f ? turn * (1 - 2 * sstep(0.8f, 1.4f, a))
-                    : a < 2.7f ? -turn + 2 * turn * sstep(1.7f, 2.3f, a)
-                               : turn * (1 - sstep(2.8f, 3.3f, a));
-            headYaw += y * ek;
-            look = mixf(look, 0.0f, ek);
-        }
-        if (emote == EMOTE_OMG) look = mixf(look, 0.25f, ek), headYaw += 0.15f * std::sin(t * 11) * ek;
+        look = mixf(look, ep.nod + lean * 0.3f, ek);
+        headYaw = mixf(headYaw, ep.turn, ek);
+        headRoll = ep.tilt * ek;
     }
     Rig head = hip.child({0.0f, 0.42f, 0}, {headRoll, headYaw, look});
     head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
-    float faceK = p.face > 0 ? std::clamp(p.faceK, 0.0f, 1.0f) : 0.0f;
+    float faceK = p.face ? std::clamp(p.faceK, 0.0f, 1.0f) : 0.0f;
     if (!fine) faceK = 0;
     auto screen = [&](Color c) {  // a lit face darkens the glass behind it, like a screen
         Color dark{14, 18, 28, 255};
@@ -1130,8 +777,7 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
     };
     if (on(1)) head.mesh(K.visor, screen(p.visor.r == 214 && p.visor.g == 160 ? VISOR_GOLD : p.visor), 1.0f);  // visor (mirror)
     else head.mesh(K.visor, screen({26, 32, 44, 255}), 0.95f);                 // clear glass
-    drawFace(head, p.face, faceK, t);
-    if (fine && emote) emoteExtras(head, emote, ek, t);
+    drawFace(head, p.face, p.faceColor, faceK);
     if (on(32))
         for (int s = -1; s <= 1; s += 2)
             head.ball({0.1045f, 0.092f, 0.062f * s}, {0.005f, 0.019f, 0.019f}, LAMP, {0, 0, -0.35f}, 1);  // lamp lenses

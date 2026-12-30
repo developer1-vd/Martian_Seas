@@ -67,7 +67,11 @@ std::string statsJson(const Stats& s) {
            ",\"gems\":" + std::to_string(s.gems) + ",\"gems_spent\":" + std::to_string(s.gemsSpent) + ",\"rentals\":" + list(s.rentals) +
            ",\"secondary\":" + jsonQuote(s.secondary) + ",\"gunskin\":" + jsonQuote(s.gunskin) +
            ",\"daily_day\":" + std::to_string(s.dailyDay) + ",\"daily_streak\":" + std::to_string(s.dailyStreak) +
-           ",\"shields\":" + std::to_string(s.shields) + ",\"flags\":" + std::to_string(s.flags) + "}";
+           ",\"shields\":" + std::to_string(s.shields) + ",\"flags\":" + std::to_string(s.flags) + ",\"emotes\":" + [&] {
+               std::string out = "[";
+               for (auto& e : s.emotes) out += (out.size() > 1 ? "," : "") + jsonQuote(e);
+               return out + "]";
+           }() + "}";
 }
 
 Stats statsFrom(const Json& j) {
@@ -94,6 +98,7 @@ Stats statsFrom(const Json& j) {
     s.dailyStreak = long(j["daily_streak"].number(-1));
     s.shields = long(j["shields"].number(-1));
     s.flags = long(j["flags"].number(-1));
+    for (auto& n : j["emotes"].arr) if (n.type == Json::String && s.emotes.size() < 8) s.emotes.push_back(n.str);
     return s;
 }
 
@@ -133,13 +138,14 @@ void addStatsTo(Stats& a, const Stats& b) {
     if (b.dailyStreak >= 0) a.dailyStreak = b.dailyStreak;
     if (b.shields >= 0) a.shields = b.shields;
     if (b.flags >= 0) a.flags = b.flags;
+    if (!b.emotes.empty()) a.emotes = b.emotes;
 }
 
 bool statsEmpty(const Stats& s) {
     return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty() &&
            !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty() && s.hidden < 0 &&
            !s.gems && !s.gemsSpent && s.rentals.empty() && s.secondary.empty() && s.gunskin.empty() && s.dailyDay < 0 && s.dailyStreak < 0 &&
-           s.shields < 0 && s.flags < 0;
+           s.shields < 0 && s.flags < 0 && s.emotes.empty();
 }
 
 // ---------------------------------------------------------------------------

@@ -23,7 +23,8 @@ def read(tok, uid):
 def save(tok, uid, change):
     v, ver = read(tok, uid)
     for k, x in change.items():
-        if isinstance(x, list): v[k] = sorted(set(v.get(k, [])) | set(x))
+        if isinstance(x, list) and k != "emotes": v[k] = sorted(set(v.get(k, [])) | set(x))
+        elif isinstance(x, list): v[k] = x
         elif isinstance(x, (int, float)) and k not in ("shields", "daily_day", "daily_streak"): v[k] = v.get(k, 0) + x
         else: v[k] = x
     st, j = req("PUT", "/v2/storage", {"objects": [{"collection": "stats", "key": "profile", "value": json.dumps(v), "version": ver, "permission_read": 1, "permission_write": 1}]}, token=tok)
@@ -73,4 +74,12 @@ check("the daily reward uses the server's streak, not the player's", v["daily_da
 tok4, uid4 = login("developer1xd")
 st, v = save(tok4, uid4, {"coins": 1000000, "owned": ["suit_founder"]})
 check("the owner's account is not limited", v["coins"] >= 1000000 and "suit_founder" in v["owned"])
+tok5, uid5 = login("refund" + run)
+st, v = save(tok5, uid5, {"coins": 250, "matches": 1, "play_seconds": 300})
+st, v = save(tok5, uid5, {"owned": ["emote_happy"]})
+check("the old shop emotes can't be bought any more", "emote_happy" not in v.get("owned", []) and v.get("spent", 0) == 0, f"{v.get('owned')}")
+st, v = save(tok5, uid5, {"owned": ["refund:emotes"], "spent": -500})
+check("the emote refund pays back only what was spent on emotes", "refund:emotes" in v["owned"] and v.get("spent", 0) == 0, f"spent {v.get('spent')}")
+st, v = save(tok5, uid5, {"emotes": ["e,x", "-"] + ["y" * 2000] + ["-"] * 9})
+check("at most eight emotes, none too long", len(v.get("emotes", [])) == 8 and v["emotes"][2] == "-" and v["emotes"][0] == "e,x", f"{len(v.get('emotes', []))}")
 print(f"{sum(results)}/{len(results)} passed")

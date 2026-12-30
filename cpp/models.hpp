@@ -1,4 +1,5 @@
 #pragma once
+#include "emotes.hpp"
 #include <functional>
 // Every model in the game, built in code from cubes, cylinders and spheres.
 // Models face +X with +Y up; pass a base transform to place them.
@@ -44,19 +45,21 @@ struct AstroPose {
     float time = 0;
     float hurt = 0;
     float shield = 0;
-    int emote = 0;         // emote playing (emotes.hpp)
+    const CustomEmote* emote = nullptr;  // emote playing (emotes.hpp)
     float emoteK = 0;      // 0..1: how far the emote has blended in
     float emoteAge = 0;    // seconds since it started
-    int face = 0;          // face lit on the visor (emotes.hpp Face)
+    float crouch = 0;      // 0..1: knees bent (set from the emote)
+    const FaceDots* face = nullptr;  // face lit on the visor (emotes.hpp)
+    Color faceColor{140, 235, 255, 255};
     float faceK = 0;       // 0..1: how bright
     bool fine = true;      // small details (off far away and in the shadow pass)
     int lod = 0;           // body mesh: 0 dense (near), 1 light (far)
 };
 
 void drawAstronaut(const AstroPose& pose, Matrix base);
-// The shapes of a visor face (emotes.hpp Face) as round dots: (u, v) across and up in
-// metres on the glass (+u is the wearer's right), d the dot's width. Time t animates it.
-void faceDots(int face, float t, const std::function<void(float u, float v, float d, Color c)>& dot);
+// A visor face (emotes.hpp) as round dots: (u, v) across and up in metres on the
+// glass (+u is the wearer's right), d the dot's width.
+void faceDots(const FaceDots& f, Color c, const std::function<void(float u, float v, float d, Color c)>& dot);
 void drawGunModel(int gun, Matrix base, float time, float flash = 0, int skin = 0);  // skin: shop.hpp weapon skin number
 void drawDrop(int kind, Matrix base, float time, float fade);  // what a fallen player leaves (DropKind)
 // A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.

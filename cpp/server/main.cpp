@@ -262,7 +262,7 @@ int main(int argc, char** argv) {
                     is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
                     is >> mel >> gren >> swp >> emo >> upg;
                     if (upg == 1) r.input.upgrade = true;
-                    if (emo > 0 && emo < EMOTE_COUNT) r.input.emote = emo;
+                    if (emo > 0 && emo <= kMaxEmotes) r.input.emote = emo;
                     if (swp == 1) r.input.swap = true;
                     if (mel == 1) r.input.melee = true;
                     if (gren == 1) r.input.grenade = true;
@@ -284,6 +284,11 @@ int main(int argc, char** argv) {
                     for (auto* x : {&rg, &rs, &rk}) if (*x == "-") x->clear();
                     w.setCustom(r.conn.playerId, rg, rs, rk);
                     w.setKit(r.conn.playerId, suit, gun, hidden, sec, skin);
+                } else if (line.rfind("EMOTES ", 0) == 0 && r.conn.playerId >= 0) {  // the emotes they made
+                    std::istringstream is(line.substr(7));
+                    std::vector<std::string> list;
+                    for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
+                    w.setEmotes(r.conn.playerId, list);
                 } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                     std::string text = cleanChat(line.substr(4));
                     while (!r.said.empty() && t - r.said.front() > 10) r.said.pop_front();

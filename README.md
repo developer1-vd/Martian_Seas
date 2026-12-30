@@ -452,41 +452,34 @@ gets the Owner Gun: you have it in games you host, not in games you join.
 
 ### Emotes
 
-Hold **H** for the emote wheel, point the mouse at one and let go (or press
-its number while holding H); on a touch screen, tap **Emote** and then one.
-Each emote has a body animation and an expression that lights up on your
-helmet visor, and what it says floats over your head while it plays.
+You make your own emotes. Open the shop's **Emotes** tab: it has eight
+slots, and picking one opens the **Emote maker**. It costs nothing.
 
-**Look both ways before crossing the road** is free for everyone. The rest
-are bought once with MarsCoin in the shop's **Emotes** tab; locked ones show
-greyed out on the wheel with their price.
+- **Poses**: up to four. For each, slide the arms up and out, bend the
+  elbows, open the hands, turn, nod and tilt the head, and lean, sway, twist,
+  crouch or hop. The body moves smoothly from one pose to the next in a loop.
+- **Beat** is how long each pose takes, **Length** how long the emote plays
+  (1 to 10 seconds), **Spin** turns you round while it plays, and **Dancing
+  feet** steps in time.
+- **Draw the face**: click dots on a 15 by 9 grid to light them on your
+  visor (drag to draw, right-click to rub out, **Mirror** copies the left half
+  onto the right). Turn on **Second face** to draw another one that takes
+  turns with the first, for blinking or talking. Pick the face's colour.
+- **Says**: what floats over your head while it plays (up to 40 letters;
+  rude words are blanked out).
 
-| Emote | Price | Visor | Body |
-| --- | --- | --- | --- |
-| Look both ways before crossing the road | free | one eye looking left, right, left | head turns left, right, left |
-| Are you serious right now? | 200 | one flat, half-lidded eye | hands on hips, head tilted |
-| Happy | 150 | one round eye looking up | waves, little bounces |
-| Mad | 150 | one eye under a heavy brow (red) | shakes a fist, steam from the ears |
-| YOU ARE SUSSY | 250 | "SUS!" (red) | points at you, hand on hip |
-| GoodGame :) | 200 | "GG" between two lines | claps, confetti |
-| Cool | 300 | a glowing band with a glint | dances (5 s) |
-| Goofy | 250 | one huge and one tiny rolling eye, tongue out | arms flailing, wobbling |
-| Pointing | 150 | an eye and an arrow | points and sweeps slowly |
-| Good game | 200 | a tick in a ring | thumbs up, nodding |
-| Victory dance | 400 | a spinning star | fists pumping, hopping, twirling |
-| Loss dance | 300 | a big L and a teary eye | slumped, arms dangling, shuffling |
-| Sleeping | 250 | a shut eye, Zs drifting up | head down, limp, breathing |
-| Wave | 150 | a big closed smiling eye | the classic big wave |
-| ... (Hand up) | 200 | a blank stare | one hand stuck straight up, dead still |
-| NO WAY OH MY GOD OH MY GOD | 350 | a huge shaking eye and "!!" | hands on the helmet, jumping about |
-| T-Pose spin | 500 | a dizzy spiral | a T-pose spinning faster and faster (6 s) |
-| Giggle >:) | 250 | a sly arched eye | hand over the mouth, shoulders shaking |
-| Shock | 200 | a wide eye, tiny pupil, spikes | jumps back, arms flung out, trembling |
+The astronaut on the right plays it as you go (**Q** and **E** turn it). Save
+it, and it is on your account.
 
-The camera swings round to the front while yours plays, and your gun goes
-on your back. You can walk during an emote; shooting, melee, a grenade, the
-wingsuit or getting in a vehicle ends it. Bots sometimes emote after a
-knockout.
+In a game hold **H** for the emote wheel, point the mouse at one and let go,
+or press its number (1 to 8) while holding H; on a touch screen, tap **Emote**
+and then one. Everyone in the match sees your emotes exactly as you made them:
+they are sent to the host when you join. You can walk during an emote;
+shooting, melee, a grenade, the wingsuit or getting in a vehicle ends it.
+
+The emotes the shop used to sell are gone. If you bought any, the MarsCoin you
+spent on them are paid back once, the next time you log in (the online server
+checks it).
 
 ### Spawning and going down
 
@@ -831,7 +824,7 @@ is kept.
   you also start with; **Q** swaps to your best pistol and back. Pistols
   (Rover Sidearm, Dust Devil, Olympus Revolver, Flare Pistol) also turn up in
   crates. **Weapon skins** recolour every gun you hold.
-- **Emotes**: every emote but the starter one (see Emotes below).
+- **Emotes**: you make your own, free (see Emotes below).
 - **Maps** (300-700 MarsCoin): Arsia Mons, Medusae Fossae, Elysium
   Planitia, Hebes Chasma, Argyre Basin and South Polar Cap. **Civilization
   maps** (650-900): New Ares City, Olympus Spaceport, Hellas Dome Colony and Old

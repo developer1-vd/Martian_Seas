@@ -25,6 +25,9 @@ struct Stats {
     // streak shields held, and account settings (bit 1: owner plays with normal
     // balances). -1: never set / unchanged.
     long dailyDay = -1, dailyStreak = -1, shields = -1, flags = -1;
+    // The emotes you made (emotes.hpp recipes, slot 1 first, "-" an empty slot).
+    // In a stats change: set when changed (all of them), else empty.
+    std::vector<std::string> emotes;
     long gemBalance() const { return gems - gemsSpent; }
     long balance() const { return coins - spent; }
 };

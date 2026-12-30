@@ -5,6 +5,13 @@ says so when you try to join.
 
 ## Unreleased
 
+**Make your own emotes.** The shop's emotes are gone: the Emotes tab now opens
+an Emote maker with eight slots. Pose the body (up to four poses it moves
+through in a loop), add a spin and dancing feet, draw a face dot by dot on the
+visor (two if you like, for blinking), and write what it says over your head.
+Everyone in your games sees them. What you spent on the old emotes is paid
+back.
+
 **Time paradoxes.** Now and then during a match time goes wrong: everyone
 is rewound 5 seconds, time runs slow or fast, time stops for everyone but one
 person, echoes of everyone's past walk around, or the ancient seas of Mars come

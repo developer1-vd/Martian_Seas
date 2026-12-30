@@ -536,7 +536,36 @@ struct Profile {
         }
         wallet = s;
         walletFor = who();
+        refundOldEmotes();
         return true;
+    }
+    // The emotes that were sold in the shop are gone (players make their own now):
+    // what was spent on them comes back once. The server checks it (martian_seas.lua).
+    long refunded = 0;  // shown once, then 0
+    void refundOldEmotes() {
+        if (wallet.owned.count(kEmoteRefundMark) || pending.owned.count(kEmoteRefundMark)) return;
+        long back = 0;
+        for (const OldEmote& e : kOldEmotes) if (wallet.owned.count(e.id)) back += e.price;
+        if (back <= 0) return;
+        if (!isOwner()) pending.spent -= back;  // the owner's MarsCoin were never taken
+        pending.owned.insert(kEmoteRefundMark);
+        refunded = isOwner() ? 0 : back;
+        save();
+    }
+    // The emotes you made, slot 1 first ("" = empty).
+    std::vector<std::string> emotes() const {
+        const auto& src = !pending.emotes.empty() ? pending.emotes : wallet.emotes;
+        std::vector<std::string> out(kMaxEmotes);
+        for (size_t i = 0; i < src.size() && i < out.size(); ++i) out[i] = src[i] == "-" ? "" : src[i];
+        return out;
+    }
+    void setEmote(int slot, const std::string& recipe) {
+        auto all = emotes();
+        if (slot < 0 || slot >= kMaxEmotes) return;
+        all[size_t(slot)] = recipe;
+        pending.emotes.clear();
+        for (auto& e : all) pending.emotes.push_back(e.empty() ? "-" : e);
+        save();
     }
     bool walletReady() const { return !guest && walletFor == who(); }
     // The owner has unlimited MarsCoin and MarsGems, unless Account settings says not.
@@ -698,17 +727,14 @@ bool chatTyping();
 // The emote wheel: hold H, point the mouse at one and let go (or press its number).
 // On a touch screen the Emote button opens it and a tap picks one.
 struct EmoteWheel {
-    const Profile* prof = nullptr;  // whose emotes: the rest are locked until bought
+    const Profile* prof = nullptr;  // whose emotes: the ones they made
     std::string toast;
     double toastAt = -10;
-    bool owned(int e) const {
-        const ShopItem* it = emoteItem(e);
-        return !it || (prof && prof->owns(it->id));
-    }
-    int play(int e) {  // a locked one only says where to get it
-        if (e <= 0 || owned(e)) return e;
-        const ShopItem* it = emoteItem(e);
-        toast = trf("{0}: buy it in the Shop (Emotes) for {1} MarsCoin", {tr(kEmotes[e].label), std::to_string(it ? it->price : 0)});
+    std::vector<std::string> mine;  // the emotes in the slots (read when the wheel opens)
+    const CustomEmote* at(int e) const { return e >= 1 && size_t(e) <= mine.size() ? emoteFor(mine[size_t(e - 1)]) : nullptr; }
+    int play(int e) {  // an empty slot only says where to make one
+        if (e <= 0 || at(e)) return e;
+        toast = tr("Make your own emotes in the Shop (Emotes)");
         toastAt = GetTime();
         return 0;
     }
@@ -716,34 +742,36 @@ struct EmoteWheel {
     bool byTouch = false;  // opened with the Emote button: stays open until a tap
     int hover = 0;
     Vector2 aim{0, 0};
-    static constexpr float kR = 360, kSlot = 48;
+    static constexpr float kR = 300, kSlot = 62;
 
-    Vector2 centre() const { return {RW() / 2, 540}; }
-    static int numKey(int e) {  // 1-9, 0, - and =
-        return e <= 9 ? KEY_ONE + e - 1 : e == 10 ? KEY_ZERO : e == 11 ? KEY_MINUS : e == 12 ? KEY_EQUAL : KEY_NULL;
+    void opened() {
+        open = true; aim = {0, 0}; hover = 0;
+        mine = prof && !prof->guest ? prof->emotes() : std::vector<std::string>(kMaxEmotes);
     }
+    Vector2 centre() const { return {RW() / 2, 540}; }
     Vector2 slot(int e) const {  // emote 1 at the top, then clockwise
-        float a = -PI / 2 + (e - 1) * (2 * PI / (EMOTE_COUNT - 1));
+        float a = -PI / 2 + (e - 1) * (2 * PI / kMaxEmotes);
         return {centre().x + std::cos(a) * kR, centre().y + std::sin(a) * kR};
     }
     int pick(Vector2 d) const {  // which slot a direction from the centre points at
         if (d.x * d.x + d.y * d.y < 40 * 40) return 0;
         float a = std::atan2(d.y, d.x) + PI / 2;
-        int i = int(std::floor(a / (2 * PI / (EMOTE_COUNT - 1)) + 0.5f));
-        return ((i % (EMOTE_COUNT - 1)) + (EMOTE_COUNT - 1)) % (EMOTE_COUNT - 1) + 1;
+        int i = int(std::floor(a / (2 * PI / kMaxEmotes) + 0.5f));
+        return ((i % kMaxEmotes) + kMaxEmotes) % kMaxEmotes + 1;
     }
     // The emote chosen this frame (0: none).
     int update(bool captured) {
         if (chatTyping()) { open = false; return 0; }
-        if (!open && IsKeyPressed(KEY_H)) { open = true; byTouch = false; aim = {0, 0}; hover = 0; }
+        if (!open && IsKeyPressed(KEY_H)) { opened(); byTouch = false; }
         if (touch::pressed(touch::EMOTE)) {
             if (open) { open = false; return 0; }
-            open = true; byTouch = true; aim = {0, 0}; hover = 0;
+            opened();
+            byTouch = true;
             return 0;
         }
         if (!open) return 0;
-        for (int i = 1; i < EMOTE_COUNT; ++i)
-            if (IsKeyPressed(numKey(i))) { open = false; return play(i); }
+        for (int i = 1; i <= kMaxEmotes; ++i)
+            if (IsKeyPressed(KEY_ONE + i - 1)) { open = false; return play(i); }
         if (IsKeyPressed(KEY_ESCAPE)) { open = false; return 0; }
         if (captured) {
             Vector2 d = lookDelta();
@@ -756,10 +784,10 @@ struct EmoteWheel {
             hover = pick({m.x / K() - c.x, m.y / K() - c.y});
         }
         if (byTouch) {
-            Vector2 at;
-            if (touch::tap(at)) {
+            Vector2 tp;
+            if (touch::tap(tp)) {
                 Vector2 c = centre();
-                int e = std::hypot(at.x - c.x, at.y - c.y) < kR + kSlot ? pick({at.x - c.x, at.y - c.y}) : 0;
+                int e = std::hypot(tp.x - c.x, tp.y - c.y) < kR + kSlot ? pick({tp.x - c.x, tp.y - c.y}) : 0;
                 open = false;
                 return play(e);
             }
@@ -780,34 +808,30 @@ struct EmoteWheel {
         float k = K();
         DrawCircleV({c.x * k, c.y * k}, (kR + kSlot + 26) * k, Color{8, 10, 18, 150});
         DrawRing({c.x * k, c.y * k}, (kR - kSlot - 22) * k, (kR - kSlot - 18) * k, 0, 360, 64, fade(kGold, 0.35f));
-        for (int e = 1; e < EMOTE_COUNT; ++e) {
+        for (int e = 1; e <= kMaxEmotes; ++e) {
             Vector2 s = slot(e);
-            bool on = e == hover, have = owned(e);
+            const CustomEmote* em = at(e);
+            bool on = e == hover;
             DrawCircleV({s.x * k, s.y * k}, kSlot * k, on ? Color{40, 34, 22, 240} : Color{20, 22, 32, 230});
             DrawRing({s.x * k, s.y * k}, (kSlot - (on ? 4 : 2)) * k, kSlot * k, 0, 360, 48, on ? kGold : Color{90, 90, 110, 255});
+            gfx.text(std::to_string(e), s.x - kSlot * 0.62f, s.y - kSlot * 0.8f, 16, kDim, true);
+            if (!em) {
+                gfx.textCentered("+", s.x, s.y - 20, 36, fade(kDim, 0.7f), true);
+                continue;
+            }
             // the face it shows, drawn flat (u is the wearer's right: our left)
-            float sc = on ? 470 : 420, cy = s.y - 6;
-            faceDots(e, t, [&](float u, float v, float d, Color col) {
-                if (!have) col = {110, 110, 125, 160};  // locked: greyed out
+            float sc = on ? 430 : 380, cy = s.y - 8;
+            Color fc{em->color[0], em->color[1], em->color[2], 255};
+            faceDots(em->face[emoteFaceAt(*em, t)], fc, [&](float u, float v, float d, Color col) {
                 DrawCircleV({(s.x - u * sc) * k, (cy - v * sc) * k}, std::max(1.0f, d * sc * 0.5f * k), col);
             });
-            std::string name = tr(kEmotes[e].label);
-            gfx.textCentered(name, s.x, s.y + kSlot * 0.5f, fitSize(name, 20, kSlot * 1.6f, true), on ? kGold : kText, true);
-            static const char* kKeys[] = {"", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="};
-            if (!have) {
-                const ShopItem* it = emoteItem(e);
-                gfx.textCentered(std::to_string(it ? it->price : 0), s.x, s.y - kSlot * 0.82f, 16, Color{240, 196, 70, 255}, true);
-            } else if (e < 13) {
-                gfx.text(kKeys[e], s.x - kSlot * 0.62f, s.y - kSlot * 0.78f, 16, kDim, true);
-            }
+            gfx.textCentered(em->text, s.x, s.y + kSlot * 0.48f, fitSize(em->text, 18, kSlot * 1.7f, true), on ? kGold : kText, true);
         }
-        std::string mid = hover ? tr(kEmotes[hover].name) : tr("Emotes");
-        if (hover && !owned(hover)) {
-            const ShopItem* it = emoteItem(hover);
-            gfx.textCentered(trf("In the Shop: {0} MarsCoin", {std::to_string(it ? it->price : 0)}), c.x, c.y + 26, 20, kDim, true);
-        }
+        const CustomEmote* h = at(hover);
+        std::string mid = h ? h->text : hover ? std::string(tr("Empty")) : std::string(tr("Emotes"));
         float size = fitSize(mid, 34, 2 * (kR - kSlot - 34), true);
         gfx.textCentered(mid, c.x, c.y - size * 0.55f, size, hover ? kGold : kText, true);
+        if (hover && !h) gfx.textCentered(tr("Make one in the Shop (Emotes)"), c.x, c.y + 26, 20, kDim, true);
     }
 };
 EmoteWheel gWheel;
@@ -1056,7 +1080,8 @@ struct Hud {
         const Player* me = findPlayer(w, viewId);
         for (auto& p : w.players) {
             if (!p.alive) continue;
-            bool emoting = p.emote > 0 && p.emote < EMOTE_COUNT && p.emoteT > 0;
+            const CustomEmote* em = p.emote > 0 && p.emoteT > 0 ? emoteFor(p.emoteNow) : nullptr;
+            bool emoting = em && !em->text.empty();
             if (p.id == viewId && !emoting) continue;
             if (p.vehicle >= 0 && size_t(p.vehicle) < w.vehicles.size() && kVehicles[w.vehicles[size_t(p.vehicle)].kind].armored) continue;
             Vector3 head = to3(p.x, p.y, p.z + 1.25f);
@@ -1069,9 +1094,9 @@ struct Hud {
             Vector2 s = GetWorldToScreenEx(head, cam, GetScreenWidth(), GetScreenHeight());
             float size = std::clamp(30 - d * 0.6f, 16.0f, 30.0f);
             if (emoting) {  // what the emote says, in a bubble over the head
-                std::string say = tr(kEmotes[p.emote].name);
+                const std::string& say = em->text;
                 float ss = size * 0.95f, bw = gfx.textWidth(say, ss, true) + 24, by = s.y / K() - size - ss - 26;
-                float a = std::clamp(std::min(kEmotes[p.emote].time - p.emoteT, p.emoteT) / 0.25f, 0.0f, 1.0f);
+                float a = std::clamp(std::min(p.emoteLen - p.emoteT, p.emoteT) / 0.25f, 0.0f, 1.0f);
                 rect(s.x / K() - bw / 2, by, bw, ss + 14, fade({12, 14, 22, 230}, a));
                 frame(s.x / K() - bw / 2, by, bw, ss + 14, fade(kGold, a), 2);
                 gfx.textCentered(say, s.x / K(), by + 6, ss, fade(kText, a), true);
@@ -2081,7 +2106,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         bool battle = mode != Mode::Explore;
         w.setCustom(0, prof.customGun(), prof.customSuit(), prof.customSkin());
         w.setKit(0, prof.kitSuit(), battle ? prof.kitGun() : -1, prof.hidden(), battle ? prof.kitSecondary() : -1, prof.kitSkin());
+        w.setEmotes(0, prof.emotes());
     }
+    if (const char* r = std::getenv("MARTIAN_SEAS_EMOTE_RECIPE")) w.setEmotes(0, {r});  // for screenshots: slot 1
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
@@ -2234,7 +2261,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
                             is >> mel >> gren >> swp >> emo >> upg;  // older clients send none of these
                             if (upg == 1) r.input.upgrade = true;
-                            if (emo > 0 && emo < EMOTE_COUNT) r.input.emote = emo;
+                            if (emo > 0 && emo <= kMaxEmotes) r.input.emote = emo;
                             if (swp == 1) r.input.swap = true;
                             if (mel == 1) r.input.melee = true;
                             if (gren == 1) r.input.grenade = true;
@@ -2257,6 +2284,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             w.setCustom(r.conn.playerId, rg, rs, rk);
                             bool battle = w.mode != Mode::Explore;
                             w.setKit(r.conn.playerId, suit, battle ? gun : -1, hidden, battle ? sec : -1, skin);
+                        } else if (line.rfind("EMOTES ", 0) == 0 && r.conn.playerId >= 0) {  // the emotes they made
+                            std::istringstream is(line.substr(7));
+                            std::vector<std::string> list;
+                            for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
+                            w.setEmotes(r.conn.playerId, list);
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                             std::string text = cleanChat(line.substr(4));
                             double now = GetTime();
@@ -2497,6 +2529,8 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         conn.out += "KIT " + std::to_string(prof.kitSuit()) + " " + std::to_string(prof.kitGun()) + " " + std::to_string(prof.hidden()) +
                     " " + std::to_string(prof.kitSecondary()) + " " + std::to_string(prof.kitSkin());
         for (const std::string& rc : {prof.customGun(), prof.customSuit(), prof.customSkin()}) conn.out += " " + (rc.empty() ? std::string("-") : rc);
+        conn.out += "\nEMOTES";
+        for (const std::string& e : prof.emotes()) conn.out += " " + (e.empty() ? std::string("-") : e);
         conn.out += "\n";
     }
 
@@ -3007,6 +3041,15 @@ long todayNumber() { return long(std::time(nullptr) / 86400); }
 
 void dailyReward(Profile& prof) {
     if (prof.guest) return;
+    struct Refund {  // after the reward: the old emotes paid back
+        Profile& p;
+        ~Refund() {
+            if (p.refunded <= 0) return;
+            Menu::tell(trf("The shop's emotes are gone: now you make your own (Shop > Emotes). You got back the {0} MarsCoin you spent on them.",
+                           {std::to_string(p.refunded)}));
+            p.refunded = 0;
+        }
+    } refund{prof};
     if (!prof.walletReady()) {
         std::string err;
         if (!prof.loadWallet(err)) return;  // the server is down: try again later
@@ -3372,6 +3415,330 @@ std::string workshopMaker(Profile& prof, int kind) {
     return "";
 }
 
+// The Emote maker (Shop > Emotes): up to four poses the body moves through, a
+// face drawn dot by dot on the visor, and what it says. Saved in a slot on your
+// account. Free: making emotes is the point.
+// A 3D astronaut doing the emote, drawn in `box` (1080p UI units).
+static void emotePreview(const CustomEmote& em, float age, float viewYaw, Rectangle box, const Profile& prof) {
+    const float d = 6.6f, fovy = 32;
+    float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+    // keep the astronaut in the middle of the box: the camera looks beside it
+    float cx = (box.x + box.width / 2) / RW() * 2 - 1, cy = 1 - (box.y + box.height / 2) / 1080 * 2;
+    float th = std::tan(fovy * DEG2RAD / 2);
+    float a = PI / 2 + viewYaw;  // the camera's side of the astronaut (grid angle)
+    Vector3 at = to3(0, 0, 0.82f);
+    Vector3 eye = Vector3Add(at, to3(std::cos(a) * d, std::sin(a) * d, 0.8f));
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Vector3 shift = Vector3Add(Vector3Scale(right, -cx * th * aspect * d), Vector3Scale(up, -cy * th * d));
+    Camera3D cam{};
+    cam.position = Vector3Add(eye, shift);
+    cam.target = Vector3Add(at, shift);
+    cam.up = {0, 1, 0};
+    cam.fovy = fovy;
+    cam.projection = CAMERA_PERSPECTIVE;
+    SceneLight L;
+    L.fogDensity = 0.004f;
+    L.sunDir = Vector3Normalize(Vector3Subtract(Vector3Zero(), Vector3Add(eye, {2, 4, 0})));
+    gfx.beginScene(BLACK);
+    BeginMode3D(cam);
+    gfx.applyLight(L, cam.position);
+    gfx.drawSky(cam.position, L);
+    gfx.draw(gfx.cylinder, MatrixMultiply(MatrixScale(1.1f, 0.05f, 1.1f), MatrixTranslate(0, -0.05f, 0)), {150, 84, 58, 255}, 0, 0.1f);
+    AstroPose pose;
+    pose.time = float(GetTime());
+    pose.showGun = false;
+    const ShopItem* suit = shopItem(prof.skin());
+    if (!suit)
+        if (const AddonItem* ad = addonItem(prof.skin())) suit = &ad->item;
+    if (!prof.guest && suit && suit->kind == SHOP_SUIT) {
+        pose.suit = {suit->r, suit->g, suit->b, 255};
+        pose.suitShine = suit->shine;
+        pose.style = suit->style;
+        pose.accent = {suit->ar, suit->ag, suit->ab, suit->aa};
+        pose.visor = {suit->vr, suit->vg, suit->vb, 255};
+        pose.hidden = prof.hidden();
+    }
+    pose.emote = &em;
+    pose.emoteAge = age;
+    pose.emoteK = 1;
+    pose.face = &em.face[emoteFaceAt(em, age)];
+    pose.faceColor = {em.color[0], em.color[1], em.color[2], 255};
+    pose.faceK = 1;
+    drawAstronaut(pose, place(0, 0, 0, a));  // facing the camera
+    EndMode3D();
+    gfx.endScene();
+}
+
+void emoteMaker(Profile& prof, int slot) {
+    CustomEmote em;
+    if (!decodeEmote(prof.emotes()[size_t(slot)], em)) {
+        em = CustomEmote();
+        em.text = trf("Emote {0}", {std::to_string(slot + 1)});
+        // a smile to start from
+        for (int x : {4, 10}) for (int y : {2, 3}) em.face[0].set(size_t(y * kFaceW + x));
+        for (int x = 4; x <= 10; ++x) em.face[0].set(size_t((x == 4 || x == 10 ? 5 : 6) * kFaceW + x));
+        em.face[1] = em.face[0];
+    }
+    int pose = 0, frameNow = 0, colorIdx = -1, sel = 0, paint = -1;
+    float viewYaw = 0;
+    double t0 = GetTime();
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    // the pose's rows: a slider (f, or an arm field 0..5) or an open hand (6, 7)
+    struct Slider { const char* name; float lo, hi; float EmotePose::*f; int arm; const char* left; const char* right; };
+    static const Slider kPoseRows[] = {
+        {"Left arm up", 0, 3.1f, nullptr, 0, "down", "up"},
+        {"Right arm up", 0, 3.1f, nullptr, 1, "down", "up"},
+        {"Left arm out", 0, 1.6f, nullptr, 2, "in", "out"},
+        {"Right arm out", 0, 1.6f, nullptr, 3, "in", "out"},
+        {"Left elbow", 0, 2.4f, nullptr, 4, "straight", "bent"},
+        {"Right elbow", 0, 2.4f, nullptr, 5, "straight", "bent"},
+        {"Left hand open", 0, 1, nullptr, 6, "", ""},
+        {"Right hand open", 0, 1, nullptr, 7, "", ""},
+        {"Head turn", -1, 1, &EmotePose::turn, -1, "left", "right"},
+        {"Head nod", -0.6f, 0.6f, &EmotePose::nod, -1, "down", "up"},
+        {"Head tilt", -0.4f, 0.4f, &EmotePose::tilt, -1, "left", "right"},
+        {"Lean", -0.5f, 0.6f, &EmotePose::lean, -1, "back", "forward"},
+        {"Sway", -0.35f, 0.35f, &EmotePose::sway, -1, "left", "right"},
+        {"Twist", -0.6f, 0.6f, &EmotePose::twist, -1, "left", "right"},
+        {"Crouch", 0, 1, &EmotePose::crouch, -1, "stand", "low"},
+        {"Hop", 0, 0.5f, &EmotePose::hop, -1, "ground", "high"},
+    };
+    const int kPoseN = int(sizeof kPoseRows / sizeof kPoseRows[0]);
+    static const char* kMain[] = {"Says", "Length", "Beat", "Spin", "Dancing feet", "Face colour", "Second face", "Pose", "Add a pose",
+                                  "Remove this pose", "Save", "Delete"};
+    const int kMainN = int(sizeof kMain / sizeof kMain[0]), total = kMainN + kPoseN;
+    auto poseValue = [&](EmotePose& p, int r) -> float* {
+        const Slider& s = kPoseRows[r];
+        if (s.f) return &(p.*(s.f));
+        switch (s.arm) {
+            case 0: return &p.raise[0];
+            case 1: return &p.raise[1];
+            case 2: return &p.out[0];
+            case 3: return &p.out[1];
+            case 4: return &p.bend[0];
+            case 5: return &p.bend[1];
+        }
+        return nullptr;
+    };
+    auto setColor = [&](int step) {
+        colorIdx = ((colorIdx + step) % kPaletteSize + kPaletteSize) % kPaletteSize;
+        em.color[0] = kPalette[colorIdx].c.r, em.color[1] = kPalette[colorIdx].c.g, em.color[2] = kPalette[colorIdx].c.b;
+    };
+    const Color kGreen{120, 220, 120, 255};
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        pose = std::clamp(pose, 0, int(em.poses.size()) - 1);
+        if (!em.twoFaces) frameNow = 0;
+        EmotePose& P = em.poses[size_t(pose)];
+        int dir = (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) - (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A));
+        bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE);
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(total - 1, sel + 1);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
+        if (IsKeyDown(KEY_Q)) viewYaw -= GetFrameTime() * 1.5f;
+        if (IsKeyDown(KEY_E)) viewYaw += GetFrameTime() * 1.5f;
+        if (dir) {
+            if (sel < kMainN) {
+                std::string r = kMain[sel];
+                if (r == "Length") em.length = std::clamp(em.length + dir * 0.5f, 1.0f, 10.0f);
+                else if (r == "Beat") em.beat = std::clamp(em.beat + dir * 0.05f, 0.1f, 2.0f);
+                else if (r == "Spin") em.spin = std::clamp(std::round((em.spin + dir * 0.25f) * 4) / 4, -2.0f, 2.0f);
+                else if (r == "Dancing feet") em.dance = !em.dance;
+                else if (r == "Second face") em.twoFaces = !em.twoFaces;
+                else if (r == "Face colour") setColor(dir);
+                else if (r == "Pose") pose = std::clamp(pose + dir, 0, int(em.poses.size()) - 1);
+            } else {
+                int r = sel - kMainN;
+                if (float* v = poseValue(P, r)) *v = std::clamp(*v + dir * (kPoseRows[r].hi - kPoseRows[r].lo) * 0.1f, kPoseRows[r].lo, kPoseRows[r].hi);
+                else P.open[kPoseRows[r].arm - 6] = !P.open[kPoseRows[r].arm - 6];
+            }
+        }
+
+        // --- draw ---
+        const float colA = 60, colB = 610, wA = 520, wB = 560, top = 200, rhA = 56, rhB = 44;
+        const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
+        Rectangle prevBox{pxL, top - 30, pw, 440};
+        float age = float(std::fmod(GetTime() - t0, double(em.length)));
+        emotePreview(em, age, viewYaw, prevBox, prof);
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        rect(0, 0, pxL - 10, 1080, {5, 3, 8, 215});
+        rect(pxL - 10, 0, RW(), prevBox.y - 10, {5, 3, 8, 215});
+        rect(pxL - 10, prevBox.y + prevBox.height + 10, RW(), 1080, {5, 3, 8, 215});
+        gfx.text(tr("EMOTE MAKER"), colA, 70, 50, kGold, true);
+        gfx.text(trf("Slot {0}: in a game hold H and pick it, or press {0}", {std::to_string(slot + 1)}), colA, 132, 22, kDim);
+        frame(prevBox.x, prevBox.y, prevBox.width, prevBox.height, {70, 60, 70, 255}, 1.5f);
+        gfx.text(tr("Q and E: turn it"), prevBox.x + 16, prevBox.y + prevBox.height - 32, 18, kDim);
+        {  // the bubble it shows over your head
+            float bw = gfx.textWidth(em.text, 26, true) + 30;
+            rect(prevBox.x + pw / 2 - bw / 2, prevBox.y + 16, bw, 42, {12, 14, 22, 230});
+            frame(prevBox.x + pw / 2 - bw / 2, prevBox.y + 16, bw, 42, kGold, 2);
+            gfx.textCentered(em.text, prevBox.x + pw / 2, prevBox.y + 24, 26, kText, true);
+        }
+        bool down = IsMouseButtonDown(MOUSE_BUTTON_LEFT), pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        for (int i = 0; i < total; ++i) {
+            Rectangle b = i < kMainN ? Rectangle{colA, top + i * (rhA + 8), wA, rhA} : Rectangle{colB, top + (i - kMainN) * (rhB + 6), wB, rhB};
+            bool on = i == sel, hover = mouseIn(b.x, b.y, b.width, b.height);
+            if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
+            if (hover && pressed) { sel = i; act = true; }
+            rect(b.x, b.y, b.width, b.height, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(b.x, b.y, b.width, b.height, on ? kGold : Color{70, 60, 70, 255}, on ? 2.5f : 1.2f);
+            float fs = i < kMainN ? 22 : 19, ty = b.y + (b.height - fs) / 2 - 2;
+            Rectangle br{b.x + b.width * 0.5f, b.y + b.height / 2 - 3, b.width * 0.44f, 6};
+            auto bar = [&](float v, float lo, float hi, const char* l, const char* r) {
+                if (hover && down && m.x >= br.x - 14) v = lo + std::clamp((m.x - br.x) / br.width, 0.0f, 1.0f) * (hi - lo);  // drag the knob
+                rect(br.x, br.y, br.width, br.height, {255, 255, 255, 40});
+                if (lo < 0) rect(br.x + br.width * (-lo / (hi - lo)) - 1, br.y - 6, 2, 18, {255, 255, 255, 70});
+                DrawCircleV({(br.x + br.width * (v - lo) / (hi - lo)) * K(), (br.y + 3) * K()}, 9 * K(), on ? kGold : kText);
+                if (l[0]) gfx.text(tr(l), br.x, br.y + 9, 13, kDim);
+                if (r[0]) gfx.text(tr(r), br.x + br.width - gfx.textWidth(tr(r), 13), br.y + 9, 13, kDim);
+                return v;
+            };
+            auto toggle = [&](bool v) {
+                float sx = b.x + b.width - 80, sy = b.y + b.height / 2 - 14;
+                DrawRectangleRounded({sx * K(), sy * K(), 60 * K(), 28 * K()}, 1, 12, v ? Color{70, 160, 80, 255} : Color{60, 56, 64, 255});
+                DrawCircleV({(sx + (v ? 46 : 14)) * K(), (sy + 14) * K()}, 11 * K(), {240, 240, 240, 255});
+            };
+            if (i >= kMainN) {
+                int r = i - kMainN;
+                gfx.text(tr(kPoseRows[r].name), b.x + 16, ty, fs, kDim, true);
+                if (float* v = poseValue(P, r)) *v = bar(*v, kPoseRows[r].lo, kPoseRows[r].hi, kPoseRows[r].left, kPoseRows[r].right);
+                else toggle(P.open[kPoseRows[r].arm - 6]);
+                continue;
+            }
+            std::string r = kMain[i];
+            if (r == "Add a pose" || r == "Remove this pose" || r == "Save" || r == "Delete") {
+                bool off = (r == "Add a pose" && int(em.poses.size()) >= kMaxPoses) || (r == "Remove this pose" && em.poses.size() <= 1);
+                Color lc = r == "Delete" ? Color{230, 120, 100, 255} : r == "Save" ? kGreen : kText;
+                gfx.textCentered(tr(r.c_str()), b.x + b.width / 2, ty, fs, off ? fade(kDim, 0.5f) : on ? kGold : lc, true);
+                continue;
+            }
+            gfx.text(tr(r.c_str()), b.x + 18, ty, fs, kDim, true);
+            char buf[32];
+            float vx = b.x + b.width * 0.3f;
+            if (r == "Says") gfx.text(em.text, vx, ty, fitSize(em.text, fs, b.width * 0.66f, true), kText, true);
+            else if (r == "Length") {
+                em.length = std::round(bar(em.length, 1, 10, "1 s", "10 s") * 2) / 2;
+                std::snprintf(buf, sizeof buf, "%.1f s", em.length);
+                gfx.text(buf, vx, ty, fs, kText, true);
+            } else if (r == "Beat") {
+                em.beat = std::round(bar(em.beat, 0.1f, 2, "fast", "slow") * 20) / 20;
+                std::snprintf(buf, sizeof buf, "%.2f s", em.beat);
+                gfx.text(buf, vx, ty, fs, kText, true);
+            } else if (r == "Spin") {
+                em.spin = std::round(bar(em.spin, -2, 2, "left", "right") * 4) / 4;
+                std::snprintf(buf, sizeof buf, "%+.2f", em.spin);
+                gfx.text(buf, vx, ty, fs, kText, true);
+            } else if (r == "Dancing feet") toggle(em.dance);
+            else if (r == "Second face") toggle(em.twoFaces);
+            else if (r == "Face colour") {
+                rect(br.x, b.y + 12, b.height - 24, b.height - 24, {em.color[0], em.color[1], em.color[2], 255});
+                frame(br.x, b.y + 12, b.height - 24, b.height - 24, {255, 255, 255, 120}, 1.5f);
+                gfx.text("<   >", b.x + b.width - 90, ty, fs, on ? kGold : kDim, true);
+            } else if (r == "Pose") {
+                for (int k = 0; k < int(em.poses.size()); ++k) {
+                    float bx = br.x + k * 54;
+                    bool cur = k == pose;
+                    if (mouseIn(bx, b.y + 8, 46, b.height - 16) && pressed) { pose = k; act = false; }
+                    rect(bx, b.y + 8, 46, b.height - 16, cur ? Color{255, 210, 90, 220} : Color{30, 26, 34, 230});
+                    gfx.textCentered(std::to_string(k + 1), bx + 23, ty, fs, cur ? Color{20, 14, 10, 255} : kText, true);
+                }
+            }
+        }
+        gfx.text(trf("Pose {0} of {1}: the body moves through them in a loop", {std::to_string(pose + 1), std::to_string(em.poses.size())}),
+                 colB, top - 34, 20, kGold, true);
+
+        // the face: click dots to light them, drag to draw (the right button rubs out)
+        const float cell = std::min(32.0f, (pw - 40) / kFaceW), gx = pxL + (pw - cell * kFaceW) / 2, gy = prevBox.y + prevBox.height + 76;
+        gfx.text(tr("Draw the face"), pxL, gy - 54, 26, kText, true);
+        if (em.twoFaces)
+            for (int k = 0; k < 2; ++k) {
+                float bx = pxL + pw - 300 + k * 150;
+                bool cur = k == frameNow;
+                if (mouseIn(bx, gy - 58, 140, 38) && pressed) frameNow = k;
+                rect(bx, gy - 58, 140, 38, cur ? Color{255, 210, 90, 220} : Color{30, 26, 34, 230});
+                gfx.textCentered(trf("Face {0}", {std::to_string(k + 1)}), bx + 70, gy - 52, 20, cur ? Color{20, 14, 10, 255} : kText, true);
+            }
+        FaceDots& F = em.face[frameNow];
+        Color fc{em.color[0], em.color[1], em.color[2], 255};
+        rect(gx - 10, gy - 10, cell * kFaceW + 20, cell * kFaceH + 20, {8, 10, 18, 240});
+        int mx = int(std::floor((m.x - gx) / cell)), my = int(std::floor((m.y - gy) / cell));
+        bool inGrid = mx >= 0 && mx < kFaceW && my >= 0 && my < kFaceH;
+        bool rightPressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+        if (inGrid && (pressed || rightPressed)) paint = rightPressed ? 0 : !F.test(size_t(my * kFaceW + mx));
+        if (!down && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) paint = -1;
+        if (inGrid && paint >= 0) F.set(size_t(my * kFaceW + mx), paint == 1);
+        for (int y = 0; y < kFaceH; ++y)
+            for (int x = 0; x < kFaceW; ++x) {
+                Vector2 c{(gx + (x + 0.5f) * cell) * K(), (gy + (y + 0.5f) * cell) * K()};
+                bool lit = F.test(size_t(y * kFaceW + x));
+                DrawCircleV(c, cell * (lit ? 0.4f : 0.16f) * K(), lit ? fc : Color{50, 54, 70, 255});
+                if (inGrid && x == mx && y == my) DrawCircleLinesV(c, cell * 0.46f * K(), kGold);
+            }
+        float bx = gx, by = gy + cell * kFaceH + 24;
+        auto small = [&](const std::string& label, float w) {
+            bool h = mouseIn(bx, by, w, 40);
+            rect(bx, by, w, 40, h ? Color{40, 30, 26, 235} : Color{20, 16, 24, 220});
+            frame(bx, by, w, 40, h ? kGold : Color{70, 60, 70, 255}, 1.2f);
+            gfx.textCentered(label, bx + w / 2, by + 9, 20, kText, true);
+            bx += w + 12;
+            return h && pressed;
+        };
+        if (small(tr("Clear"), 110)) F.reset();
+        if (small(tr("Mirror"), 110))  // the left half copied onto the right
+            for (int y = 0; y < kFaceH; ++y)
+                for (int x = 0; x < kFaceW / 2; ++x) F.set(size_t(y * kFaceW + kFaceW - 1 - x), F.test(size_t(y * kFaceW + x)));
+        if (em.twoFaces && small(tr("Copy the other face"), 240)) F = em.face[1 - frameNow];
+
+        gfx.text(tr("Up and down to choose, left and right to change, Esc to leave"), colA, 1080 - 54, 20, kDim);
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 28, true) + 60;
+            rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 220});
+            gfx.textCentered(note, RW() / 2, 1080 - 136, 28, kGold, true);
+        }
+        EndDrawing();
+        if (!act || sel >= kMainN) continue;
+        std::string r = kMain[sel];
+        if (r == "Says") {
+            std::string v = em.text;
+            if (Menu::ask(tr("What it says over your head"), v, false, 40)) em.text = censorText(v);
+            EnableCursor();
+            freshFrame();
+        } else if (r == "Dancing feet") em.dance = !em.dance;
+        else if (r == "Second face") em.twoFaces = !em.twoFaces;
+        else if (r == "Face colour") setColor(1);
+        else if (r == "Pose") {
+            if (dir == 0 && !pressed) pose = (pose + 1) % int(em.poses.size());
+        } else if (r == "Add a pose") {
+            if (int(em.poses.size()) >= kMaxPoses) tell(trf("Up to {0} poses", {std::to_string(kMaxPoses)}));
+            else {
+                em.poses.insert(em.poses.begin() + pose + 1, em.poses[size_t(pose)]);
+                ++pose;
+            }
+        } else if (r == "Remove this pose") {
+            if (em.poses.size() > 1) em.poses.erase(em.poses.begin() + pose);
+        } else if (r == "Save") {
+            if (prof.guest) { tell(tr("Log in to keep emotes.")); continue; }
+            std::string recipe = encodeEmote(em);
+            CustomEmote back;
+            if (!decodeEmote(recipe, back)) { tell(tr("Could not save it.")); continue; }
+            prof.setEmote(slot, recipe);
+            return;
+        } else if (r == "Delete") {
+            prof.setEmote(slot, "");
+            return;
+        }
+    }
+}
+
 void shopMenu(Profile& prof) {
     if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
     if (!prof.walletReady()) {
@@ -3399,6 +3766,7 @@ void shopMenu(Profile& prof) {
     freshFrame();
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
+    if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
         int k = std::atoi(m);
         workshopMaker(prof, k == 1 ? SHOP_SUIT : k == 2 ? SHOP_GUNSKIN : SHOP_WEAPON);
@@ -3417,12 +3785,14 @@ void shopMenu(Profile& prof) {
             for (int i = 0; i < kSuitPartCount; ++i) items.push_back(i);
         } else if (tab == TAB_EXTRAS) {
             items.push_back(0);  // the streak shield
+        } else if (tab == TAB_EMOTES) {
+            for (int i = 0; i < kMaxEmotes; ++i) items.push_back(i);  // your emote slots
         } else if (tab == TAB_WORKSHOP) {
             for (int i = 0; i < 4; ++i) items.push_back(i);  // make a gun, a suit, a skin; the add-on packs
             for (size_t i = 0; i < addonItems().size(); ++i)
                 if (addonItems()[i]->workshop) items.push_back(kAddonBase + int(i));  // what you made
         } else {
-            if (tab != TAB_MAPS) items.push_back(-1);  // maps have no default card (for emotes it is the free one)
+            if (tab != TAB_MAPS) items.push_back(-1);  // maps have no default card
             for (int i = 0; i < kShopCount; ++i) if (kShop[i].kind == kindOf[tab]) items.push_back(i);
             for (size_t i = 0; i < addonItems().size(); ++i)
                 if (addonItems()[i]->item.kind == kindOf[tab]) items.push_back(kAddonBase + int(i));
@@ -3494,6 +3864,7 @@ void shopMenu(Profile& prof) {
             return tab != TAB_WORKSHOP ? id == wearing : !id.empty() && (id == prof.skin() || id == prof.weapon() || id == prof.secondary() || id == prof.gunskin());
         };
         std::string hint;
+        std::vector<std::string> mine = tab == TAB_EMOTES ? prof.emotes() : std::vector<std::string>();  // the emote slots
         for (int i = 0; i < n; ++i) {
             int row = i / cols - scrollRow;
             if (row < 0 || row >= shownRows) continue;
@@ -3590,37 +3961,31 @@ void shopMenu(Profile& prof) {
                 }
                 continue;
             }
-            if (tab == TAB_EMOTES) {  // an emote: buy it once, then it is on your wheel (hold H)
-                const ShopItem* m = itemAt(items[size_t(i)]);
-                int e = m && m->kind == SHOP_EMOTE ? std::clamp(m->gun, 0, EMOTE_COUNT - 1) : EMOTE_LOOK;
-                bool have = !m || prof.owns(m->id);
-                frame(x, y, cwd, ch, onSel ? kGold : have ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
-                std::string name = tr(kEmotes[e].label);
-                gfx.text(name, x + 18, y + 14, fitSize(name, 24, cwd - 36, true), kText, true);
-                float fx = x + 70, fy = y + 106, sc = 560;
-                DrawCircleV({fx * K(), fy * K()}, 52 * K(), {16, 20, 30, 255});
-                faceDots(e, float(GetTime()), [&](float u, float v, float d, Color col) {
-                    DrawCircleV({(fx - u * sc) * K(), (fy - v * sc) * K()}, std::max(1.0f, d * sc * 0.5f * K()), col);
-                });
-                float tx2 = x + 132;
-                if (!m) gfx.text(tr("FREE"), tx2, y + 70, 20, kGreen, true);
-                else if (have) gfx.text(tr("OWNED"), tx2, y + 70, 20, kGreen, true);
-                else {
-                    coinIcon(tx2 + 10, y + 84, 11);
-                    gfx.text(std::to_string(m->price), tx2 + 26, y + 70, 26, prof.coins() >= m->price ? kGold : Color{200, 90, 80, 255}, true);
+            if (tab == TAB_EMOTES) {  // an emote slot: make your own (hold H in a game to use them)
+                int slot = items[size_t(i)];
+                const CustomEmote* em = emoteFor(mine[size_t(slot)]);
+                frame(x, y, cwd, ch, onSel ? kGold : em ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                gfx.text(std::to_string(slot + 1), x + 14, y + 10, 20, kDim, true);
+                if (em) {
+                    gfx.textCentered(em->text, x + cwd / 2, y + 14, fitSize(em->text, 22, cwd - 60, true), kText, true);
+                    float fx = x + cwd / 2, fy = y + 108, sc = 600;
+                    DrawCircleV({fx * K(), fy * K()}, 58 * K(), {16, 20, 30, 255});
+                    faceDots(em->face[emoteFaceAt(*em, float(GetTime()))], {em->color[0], em->color[1], em->color[2], 255},
+                             [&](float u, float v, float d, Color col) {
+                                 DrawCircleV({(fx - u * sc) * K(), (fy - v * sc) * K()}, std::max(1.0f, d * sc * 0.5f * K()), col);
+                             });
+                } else {
+                    gfx.textCentered("+", x + cwd / 2, y + 56, 64, fade(kDim, 0.7f), true);
+                    gfx.textCentered(tr("Empty"), x + cwd / 2, y + ch - 46, 20, kDim, true);
                 }
                 if (onSel) {
-                    std::string says = tr(kEmotes[e].name);
-                    hint = have ? says : trf("Enter: buy for {0} MarsCoin", {std::to_string(m->price)}) + "  -  " + says;
-                    if (act && !have) {
-                        if (prof.guest) tell(tr("Log in to buy emotes."));
-                        else if (prof.coins() < m->price) tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(m->price - prof.coins())}));
-                        else {
-                            if (!prof.unlimited()) prof.pending.spent += m->price;
-                            prof.pending.owned.insert(m->id);
-                            prof.save();
-                            tell(trf("Bought {0}! Hold H in a game to use it.", {name}));
-                        }
+                    hint = em ? tr("Enter: change it") : tr("Enter: make an emote");
+                    if (act) {
+                        emoteMaker(prof, slot);
+                        mine = prof.emotes();
+                        EnableCursor();
+                        freshFrame();
+                        gBack->start = true;
                     }
                 }
                 continue;
@@ -3795,6 +4160,7 @@ void shopMenu(Profile& prof) {
         }
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
+                 : tab == TAB_EMOTES ? tr("Make your own emotes: poses, a face you draw, and what it says. Everyone in your games sees them.")
                  : tab == TAB_WORKSHOP ? tr("Make your own, or put add-on packs in the addons folder. Friends in your games see them too.")
                                      : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),
                  90, 1080 - 80, 22, kDim);

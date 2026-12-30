@@ -40,6 +40,17 @@ local SHIELD_PRICE, MAX_SHIELDS = 50, 3
 local WORKSHOP_MIN, ADDON_MIN = 200, 50   -- the least a Workshop item or an add-on pack item costs
 local DAY = 86400
 
+-- The emotes the shop used to sell (players make their own now): what was
+-- spent on them is paid back once, when the game adds this mark to "owned".
+-- (Keep in step with kOldEmotes in cpp/emotes.hpp.)
+local REFUND_MARK = "refund:emotes"
+local OLD_EMOTES = {
+  emote_serious = 200, emote_happy = 150, emote_mad = 150, emote_sus = 250, emote_gg = 200,
+  emote_cool = 300, emote_goofy = 250, emote_point = 150, emote_goodgame = 200, emote_victory = 400,
+  emote_loss = 300, emote_sleep = 250, emote_wave = 150, emote_handup = 200, emote_omg = 350,
+  emote_tspin = 500, emote_giggle = 250, emote_shock = 200,
+}
+
 local function owner_name(context)
   local env = context and context.env or {}
   return string.lower(env["owner"] or "developer1xd")
@@ -169,6 +180,12 @@ local function check(old, new, bank, t)
   -- what was bought: each new item at its price, shields at 50, one-day items a MarsGem each
   local owned = set_of(old.owned)
   local spent0, gspent0 = num(old.spent), num(old.gems_spent)
+  if set_of(new.owned)[REFUND_MARK] and not owned[REFUND_MARK] then
+    local back = 0
+    for id in pairs(owned) do back = back + (OLD_EMOTES[id] or 0) end
+    spent0 = math.max(0, spent0 - back)
+    owned[REFUND_MARK] = true
+  end
   local want_spent = math.max(spent0, num(new.spent))
   local need = 0
   local buys = {}
@@ -206,6 +223,18 @@ local function check(old, new, bank, t)
   for _, b in ipairs(buys) do owned[b.id] = true end
   out.owned = list_of(owned)
   out.spent = spent
+
+  -- the emotes they made: eight short recipes at most
+  if type(new.emotes) == "table" then
+    local e = {}
+    for i, r in ipairs(new.emotes) do
+      if i > 8 then break end
+      e[i] = (type(r) == "string" and #r <= 600) and r or "-"
+    end
+    out.emotes = e
+  else
+    out.emotes = old.emotes
+  end
   out.shields = shields_now + bought_shields
 
   local rentals = set_of(old.rentals)

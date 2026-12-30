@@ -133,7 +133,7 @@ struct Input {
     bool melee = false;    // pressed: punch with the gun butt
     bool grenade = false;  // pressed: throw a grenade
     bool swap = false;     // pressed: to your secondary (pistol) and back
-    int emote = 0;         // pressed: play this emote (emotes.hpp)
+    int emote = 0;         // pressed: play the emote in this slot, 1 to kMaxEmotes (emotes.hpp)
     bool upgrade = false;  // pressed: spend oil on a weapon upgrade (Survival)
 };
 
@@ -172,8 +172,11 @@ struct Player {
     int level = 0;         // Gun Game: place on the gun ladder
     float hillTime = 0;    // King of the Hill: seconds held
     float regenT = 0;      // health comes back: +1 every 5 seconds
-    int emote = 0;         // the emote playing (emotes.hpp), while emoteT > 0
+    int emote = 0;         // the slot of the emote playing (1 to kMaxEmotes), while emoteT > 0
     float emoteT = 0;      // seconds of it left
+    float emoteLen = 0;    // how long it plays in all
+    std::string emoteNow;  // its recipe (emotes.hpp), for drawing it
+    std::string emotes[kMaxEmotes];  // the emotes this person made (recipes; "" = an empty slot)
     float oil = 0;         // Survival: oil carried
     int up = 0;            // Survival: weapon upgrade level
 
@@ -372,6 +375,8 @@ public:
     // call setCustom first with the recipes.
     void setKit(int id, int suit, int gun, int hidden = 0, int secondary = -1, int gunSkin = 0);
     void setCustom(int id, const std::string& gun, const std::string& suit, const std::string& skin);
+    // The emotes a player made (recipes, slot 1 first; broken ones are left out).
+    void setEmotes(int id, const std::vector<std::string>& recipes);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);

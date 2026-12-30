@@ -858,14 +858,16 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
-        if (p.alive && p.emote > 0 && p.emote < EMOTE_COUNT && p.emoteT > 0) {
-            float age = kEmotes[p.emote].time - p.emoteT;
-            pose.emote = p.emote;
-            pose.emoteAge = age;
-            pose.emoteK = std::clamp(std::min(age, p.emoteT) / 0.3f, 0.0f, 1.0f);
-            pose.face = p.emote;
-            pose.faceK = std::clamp(std::min(age, p.emoteT) / 0.2f, 0.0f, 1.0f);
-        }
+        if (p.alive && p.emote > 0 && p.emoteT > 0)
+            if (const CustomEmote* e = emoteFor(p.emoteNow)) {
+                float age = std::max(0.0f, p.emoteLen - p.emoteT);
+                pose.emote = e;
+                pose.emoteAge = age;
+                pose.emoteK = std::clamp(std::min(age, p.emoteT) / 0.3f, 0.0f, 1.0f);
+                pose.face = &e->face[emoteFaceAt(*e, age)];
+                pose.faceColor = {e->color[0], e->color[1], e->color[2], 255};
+                pose.faceK = std::clamp(std::min(age, p.emoteT) / 0.2f, 0.0f, 1.0f);
+            }
         float px = p.alive ? p.x : an.deadX, py = p.alive ? p.y : an.deadY, pz = p.alive ? p.z : an.deadZ, pa = p.alive ? p.a : an.deadA;
         if (pose.air < 0.5f) {  // feet follow the slope underfoot
             float c = std::cos(pa) * 0.25f, s = std::sin(pa) * 0.25f;
