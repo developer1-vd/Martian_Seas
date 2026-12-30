@@ -113,14 +113,19 @@ std::string encodeEmote(const CustomEmote& e) {
             putByte(s, v);
         }
     }
+    if (e.clip.size() == 32 && e.clip.find_first_not_of("0123456789abcdef") == std::string::npos) s += ",@" + e.clip;  // made in the Animator
     return s;
 }
 
 bool decodeEmote(const std::string& r, CustomEmote& e) {
     if (r.size() > 600) return false;
     auto v = split(r);
-    if (v.size() != 12 || v[0] != "e") return false;
+    if ((v.size() != 12 && v.size() != 13) || v[0] != "e") return false;
     CustomEmote out;
+    if (v.size() == 13) {
+        if (v[12].size() != 33 || v[12][0] != '@' || v[12].find_first_not_of("0123456789abcdef", 1) != std::string::npos) return false;
+        out.clip = v[12].substr(1);
+    }
     out.text = cleanText(unpct(v[1]));
     out.beat = std::clamp(std::atoi(v[2].c_str()) / 100.0f, 0.1f, 2.0f);
     out.length = std::clamp(std::atoi(v[3].c_str()) / 10.0f, 1.0f, 10.0f);

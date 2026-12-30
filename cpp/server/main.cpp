@@ -263,8 +263,10 @@ int main(int argc, char** argv) {
                     int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0, upg = 0;
                     float pitch = 0;
                     is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                    is >> mel >> gren >> swp >> emo >> upg;
+                    int insp = 0;
+                    is >> mel >> gren >> swp >> emo >> upg >> insp;
                     if (upg == 1) r.input.upgrade = true;
+                    if (insp == 1) r.input.inspect = true;
                     if (emo > 0 && emo <= kMaxEmotes) r.input.emote = emo;
                     if (swp == 1) r.input.swap = true;
                     if (mel == 1) r.input.melee = true;
@@ -292,10 +294,16 @@ int main(int argc, char** argv) {
                     std::vector<std::string> list;
                     for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
                     w.setEmotes(r.conn.playerId, list);
+                    askAssets(r.conn.out, list);
                 } else if (line.rfind("BODY ", 0) == 0 && r.conn.playerId >= 0) {  // their custom body; fetch its model once
                     w.setBody(r.conn.playerId, line.substr(5));
-                    const CustomBody* b = bodyFor(line.substr(5));
-                    if (b && !b->model.empty() && modelPath(b->model).empty()) r.conn.out += "MGET " + b->model + "\n";
+                    askAssets(r.conn.out, {line.substr(5)});
+                } else if (line.rfind("GUNS ", 0) == 0 && r.conn.playerId >= 0) {  // their gun looks, and the models and clips they use
+                    std::istringstream is(line.substr(5));
+                    std::vector<std::string> list;
+                    for (std::string g; list.size() < size_t(kMaxGunLooks) && is >> g;) list.push_back(g);
+                    w.setGunLooks(r.conn.playerId, list);
+                    askAssets(r.conn.out, list);
                 } else if (line.rfind("MFILE ", 0) == 0 && r.conn.playerId >= 0) {
                     std::string done;
                     if (modelInbox.add(line, done)) logLine("got model " + done + " from " + nameOf(r.conn.playerId));
@@ -350,6 +358,7 @@ int main(int argc, char** argv) {
                     r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = r.input.swap = false;
                     r.input.emote = 0;
                     r.input.upgrade = false;
+                    r.input.inspect = false;
                 }
             w.step(float(kStep), inputs);
             for (int id : w.cheaters)

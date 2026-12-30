@@ -1,6 +1,9 @@
 #include "i18n.hpp"
 #include "world.hpp"
 #include "body.hpp"
+#include "accounts.hpp"
+#include "gunlook.hpp"
+#include "clip.hpp"
 
 #include "addons.hpp"
 #include "shop.hpp"
@@ -771,6 +774,49 @@ void World::setBody(int id, const std::string& recipe) {
     players[size_t(id)].body = bodyFor(recipe) ? recipe : "";
 }
 
+bool Player::uses(const std::string& hash) const {
+    auto in = [&](const std::string& r) {
+        for (auto& h : recipeAssets(r)) if (h == hash) return true;
+        if (const GunLook* g = gunLookFor(r)) return g->model == hash;
+        return false;
+    };
+    if (in(body) || in(emoteNow)) return true;
+    for (auto& e : emotes) if (in(e)) return true;
+    for (auto& g : gunLooks) if (in(g)) return true;
+    return false;
+}
+
+void askAssets(std::string& out, const std::vector<std::string>& recipes) {
+    for (const std::string& r : recipes) {
+        auto hs = recipeAssets(r);
+        if (const GunLook* g = gunLookFor(r)) if (!g->model.empty()) hs.push_back(g->model);
+        for (auto& h : hs)
+            if (modelPath(h).empty()) out += "MGET " + h + "\n";
+    }
+}
+
+void touchClips(const World& w) {
+    for (const Player& p : w.players) {
+        if (p.id < 0) continue;
+        for (const std::string& r : p.gunLooks)  // (the host knows them all; a guest sees the one in use)
+            for (auto& h : recipeAssets(r)) clipFor(h);
+        for (auto& h : recipeAssets(p.gunLook)) clipFor(h);  // (a look's own model is asked for when it is drawn)
+        if (const CustomBody* b = bodyFor(p.body))
+            if (!b->walkClip.empty()) clipFor(b->walkClip);
+        for (const std::string& e : p.emotes)
+            for (auto& h : recipeAssets(e)) clipFor(h);
+    }
+}
+
+void World::setGunLooks(int id, const std::vector<std::string>& recipes) {
+    if (id < 0 || size_t(id) >= players.size()) return;
+    Player& p = players[size_t(id)];
+    p.gunLooks.clear();
+    for (const std::string& r : recipes)
+        if (gunLookFor(r) && p.gunLooks.size() < size_t(kMaxGunLooks)) p.gunLooks.push_back(r);
+    p.gunLook = pickGunLook(p.gunLooks, p.gun);
+}
+
 void World::setEmotes(int id, const std::vector<std::string>& recipes) {
     if (id < 0 || size_t(id) >= players.size()) return;
     Player& p = players[size_t(id)];
@@ -841,6 +887,7 @@ void World::fire(Player& p) {
     p.cooldown = g.cooldown * (p.human ? 1.0f : 1.3f) * (surv ? 1 - 0.04f * p.up : 1.0f);
     p.flash = 0.09f;
     p.shield = 0;  // shooting ends spawn protection
+    p.gunAnim = GA_FIRE, p.gunAnimT = 0;  // a gun look's Fire animation
     if (p.ammo[gun] > 0 && !surv && --p.ammo[gun] == 0) p.gun = p.bestGun();  // Survival: oil, not ammo  // out of ammo: next best gun
 
     const float eye = p.z + kEye;
@@ -1632,6 +1679,14 @@ void World::step(float dt, std::vector<Input>& inputs) {
             if (to < 0 && isSecondary(p.gun)) to = GUN_BOB;
             if (to >= 0 && p.has(to)) p.gun = to;
         }
+        // a gun look's animations: Equip on a new gun, Inspect when asked (not while shooting)
+        if (p.gun != p.lastGun) {
+            if (p.lastGun >= 0) p.gunAnim = GA_EQUIP, p.gunAnimT = 0;
+            p.lastGun = p.gun;
+            p.gunLook = pickGunLook(p.gunLooks, p.gun);
+        }
+        if (in.inspect && !in.fire && p.vehicle < 0) p.gunAnim = GA_INSPECT, p.gunAnimT = 0;
+        if (p.gunAnim >= 0 && (p.gunAnimT += dt) > 10) p.gunAnim = -1;
         if (p.hp < 100 && p.hp > 0) {  // health comes back slowly
             p.regenT += dt;
             while (p.regenT >= kRegenEvery && p.hp < 100) { p.regenT -= kRegenEvery; p.hp++; }
@@ -1655,6 +1710,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 bool any = false;  // every gun that runs out gets at least a full load
                 for (int g = 0; g < GUN_SLOTS; ++g)
                     if (p.ammo[g] > 0 && p.ammo[g] < kGuns[g].ammo) { p.ammo[g] = kGuns[g].ammo; any = true; }
+                if (any) p.gunAnim = GA_RELOAD, p.gunAnimT = 0;
                 if (!any && p.grenades >= kMaxGrenades) continue;
                 p.grenades = std::min(kMaxGrenades, p.grenades + 1);
             }
@@ -1689,6 +1745,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 if (mode == Mode::GunGame) continue;  // only the ladder's guns
                 bool fresh = !p.has(pk.gun);
                 p.ammo[pk.gun] = std::max(0, p.ammo[pk.gun]) + kGuns[pk.gun].ammo;
+                p.gunAnim = GA_RELOAD, p.gunAnimT = 0;
                 if (fresh && gunRank(pk.gun) > gunRank(p.gun)) p.gun = pk.gun;  // pick up something better: hold it
                 if (p.human) addFeed(trf("{0} picked up the {1}", {p.name, kGuns[pk.gun].name}), 3);
                 pk.timer = 20;
@@ -1934,6 +1991,10 @@ int World::humanJoin(const std::string& name) {
         p.snapScore = p.snapWindow = 0;
         for (auto& e : p.emotes) e.clear();  // theirs come in an EMOTES line
         p.body.clear();                       // and a BODY line
+        p.gunLooks.clear();                   // and a GUNS line
+        p.gunLook.clear();
+        p.lookSent.clear();
+        p.gunAnim = -1;
         p.emote = 0;
         p.emoteT = 0;
         addFeed(trf("{0} joined", {name}));
@@ -2040,6 +2101,15 @@ std::string World::snapshot() const {
             std::snprintf(buf, sizeof buf, "U %d %d %d\n", p.id, p.suit, p.hidden);
             s += buf;
         }
+    for (auto& p : players) {  // gun looks: when one changes, and now and then for whoever just joined
+        if (p.gunLook != p.lookSent || snapN_ % 20 == 0 || snapN_ < 30)
+            if (!p.gunLook.empty() || !p.lookSent.empty()) s += "N " + std::to_string(p.id) + " " + (p.gunLook.empty() ? "-" : p.gunLook) + "\n";
+        p.lookSent = p.gunLook;
+        if (p.gunAnim >= 0) {
+            std::snprintf(buf, sizeof buf, "A %d %d %.2f\n", p.id, p.gunAnim, p.gunAnimT);
+            s += buf;
+        }
+    }
     if (snapN_ % 20 == 0 || snapN_ < 30)  // bodies too (and often at first, for whoever just joined)
         for (auto& p : players)
             if (!p.body.empty()) s += "B " + std::to_string(p.id) + " " + p.body + "\n";
@@ -2069,6 +2139,7 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     grenades.clear();
     drops.clear();
     for (auto& p : players) p.suit = p.hidden = 0;  // a 'U' line below for each suit worn
+    for (auto& p : players) p.gunAnim = -1;          // an 'A' line for each gun animation playing
     doomT = -1;
     doomDone = false;
     paradox = PARA_NONE;
@@ -2221,6 +2292,21 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 int id = -1, suit = 0;
                 in >> id >> suit;
                 if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].suit = std::clamp(suit, 0, kSuitNumbers);
+                break;
+            }
+            case 'N': {  // the look of the gun in someone's hands
+                int id = -1;
+                std::string r;
+                in >> id >> r;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].gunLook = r == "-" || !gunLookFor(r) ? "" : r;
+                break;
+            }
+            case 'A': {  // a gun look's animation playing
+                int id = -1, k = -1;
+                float t = 0;
+                in >> id >> k >> t;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size() && k >= 0 && k < GA_COUNT)
+                    players[size_t(id)].gunAnim = k, players[size_t(id)].gunAnimT = t;
                 break;
             }
             case 'B': {  // a custom body

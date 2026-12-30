@@ -28,6 +28,14 @@
 #include <unistd.h>
 #endif
 
+// A gun look or a clip from a file or the server: kept if it is short enough
+// and there is room ("-" alone means none).
+void addAccountItem(std::vector<std::string>& list, const std::string& item, bool gun) {
+    if (item.empty() || item.find_first_of(" \t\n") != std::string::npos) return;
+    if (gun ? (item.size() > kMaxGunLookText || list.size() >= size_t(kMaxGunLooks)) : (item.size() > kMaxAnimText || list.size() >= size_t(kMaxAnims))) return;
+    list.push_back(item);
+}
+
 // ---------------------------------------------------------------------------
 // SHA-256
 // ---------------------------------------------------------------------------
@@ -235,6 +243,8 @@ void mergeStatsMax(Stats& into, const Stats& from) {
     if (into.flags < 0) into.flags = from.flags;
     if (into.emotes.empty()) into.emotes = from.emotes;
     if (into.body.empty()) into.body = from.body;
+    if (into.guns.empty()) into.guns = from.guns;
+    if (into.anims.empty()) into.anims = from.anims;
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +280,12 @@ std::string writeAccountFile(const AccountFile& f) {
     if (!a.stats.emotes.empty()) {
         out += "emotes";
         for (auto& e : a.stats.emotes) out += "\t" + (e.empty() ? std::string("-") : e);
+        out += "\n";
+    }
+    for (auto [tag, list] : {std::pair<const char*, const std::vector<std::string>*>{"guns", &a.stats.guns}, {"anims", &a.stats.anims}}) {
+        if (list->empty()) continue;
+        out += tag;
+        for (auto& e : *list) out += "\t" + e;
         out += "\n";
     }
     return out;
@@ -316,10 +332,14 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
             a.stats.hidden = f[5].empty() ? -1 : std::atol(f[5].c_str());
         } else if (f[0] == "owned") a.stats.owned = splitSet(f[1]);
         else if (f[0] == "rentals") a.stats.rentals = splitSet(f[1]);
-        else if (f[0] == "body") a.stats.body = f[1].size() <= 200 ? f[1] : "";
+        else if (f[0] == "body") a.stats.body = f[1].size() <= 260 ? f[1] : "";
         else if (f[0] == "emotes") {
             a.stats.emotes.clear();
             for (size_t i = 1; i < f.size() && i <= 8; ++i) a.stats.emotes.push_back(f[i].empty() ? "-" : f[i]);
+        } else if (f[0] == "guns" || f[0] == "anims") {
+            auto& list = f[0] == "guns" ? a.stats.guns : a.stats.anims;
+            list.clear();
+            for (size_t i = 1; i < f.size(); ++i) addAccountItem(list, f[i], f[0] == "guns");
         }
         else if (f[0] == "gems") {
             a.stats.gems = std::max(0L, std::atol(f[1].c_str()));
@@ -367,7 +387,7 @@ Account* AccountStore::find(const std::string& name) {
 // name salt hash kills deaths matches wins playSeconds landmarks planets
 //   coins spent owned skin weapon hidden   (the shop: older files end before these)
 //   gems gemsSpent rentals secondary gunskin dailyDay dailyStreak shields flags
-//   emotes (space separated, "-" an empty slot) body
+//   emotes (space separated, "-" an empty slot) body guns anims (space separated)
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -380,7 +400,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(27);
+        f.resize(29);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -413,7 +433,12 @@ bool AccountStore::load(std::string& err) {
             std::string e;
             while (es >> e && a.stats.emotes.size() < 8) a.stats.emotes.push_back(e);
         }
-        a.stats.body = f[26].size() <= 200 ? f[26] : "";
+        a.stats.body = f[26].size() <= 260 ? f[26] : "";
+        for (int k = 0; k < 2; ++k) {
+            std::stringstream es(f[27 + size_t(k)]);
+            std::string e;
+            while (es >> e) addAccountItem(k ? a.stats.anims : a.stats.guns, e, k == 0);
+        }
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -437,7 +462,11 @@ bool AccountStore::save(std::string& err) const {
                 << joinSet(a.stats.rentals) << '\t' << a.stats.secondary << '\t' << a.stats.gunskin << '\t' << a.stats.dailyDay << '\t'
                 << a.stats.dailyStreak << '\t' << a.stats.shields << '\t' << a.stats.flags << '\t';
             for (size_t i = 0; i < a.stats.emotes.size(); ++i) out << (i ? " " : "") << (a.stats.emotes[i].empty() ? "-" : a.stats.emotes[i]);
-            out << '\t' << a.stats.body << '\n';
+            out << '\t' << a.stats.body << '\t';
+            for (size_t i = 0; i < a.stats.guns.size(); ++i) out << (i ? " " : "") << a.stats.guns[i];
+            out << '\t';
+            for (size_t i = 0; i < a.stats.anims.size(); ++i) out << (i ? " " : "") << a.stats.anims[i];
+            out << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -458,6 +487,8 @@ bool validAccountName(const std::string& name, std::string& err) {
     if (!nameAllowed(name)) { err = tr("That name is not allowed. Pick another."); return false; }
     return true;
 }
+
+bool isTestAccountName(const std::string& name) { return lower(name) == "test" || lower(name) == "demo"; }
 
 bool AccountStore::create(const std::string& name, const std::string& password, std::string& err) {
     if (!validAccountName(name, err)) return false;
@@ -529,6 +560,8 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     if (!d.gunskin.empty()) a->stats.gunskin = d.gunskin;
     if (!d.emotes.empty()) a->stats.emotes = d.emotes;
     if (!d.body.empty()) a->stats.body = d.body;
+    if (!d.guns.empty()) a->stats.guns = d.guns;
+    if (!d.anims.empty()) a->stats.anims = d.anims;
     if (d.dailyDay >= 0) a->stats.dailyDay = d.dailyDay;
     if (d.dailyStreak >= 0) a->stats.dailyStreak = d.dailyStreak;
     if (d.shields >= 0) a->stats.shields = d.shields;

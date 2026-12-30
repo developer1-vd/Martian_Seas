@@ -1,5 +1,6 @@
 #include "body.hpp"
 #include "accounts.hpp"
+#include "clip.hpp"
 #include "json.hpp"
 #include <algorithm>
 #include <cmath>
@@ -68,13 +69,14 @@ std::string encodeBody(const CustomBody& b) {
         s += ",w";
         for (unsigned char x : v) { s += kHex[x >> 4]; s += kHex[x & 15]; }
     }
+    if (isModelHash(b.walkClip)) s += ",@" + b.walkClip;
     return s;
 }
 
 bool decodeBody(const std::string& recipe, CustomBody& b) {
-    if (recipe.size() > 200 || recipe.compare(0, 2, "b,") != 0) return false;
+    if (recipe.size() > 260 || recipe.compare(0, 2, "b,") != 0) return false;
     auto f = split(recipe, ',');
-    if (f.size() != 10 && f.size() != 11) return false;
+    if (f.size() < 10 || f.size() > 12) return false;
     CustomBody o;
     long v[6];
     const long lo[6] = {80, 80, 80, 85, 85, 0}, hi[6] = {120, 135, 150, 120, 120, HELMET_COUNT - 1};
@@ -101,8 +103,16 @@ bool decodeBody(const std::string& recipe, CustomBody& b) {
     long turn;
     if (!toInt(f[9], 0, 3, turn)) return false;
     o.modelTurn = int(turn);
-    if (f.size() == 11) {
-        const std::string& wh = f[10];
+    bool gotWalk = false, gotClip = false;
+    for (size_t extra = 10; extra < f.size(); ++extra) {
+        if (f[extra].size() == 33 && f[extra][0] == '@' && isModelHash(f[extra].substr(1)) && !gotClip) {  // a keyframed walk
+            o.walkClip = f[extra].substr(1);
+            gotClip = true;
+            continue;
+        }
+        if (gotWalk || gotClip) return false;  // the walk's numbers come first, once
+        gotWalk = true;
+        const std::string& wh = f[extra];
         if (wh.size() != 21 || wh[0] != 'w') return false;
         int x[10];
         for (int k = 0; k < 10; ++k) {
@@ -183,6 +193,7 @@ int boneForName(const std::string& raw) {
     auto has = [&](const char* w) { return n.find(w) != std::string::npos; };
     auto ends = [&](const char* w) { size_t l = std::strlen(w); return n.size() >= l && n.compare(n.size() - l, l, w) == 0; };
     int side = (has("left") || ends("_l") || n.rfind("l_", 0) == 0) ? 0 : (has("right") || ends("_r") || n.rfind("r_", 0) == 0) ? 1 : -1;
+    if (n == "mag" || has("magazine") || n.rfind("mag_", 0) == 0 || ends("_mag")) return BONE_MAG;
     if (has("head") || has("helmet") || has("skull")) return BONE_HEAD;
     if (has("fore") || has("lower_arm") || has("lowerarm") || has("hand") || has("wrist")) return side < 0 ? -1 : BONE_FORE_L + side;
     if (has("arm")) return side < 0 ? -1 : BONE_ARM_L + side;
@@ -565,7 +576,7 @@ std::string hashOf(const std::string& bytes) { return sha256Hex(bytes).substr(0,
 
 std::string modelPath(const std::string& hash) {
     if (!isModelHash(hash)) return "";
-    for (const char* e : {".glb", ".obj"}) {
+    for (const char* e : {".glb", ".obj", ".clip"}) {
         std::string p = modelsDir() + "/" + hash + e;
         std::ifstream f(p, std::ios::binary);
         if (f) return p;
@@ -576,7 +587,7 @@ std::string modelPath(const std::string& hash) {
 bool readModel(const std::string& hash, std::string& ext, std::string& bytes) {
     std::string p = modelPath(hash);
     if (p.empty() || !readFile(p, bytes)) return false;
-    ext = p.substr(p.size() - 3);
+    ext = p.substr(p.rfind('.') + 1);
     return hashOf(bytes) == hash;
 }
 
@@ -600,8 +611,12 @@ bool importModel(const std::string& rawPath, std::string& hash, std::string& err
 }
 
 bool storeModel(const std::string& hash, const std::string& ext, const std::string& bytes) {
-    if (!isModelHash(hash) || (ext != "glb" && ext != "obj") || bytes.size() > kMaxModelBytes || hashOf(bytes) != hash) return false;
+    if (!isModelHash(hash) || (ext != "glb" && ext != "obj" && ext != "clip") || bytes.size() > kMaxModelBytes || hashOf(bytes) != hash) return false;
     if (!modelPath(hash).empty()) return true;
+    if (ext == "clip") {  // an animation clip (clip.hpp)
+        AnimClip c;
+        return parseClip(bytes, c) && writeFile(modelsDir() + "/" + hash + ".clip", bytes);
+    }
     ModelGeo g;
     std::string err;
     if (!parseModel(bytes, ext, 0, 1, g, err)) return false;
@@ -670,7 +685,7 @@ bool ModelInbox::add(const std::string& line, std::string& doneHash) {
     long idx = -1, n = 0;
     in >> tag >> hash >> ext >> idx >> n >> data;
     const long kMaxParts = long(kMaxModelBytes / 3000 + 1);
-    if (tag != "MFILE" || !isModelHash(hash) || (ext != "glb" && ext != "obj") || n < 1 || n > kMaxParts || idx < 0 || idx >= n) return false;
+    if (tag != "MFILE" || !isModelHash(hash) || (ext != "glb" && ext != "obj" && ext != "clip") || n < 1 || n > kMaxParts || idx < 0 || idx >= n) return false;
     if (!modelPath(hash).empty()) return false;  // have it already
     Part* p = nullptr;
     for (auto& b : busy) if (b.first == hash) p = &b.second;

@@ -1,6 +1,9 @@
 #pragma once
 #include "emotes.hpp"
 #include "body.hpp"
+#include "clip.hpp"
+
+struct GunLook;
 #include <functional>
 // Every model in the game, built in code from cubes, cylinders and spheres.
 // Models face +X with +Y up; pass a base transform to place them.
@@ -54,6 +57,13 @@ struct AstroPose {
     Color faceColor{140, 235, 255, 255};
     float faceK = 0;       // 0..1: how bright
     const CustomBody* body = nullptr;  // a custom body (body.hpp); nullptr: the plain astronaut
+    const AnimClip* gunClip = nullptr;  // a custom gun's Fire, Equip, Reload or Inspect clip, playing
+    float gunClipT = 0;                 // seconds into it
+    const GunLook* gunLook = nullptr;   // the gun's look (gunlook.hpp), nullptr its own
+    const AnimClip* clip = nullptr;     // any clip (the Animator's preview): all its channels, clipK of them
+    float clipT = 0, clipK = 1;
+    bool measure = false;               // draw nothing; with boneOut, find where the parts are
+    Matrix* boneOut = nullptr;          // BONE_COUNT + 2: each bone's frame, then the gun's, then the whole body's
     bool fine = true;      // small details (off far away and in the shadow pass)
     int lod = 0;           // body mesh: 0 dense (near), 1 light (far)
 };
@@ -62,13 +72,19 @@ void drawAstronaut(const AstroPose& pose, Matrix base);
 // An imported model's meshes, ready to draw (nullptr: not here, or broken).
 // Asking for one that isn't here notes it in missingModels() for the game to fetch.
 struct ImportedModel;
-const ImportedModel* importedModel(const std::string& hash, int turn);
+const ImportedModel* importedModel(const std::string& hash, int turn, bool gun = false);  // gun: shaped for a gun look
 std::vector<std::string> missingModels();  // and forgets them
 void forgetImportedModel(const std::string& hash);  // after it arrives: load it again
 // A visor face (emotes.hpp) as round dots: (u, v) across and up in metres on the
 // glass (+u is the wearer's right), d the dot's width.
 void faceDots(const FaceDots& f, Color c, const std::function<void(float u, float v, float d, Color c)>& dot);
-void drawGunModel(int gun, Matrix base, float time, float flash = 0, int skin = 0);  // skin: shop.hpp weapon skin number
+// skin: shop.hpp weapon skin number. look: a gun look (gunlook.hpp) drawn in the gun's place.
+void drawGunModel(int gun, Matrix base, float time, float flash = 0, int skin = 0, const GunLook* look = nullptr);
+// A gun look's animation (GunAnim) at t seconds, if it has one and it is still playing.
+const AnimClip* gunClipNow(const GunLook* look, int anim, float t);
+// A gun clip's move of the gun (identity when none), and how far its magazine is out.
+Matrix gunClipMatrix(const AnimClip* c, float t);
+void setGunMag(float out);  // for the next drawGunModel calls (0 when done)
 void drawDrop(int kind, Matrix base, float time, float fade);  // what a fallen player leaves (DropKind)
 // A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.
 void drawGlove(Matrix base, Color cuff, bool fine = true);

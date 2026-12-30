@@ -30,6 +30,9 @@ struct Stats {
     std::vector<std::string> emotes;
     // The custom body (body.hpp recipe; "-" the plain astronaut). In a change: "" unchanged.
     std::string body;
+    // Your custom gun looks (guns.hpp GunLook recipes) and the Animator's clips
+    // (clip.hpp text). Like emotes: in a change, all of them or empty ("-" alone: none).
+    std::vector<std::string> guns, anims;
     long gemBalance() const { return gems - gemsSpent; }
     long balance() const { return coins - spent; }
 };
@@ -73,6 +76,9 @@ private:
 };
 
 std::string sha256Hex(const std::string& data);
+constexpr int kMaxGunLooks = 16, kMaxAnims = 24;  // what an account keeps (Stats::guns, Stats::anims)
+constexpr size_t kMaxGunLookText = 400, kMaxAnimText = 5000;
+void addAccountItem(std::vector<std::string>& list, const std::string& item, bool gun);
 bool passwordMatches(const Account& a, const std::string& password);
 void setPassword(Account& a, const std::string& password);  // new salt and hash
 std::string randomHex(int bytes);
@@ -92,6 +98,8 @@ std::string writeAccountFile(const AccountFile& f);
 bool readAccountFile(const std::string& text, AccountFile& out, std::string& err);
 // 3-12 letters, numbers, _ and -, and not a reserved name. Fills err if not.
 bool validAccountName(const std::string& name, std::string& err);
+// "test" and "demo" (any case): local accounts in test mode; the online server refuses them.
+bool isTestAccountName(const std::string& name);
 
 // The folder for this player's saved files: accounts and settings.
 std::string dataDir();

@@ -1,6 +1,7 @@
 // The 3D scenes: the surface of Mars and Explore Space.
 #include "i18n.hpp"
 #include "scene.hpp"
+#include "gunlook.hpp"
 #include "shop.hpp"
 
 #include <algorithm>
@@ -859,6 +860,9 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
         pose.body = bodyFor(p.body);
+        pose.gunLook = gunLookFor(p.gunLook);
+        pose.gunClip = gunClipNow(pose.gunLook, p.gunAnim, p.gunAnimT);
+        pose.gunClipT = p.gunAnimT;
         if (p.alive && p.emote > 0 && p.emoteT > 0)
             if (const CustomEmote* e = emoteFor(p.emoteNow)) {
                 float age = std::max(0.0f, p.emoteLen - p.emoteT);
@@ -1139,7 +1143,12 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     at = Vector3Add(at, Vector3Scale(up, -0.17f + bob + recoil * 0.1f));
     Matrix m = MatrixMultiply(MatrixScale(0.48f, 0.48f, 0.48f), basisMatrix(at, fwd, up, right));
     Matrix gunM = MatrixMultiply(MatrixRotateZ(recoil * 1.5f - 0.5f * jab), MatrixMultiply(MatrixRotateY(0.6f * jab), m));
-    drawGunModel(p.gun, gunM, time, p.flash, p.gunSkin);
+    const GunLook* look = gunLookFor(p.gunLook);
+    const AnimClip* clip = gunClipNow(look, p.gunAnim, p.gunAnimT);  // a gun look's Fire, Equip, Reload or Inspect
+    if (clip) gunM = MatrixMultiply(gunClipMatrix(clip, p.gunAnimT), gunM);
+    setGunMag(clip ? clip->value(CH_MAG, p.gunAnimT) : 0.0f);
+    drawGunModel(p.gun, gunM, time, p.flash, p.gunSkin, look);
+    setGunMag(0);
     // gloved hand on the grip, sleeve going back
     Color tc = teamColor(w, p);
     // gloved hand round the grip, sleeve going back

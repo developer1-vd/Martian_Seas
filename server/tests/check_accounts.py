@@ -23,7 +23,7 @@ def read(tok, uid):
 def save(tok, uid, change):
     v, ver = read(tok, uid)
     for k, x in change.items():
-        if isinstance(x, list) and k != "emotes": v[k] = sorted(set(v.get(k, [])) | set(x))
+        if isinstance(x, list) and k not in ("emotes", "guns", "anims"): v[k] = sorted(set(v.get(k, [])) | set(x))
         elif isinstance(x, list): v[k] = x
         elif isinstance(x, (int, float)) and k not in ("shields", "daily_day", "daily_streak"): v[k] = v.get(k, 0) + x
         else: v[k] = x
@@ -86,4 +86,15 @@ st, v = save(tok5, uid5, {"body": "b,100,100,100,100,100,0," + "0" * 70 + ",-,0"
 check("a custom body is kept", v.get("body", "").startswith("b,100"), str(v.get("body"))[:20])
 st, v = save(tok5, uid5, {"body": "b" * 5000})
 check("a huge body is refused", v.get("body", "").startswith("b,100"), str(len(v.get("body", ""))))
+look = "G,-1,Red%20Comet,0204030104020302648c645abe28321e1e285adcff,-,0,3,130,-,-,-,-"
+clip = "C1,2,160,0,27:00080040098a220248a250308002"
+st, v = save(tok5, uid5, {"guns": [look, look + "x"], "anims": [clip]})
+check("gun looks and Animator clips are kept", v.get("guns") == [look, look + "x"] and v.get("anims") == [clip], f"{v.get('guns')}")
+st, v = save(tok5, uid5, {"guns": [look] * 30 + ["g" * 500, "a b"], "anims": ["c" * 6000]})
+check("at most 16 gun looks, none too long or with spaces", len(v.get("guns", [])) == 16 and all(len(g) <= 400 and " " not in g for g in v["guns"]),
+      f"{len(v.get('guns', []))}")
+check("an Animator clip over 5000 characters is dropped", not v.get("anims"), repr(v.get("anims")))
+for name in ("test", "Demo"):
+    st, j = req("POST", f"/v2/account/authenticate/email?create=true&username={name.lower()}", {"email": name.lower() + run + "@test.invalid", "password": "password123"}, basic=True)
+    check(f"nobody can make an online account called {name}", st >= 400, f"status {st}")
 print(f"{sum(results)}/{len(results)} passed")

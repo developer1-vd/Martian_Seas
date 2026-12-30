@@ -5,6 +5,27 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Custom guns: the Gun maker.** The shop's new Gun looks tab: dress any gun
+in a kit of parts (body, barrel, stock, grip, sight, magazine, muzzle and an
+extra) in your own colours, or import your own .glb or .obj model, pick its
+shot sound and pitch, and give it Fire, Equip, Reload and Inspect animations
+(press I in a game to inspect). Looks only: it shoots like the gun it dresses.
+Everyone in your games sees and hears them. Up to 16 looks.
+
+**The Animator.** A Blender-style keyframe editor for emotes, walk cycles and
+gun animations: pick joints and drag rotate rings and move arrows in 3D, orbit
+and zoom, a dope sheet to scrub, copy, paste and drag keys, a graph editor with
+per-key easing (constant, linear, smooth, ease in/out, overshoot, bounce,
+elastic), onion skin, and undo and redo. Clips travel to other players like
+imported models.
+
+**Gun sounds.** Every shot now makes a sound, quieter far away, set in
+Settings > Sound, chat and voice.
+
+**Test mode.** A local account named test or demo has everything with
+unlimited MarsCoin and a daily reward every time, and stays on your computer:
+the online server refuses those names.
+
 **Custom player models.** The shop's new Body tab: change your height, build,
 head, arm and leg length and helmet, add horns, antennae, ears, wings, a tail,
 a backpack or a halo, or import your own model from Blender or 3ds Max (.glb
@@ -46,8 +67,9 @@ game with messages, tells everyone, and files a report for the moderators.
 **Fixes.** The shop no longer crashes when you click the Emotes or Maps tab.
 
 **For server hosts.** Update the online server's module (`server/modules`) and
-rebuild the match servers along with this release: the emote refund and the
-saved emotes and bodies need the new checks, and players on 1.1.0 can't join
+rebuild the match servers along with this release: the emote refund, the
+saved emotes, bodies, gun looks and animations, and the test-name block need
+the new checks, and players on 1.1.0 can't join
 1.2.0 games.
 Quick mouse clicks are no longer missed when the game runs slowly. In the
 browser, turning with the mouse uses all of your mouse movement, so it is no

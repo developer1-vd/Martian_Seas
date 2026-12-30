@@ -531,6 +531,61 @@ lives on the computer you imported it on: on another computer you look like the
 plain astronaut until you import it there too. Report anyone wearing
 something nasty (Esc > Players > Report).
 
+### Gun looks: the Gun maker
+
+The shop's **Gun looks** tab opens the **Gun maker**. It is free, and it only
+changes how a gun looks and sounds: a look shoots exactly like the gun it
+dresses. You can keep 16 looks.
+
+- **For**: the gun it dresses, or **Every gun** for any gun without a look of
+  its own.
+- **Parts**: the body (Boxy, Round, Sleek, Chunky, Retro), barrel (Single,
+  Double, Triple, Wide, Coil, Rotary), stock, grip, sight (red dot, scope,
+  laser, holo), magazine (box, drum, long, power cells), muzzle (brake,
+  silencer, glow ring, flared) and an extra (blade, fins, spikes, antenna),
+  with sliders for body and barrel length, size and glow, and three colours.
+- **Your own model**: a **.glb** or **.obj** from Blender or 3ds Max, as for a
+  body (drag it onto the window or pick **Import a model**). Model it with the
+  muzzle toward Blender's front view (−Y) and the grip at the bottom (**Model
+  faces** turns it if not); a piece named `mag` or `magazine` moves as the
+  magazine in a reload.
+- **Sound**: the gun's own, or Bang, Pew, Zap, Boom, Pop, Thump, Chirp, Crack
+  or Silent, at any **Pitch**. Space fires in the preview so you can hear it.
+- **Fire, Equip, Reload and Inspect animations**, made in the Animator (below).
+  In a game, **I** inspects your gun.
+
+Everyone in your games sees and hears your looks, and their animations travel
+with them like an imported model does.
+
+### The Animator
+
+The **Animator** is a small Blender-style editor for keyframe animation. It
+opens from three places: an emote's **Animate** row (the clip plays instead of
+the poses), the Body maker's Walk page (**Keyframe your walk**: the clip is one
+stride, two steps, played at the speed you move) and a gun look's four
+animation rows.
+
+- **The viewport**: click a joint (the dots) to pick it. Drag its coloured
+  **rings** to turn it and its **arrows** to move it; the value is keyed at the
+  current frame. Right-drag (or middle-drag) orbits the camera, Shift+right-drag
+  raises it, and the wheel zooms. Clicking a hand again opens or closes it.
+- **The dope sheet**: every keyframe as a diamond, by joint and channel. Click
+  the ruler to scrub, click a key to select it (Shift adds), drag keys to move
+  them. **Space** plays, the arrow keys step a frame (Up/Down jump to the next or
+  previous key), **I** keys the joint, **K** keys the whole pose, **X** deletes,
+  **A** selects all, **Ctrl+C**/**Ctrl+V** copy and paste at the playhead.
+- **The graph editor** (**Tab**): the selected joint's curves; drag a key to
+  change its value or time.
+- **Easing**: each key says how it goes on to the next: Constant, Linear,
+  Smooth, Ease in, Ease out, Overshoot, Bounce or Elastic. **T** cycles it,
+  right-click a key for the list.
+- **Onion skin** (**O**) shows ghosts of the pose a few frames before (blue)
+  and after (orange). **Ctrl+Z** undoes and **Ctrl+Y** (or Ctrl+Shift+Z) redoes.
+- The top bar sets the length (0.2 to 10 seconds) and whether it loops.
+
+The left panel lists the joints and the selected joint's values as sliders.
+Clips are saved on your account (24 at most) and in the `models` folder.
+
 ### Spawning and going down
 
 You beam in: a column of light in your team colour, a drop from above,
@@ -547,6 +602,12 @@ kills, deaths, kill/death ratio, landmarks found on Mars, worlds visited in
 space, and time played. See them under **Account → My stats**, where you can
 also change your password, log out or delete the account. Guests play the same
 game, but nothing is saved.
+
+**Test mode.** A local account named **test** or **demo** is in test mode:
+it owns everything, has unlimited MarsCoin and MarsGems, gets a daily reward
+every time it logs in, and can use the Owner Gun in its own games. The menu
+says TEST MODE. The online server won't make accounts with those names, and a
+test account can't be moved to the cloud, so none of it leaves your computer.
 
 Accounts are stored on your own computer in `~/.martian_seas/accounts.tsv` (`%APPDATA%\MartianSeas` on Windows)
 (only you can read it). Passwords are never saved, only a salted and
@@ -1014,6 +1075,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | Z | throw a grenade | | |
 | Q | swap to your pistol and back | | |
 | H (hold) | emote wheel | | |
+| I | inspect your gun (a gun look's Inspect animation) | | |
 | U | Survival: upgrade your weapons with oil | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
@@ -1057,8 +1119,8 @@ In a multiplayer game press **Ctrl+T** (or pick **Chat** in the Esc menu, or tap
 the Chat button on a touch screen) to type a message and Enter to send it; Esc
 cancels. Hold **Q** to talk: voice chat sends your microphone to the
 other players while Q is down, and shows who is talking. Turn either off, change
-the voice volume or see who you muted in **Settings → Chat and voice** (also in
-the Esc menu during a game). The first time, macOS asks to let the game use the
+the voice volume or see who you muted in **Settings → Sound, chat and voice** (also in
+the Esc menu during a game), which also sets how loud gun shots are. The first time, macOS asks to let the game use the
 microphone.
 
 Voice is sent through the host at 16 kHz (about 11 KB/s per talking player), so

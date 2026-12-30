@@ -71,7 +71,15 @@ std::string statsJson(const Stats& s) {
                std::string out = "[";
                for (auto& e : s.emotes) out += (out.size() > 1 ? "," : "") + jsonQuote(e);
                return out + "]";
-           }() + ",\"body\":" + jsonQuote(s.body) + "}";
+           }() + ",\"body\":" + jsonQuote(s.body) + ",\"guns\":" + [&] {
+               std::string out = "[";
+               for (auto& e : s.guns) out += (out.size() > 1 ? "," : "") + jsonQuote(e);
+               return out + "]";
+           }() + ",\"anims\":" + [&] {
+               std::string out = "[";
+               for (auto& e : s.anims) out += (out.size() > 1 ? "," : "") + jsonQuote(e);
+               return out + "]";
+           }() + "}";
 }
 
 Stats statsFrom(const Json& j) {
@@ -99,7 +107,9 @@ Stats statsFrom(const Json& j) {
     s.shields = long(j["shields"].number(-1));
     s.flags = long(j["flags"].number(-1));
     for (auto& n : j["emotes"].arr) if (n.type == Json::String && s.emotes.size() < 8) s.emotes.push_back(n.str);
-    s.body = j["body"].text().size() <= 200 ? j["body"].text() : "";
+    s.body = j["body"].text().size() <= 260 ? j["body"].text() : "";
+    for (auto& n : j["guns"].arr) if (n.type == Json::String) addAccountItem(s.guns, n.str, true);
+    for (auto& n : j["anims"].arr) if (n.type == Json::String) addAccountItem(s.anims, n.str, false);
     return s;
 }
 
@@ -141,13 +151,15 @@ void addStatsTo(Stats& a, const Stats& b) {
     if (b.flags >= 0) a.flags = b.flags;
     if (!b.emotes.empty()) a.emotes = b.emotes;
     if (!b.body.empty()) a.body = b.body;
+    if (!b.guns.empty()) a.guns = b.guns;
+    if (!b.anims.empty()) a.anims = b.anims;
 }
 
 bool statsEmpty(const Stats& s) {
     return !s.kills && !s.deaths && !s.matches && !s.wins && s.playSeconds <= 0 && s.landmarks.empty() && s.planets.empty() &&
            !s.coins && !s.spent && s.owned.empty() && s.skin.empty() && s.weapon.empty() && s.hidden < 0 &&
            !s.gems && !s.gemsSpent && s.rentals.empty() && s.secondary.empty() && s.gunskin.empty() && s.dailyDay < 0 && s.dailyStreak < 0 &&
-           s.shields < 0 && s.flags < 0 && s.emotes.empty() && s.body.empty();
+           s.shields < 0 && s.flags < 0 && s.emotes.empty() && s.body.empty() && s.guns.empty() && s.anims.empty();
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +322,7 @@ bool Online::refreshSession(bool* reached) {
 Online::Result Online::authenticate(const OnlineServer& server, const std::string& name, const std::string& password,
                                     bool create, std::string& err) {
     if (!validAccountName(name, err)) return REFUSED;
+    if (create && isTestAccountName(name)) { err = tr("test and demo are only for local test accounts. Pick another name."); return REFUSED; }
     if (password.size() < 8) { err = tr("Online passwords must be at least 8 characters."); return REFUSED; }
     std::lock_guard<std::mutex> calls(callM_);
     std::string user = lowerCase(name);

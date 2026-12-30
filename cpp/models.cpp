@@ -1,6 +1,7 @@
 // Models built in code. Each part is a unit cube / cylinder / sphere that is
 // scaled, rotated and moved into place, then lit by the scene shader.
 #include "models.hpp"
+#include "gunlook.hpp"
 #include "shop.hpp"
 #include "sculpt.hpp"
 
@@ -15,7 +16,9 @@ namespace {
 constexpr Color SUIT{236, 234, 228, 255}, JOINT{120, 122, 128, 255};
 constexpr Color BOOT{88, 84, 80, 255}, PACK{205, 205, 200, 255};
 
-bool gHideSuit = false;  // drawing an imported model: the suit is not drawn, only its frames are worked out
+float gGunMag = 0;  // how far the magazine is out, for drawGunModel (a gun animation)
+bool gHideSuit = false;
+bool gMeasure = false;  // AstroPose::measure: work out where everything is, draw nothing  // drawing an imported model: the suit is not drawn, only its frames are worked out
 
 // A part placed in a parent frame.
 struct Rig {
@@ -641,15 +644,7 @@ void drawParts(const CustomBody& B, const Rig& head, const Rig& hip, const Astro
     }
 }
 
-std::unique_ptr<ImportedModel> buildImported(const std::string& hash, int turn) {
-    std::string ext, bytes, err;
-    if (!readModel(hash, ext, bytes)) return nullptr;
-    ModelGeo g;
-    if (!parseModel(bytes, ext, turn, 1, g, err)) {
-        TraceLog(LOG_WARNING, "model %s: %s", hash.c_str(), err.c_str());
-        return nullptr;
-    }
-    auto m = std::make_unique<ImportedModel>();
+void uploadGeo(const ModelGeo& g, ImportedModel& m) {
     for (int b = 0; b < BONE_COUNT; ++b) {
         size_t n = g.pos[b].size() / 3;
         if (n < 3) continue;
@@ -664,9 +659,55 @@ std::unique_ptr<ImportedModel> buildImported(const std::string& hash, int turn) 
         std::memcpy(mesh.normals, g.nrm[b].data(), n * 12);
         std::memcpy(mesh.colors, g.col[b].data(), n * 4);
         UploadMesh(&mesh, false);
-        m->mesh[b] = mesh;
-        m->has[b] = true;
+        m.mesh[b] = mesh;
+        m.has[b] = true;
     }
+}
+
+// A gun model: all in one piece but the magazine, scaled to a gun's length
+// along +X, the grip's top at the origin.
+std::unique_ptr<ImportedModel> buildGunImported(const std::string& hash, int turn) {
+    std::string ext, bytes, err;
+    if (!readModel(hash, ext, bytes) || ext == "clip") return nullptr;
+    ModelGeo g;
+    if (!parseModel(bytes, ext, turn, 1, g, err)) return nullptr;
+    ModelGeo o;
+    for (int b = 0; b < BONE_COUNT; ++b) {
+        int to = b == BONE_MAG ? BONE_MAG : BONE_BODY;
+        o.pos[to].insert(o.pos[to].end(), g.pos[b].begin(), g.pos[b].end());
+        o.nrm[to].insert(o.nrm[to].end(), g.nrm[b].begin(), g.nrm[b].end());
+        o.col[to].insert(o.col[to].end(), g.col[b].begin(), g.col[b].end());
+    }
+    Vector3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+    for (int b : {BONE_BODY, BONE_MAG})
+        for (size_t i = 0; i + 2 < o.pos[b].size(); i += 3) {
+            lo = Vector3Min(lo, {o.pos[b][i], o.pos[b][i + 1], o.pos[b][i + 2]});
+            hi = Vector3Max(hi, {o.pos[b][i], o.pos[b][i + 1], o.pos[b][i + 2]});
+        }
+    float len = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-4f});
+    float k = 0.72f / len;
+    Vector3 at{lo.x + (hi.x - lo.x) * 0.3f, lo.y + (hi.y - lo.y) * 0.55f, (lo.z + hi.z) / 2};
+    for (int b : {BONE_BODY, BONE_MAG})
+        for (size_t i = 0; i + 2 < o.pos[b].size(); i += 3) {
+            o.pos[b][i] = (o.pos[b][i] - at.x) * k;
+            o.pos[b][i + 1] = (o.pos[b][i + 1] - at.y) * k;
+            o.pos[b][i + 2] = (o.pos[b][i + 2] - at.z) * k;
+        }
+    auto m = std::make_unique<ImportedModel>();
+    uploadGeo(o, *m);
+    return m;
+}
+
+std::unique_ptr<ImportedModel> buildImported(const std::string& hash, int turn) {
+    std::string ext, bytes, err;
+    if (!readModel(hash, ext, bytes) || ext == "clip") return nullptr;
+    ModelGeo g;
+    if (!parseModel(bytes, ext, turn, 1, g, err)) {
+        TraceLog(LOG_WARNING, "model %s: %s", hash.c_str(), err.c_str());
+        return nullptr;
+    }
+    auto m = std::make_unique<ImportedModel>();
+    uploadGeo(g, *m);
     // the front of the head, for faces
     const auto& hp = g.pos[BONE_HEAD].empty() ? g.pos[BONE_BODY] : g.pos[BONE_HEAD];
     if (!hp.empty()) {
@@ -679,15 +720,15 @@ std::unique_ptr<ImportedModel> buildImported(const std::string& hash, int turn) 
 }
 }  // namespace
 
-const ImportedModel* importedModel(const std::string& hash, int turn) {
-    std::string key = hash + "/" + std::to_string(turn);
+const ImportedModel* importedModel(const std::string& hash, int turn, bool gun) {
+    std::string key = hash + "/" + std::to_string(turn) + (gun ? "/gun" : "");
     auto it = gModels.find(key);
     if (it != gModels.end()) return it->second.get();
     if (modelPath(hash).empty()) {  // not here: the game asks for it (and we look again later)
         if (std::find(gMissing.begin(), gMissing.end(), hash) == gMissing.end() && gMissing.size() < 16) gMissing.push_back(hash);
         return nullptr;
     }
-    auto m = buildImported(hash, turn);
+    auto m = gun ? buildGunImported(hash, turn) : buildImported(hash, turn);
     const ImportedModel* r = m.get();
     gModels[key] = std::move(m);
     return r;
@@ -720,9 +761,11 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     Matrix bone[BONE_COUNT];  // where each part of the body is, for an imported model
     for (auto& m : bone) m = base;
     struct HideSuit {  // an imported model takes the suit's place
-        explicit HideSuit(bool on) { gHideSuit = on; }
-        ~HideSuit() { gHideSuit = false; }
-    } hideSuit(model != nullptr);
+        ~HideSuit() { gHideSuit = false; gMeasure = false; }
+        bool measuring = false;
+        HideSuit(bool on, bool m) : measuring(m) { gMeasure = m; gHideSuit = on || m; }
+    } hideSuit(model != nullptr, pose.measure);
+    Matrix gunAt = base;  // where the gun is drawn (for boneOut)
     float drop = 0;  // beaming in: down from above, landing with a squash
     if (p.spawn >= 0 && p.dead < 0) {
         float a = p.spawn, f = 1 - sstep(0.0f, 0.5f, a);
@@ -734,10 +777,13 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     const CustomEmote* emote = p.dead < 0 ? p.emote : nullptr;
     const float ek = emote ? std::clamp(p.emoteK, 0.0f, 1.0f) : 0.0f;
     const EmotePose ep = emote ? emotePoseAt(*emote, p.emoteAge) : EmotePose();
+    // An emote made in the Animator plays its clip in place of its poses.
+    const AnimClip* emoteClip = emote && !emote->clip.empty() ? clipFor(emote->clip) : nullptr;
+    const float epk = emoteClip ? 0.0f : ek;  // how much of the simple poses shows
     if (emote) {
         p.idle *= 1 - ek;
-        p.crouch = std::max(p.crouch, ep.crouch * ek * (1 - p.air));
-        if (emote->dance && p.moving < 0.3f) {  // dancing feet, in time with the poses
+        p.crouch = std::max(p.crouch, ep.crouch * epk * (1 - p.air));
+        if (emote->dance && p.moving < 0.3f && !emoteClip) {  // dancing feet, in time with the poses
             p.gait = p.emoteAge * PI / std::max(0.1f, emote->beat);
             p.moving = std::max(p.moving, 0.4f * ek);
             p.run = 0;
@@ -753,6 +799,28 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         }
         p.crouch = std::max(p.crouch, W.crouch * p.moving * (1 - p.run * 0.5f) * (1 - p.air));
     }
+    // Animator clips: a keyframed walk, an emote, a gun's animation. cv: the
+    // channel's value, cw: how much of it shows (0: the game's own animation).
+    float cv[CH_COUNT] = {}, cw[CH_COUNT] = {};
+    auto addClip = [&](const AnimClip* c, float at, float w, bool gunOnly) {
+        if (!c || w <= 0.001f) return;
+        for (int ch = gunOnly ? CH_GUN_X : 0; ch < CH_COUNT; ++ch) {
+            if (!c->has(ch)) continue;
+            float v = c->value(ch, at);
+            cv[ch] = cw[ch] > 0 ? mixf(cv[ch], v, w) : v;
+            cw[ch] = std::max(cw[ch], w);
+        }
+    };
+    if (!B.walkClip.empty() && p.moving > 0.01f && !p.gliding && !p.seated) {
+        if (const AnimClip* wc = clipFor(B.walkClip)) {
+            float ph = p.gait / (2 * PI);
+            addClip(wc, (ph - std::floor(ph)) * wc->length, p.moving * (1 - p.air) * (1 - ek), false);
+        }
+    }
+    addClip(emoteClip, p.emoteAge, ek, false);
+    addClip(p.gunClip, p.gunClipT, p.gunClip ? 1.0f : 0.0f, false);
+    addClip(p.clip, p.clipT, p.clip ? p.clipK : 0.0f, false);
+    auto C = [&](int ch, float base) { return cw[ch] > 0 ? mixf(base, cv[ch], cw[ch]) : base; };
     makeKit();
     const AstroKit& K = kit[p.lod];
     float t = p.time;
@@ -775,7 +843,8 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         float pitch = 1.25f + std::clamp(p.glide, -0.6f, 0.9f) * 0.6f;
         root = root.child({0, 0.55f, 0}, {p.bank, 0, -pitch}).child({0, -0.55f, 0}, {0, 0, 0});
     }
-    if (emote && emote->spin != 0) root = root.child({0, 0, 0}, {0, 2 * PI * emote->spin * p.emoteAge * ek, 0});  // spinning
+    if (emote && emote->spin != 0) root = root.child({0, 0, 0}, {0, 2 * PI * emote->spin * p.emoteAge * epk, 0});  // spinning
+    if (cw[CH_SPIN] > 0) root = root.child({0, 0, 0}, {0, cv[CH_SPIN] * cw[CH_SPIN], 0});
     if (p.seated) root = Rig{MatrixMultiply(MatrixTranslate(0, -0.3f, 0), root.base)};
     if (p.dead >= 0) {
         float k = sstep(0.0f, 0.75f, p.dead);
@@ -787,6 +856,13 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
 
     // ---- legs first: the hip sits where the lower foot touches the ground ----
     LegAngles leg[2] = {legPose(p, -1), legPose(p, 1)};
+    for (int side = 0; side < 2; ++side) {  // a clip's legs
+        const int o = side ? CH_THIGH_R - CH_THIGH_L : 0;
+        leg[side].h = C(CH_THIGH_L + o, leg[side].h);
+        leg[side].abd = C(CH_SPLAY_L + o, leg[side].abd);
+        leg[side].k = C(CH_KNEE_L + o, leg[side].k);
+        leg[side].a = C(CH_ANKLE_L + o, leg[side].a);
+    }
     float hipY = std::max(legReach(leg[0].h, leg[0].k, leg[0].a), legReach(leg[1].h, leg[1].k, leg[1].a)) * B.legs;
     float mv = p.moving;
     hipY += p.run * mv * 0.08f * std::max(0.0f, -std::cos(2 * p.gait));  // bounding flight on a run, in low gravity
@@ -798,12 +874,16 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     float twist = p.showGun ? 0.0f : -0.07f * W.sway * std::sin(p.gait) * mv;  // shoulders swing against the hips
     float roll = p.bank + 0.03f * W.sway * std::cos(p.gait) * mv * (1 - p.run) * (1 - p.air);
     if (emote) {
-        float still = ek * (1 - std::min(1.0f, pose.moving * 2)) * (1 - p.air);  // the hop only standing
-        lean = mixf(lean, ep.lean, ek);
-        roll += ep.sway * ek;
-        twist += ep.twist * ek;
+        float still = epk * (1 - std::min(1.0f, pose.moving * 2)) * (1 - p.air);  // the hop only standing
+        lean = mixf(lean, ep.lean, epk);
+        roll += ep.sway * epk;
+        twist += ep.twist * epk;
         hipY += ep.hop * still;
     }
+    lean = C(CH_LEAN, lean);
+    roll = C(CH_SWAY, roll);
+    twist = C(CH_TWIST, twist);
+    hipY += cv[CH_HOP] * cw[CH_HOP];
     Rig hipL = Rig{MatrixIdentity()}.child({0, hipY, shiftZ}, {roll, twist, -lean});
     Rig hip{MatrixMultiply(hipL.base, root.base)};
 
@@ -875,9 +955,9 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         }
         if (p.thrusting) {
             torso.ball({-0.2f, -0.05f, 0.08f * s}, {0.06f, 0.02f, 0.06f}, {255, 210, 140, 255}, {0, 0, 0}, 1);  // glowing throat
-            gHideSuit = false;  // the jetpack's flames show on any body
+            gHideSuit = gMeasure;  // the jetpack's flames show on any body
             flame(torso, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
-            gHideSuit = model != nullptr;
+            gHideSuit = model != nullptr || gMeasure;
         }
     }
 
@@ -915,6 +995,12 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         float swayZ = 0.012f * std::sin(p.gait) * mv + 0.006f * std::sin(t * 0.45f) * p.idle;
         Matrix gunM = MatrixMultiply(MatrixTranslate(0.23f - 0.06f * p.recoil - 0.04f * (1 - p.ready) + 0.2f * jab, -0.005f + bobY + 0.05f * jab, 0.07f + swayZ),
                                      MatrixMultiply(MatrixRotateZ(aimP), MatrixTranslate(chest.x, chest.y, chest.z)));
+        if (cw[CH_GUN_X] + cw[CH_GUN_Y] + cw[CH_GUN_Z] + cw[CH_GUN_PITCH] + cw[CH_GUN_YAW] + cw[CH_GUN_ROLL] > 0) {  // a gun animation; the hands follow
+            Matrix turn = MatrixMultiply(MatrixMultiply(MatrixRotateX(cv[CH_GUN_ROLL] * cw[CH_GUN_ROLL]), MatrixRotateY(cv[CH_GUN_YAW] * cw[CH_GUN_YAW])),
+                                         MatrixRotateZ(cv[CH_GUN_PITCH] * cw[CH_GUN_PITCH]));
+            gunM = MatrixMultiply(MatrixMultiply(turn, MatrixTranslate(cv[CH_GUN_X] * cw[CH_GUN_X], cv[CH_GUN_Y] * cw[CH_GUN_Y], cv[CH_GUN_Z] * cw[CH_GUN_Z])), gunM);
+        }
+        gGunMag = cv[CH_MAG] * cw[CH_MAG];
         Vector3 fist[2] = {Vector3Transform({0.115f, 0.012f, -0.03f}, gunM), Vector3Transform({0, 0, 0}, gunM)};
         for (int s = -1; s <= 1; s += 2) {
             Vector3 S = Vector3Transform({0, 0.27f, 0.2f * s * B.build}, hipL.base);
@@ -930,9 +1016,11 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
             if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
         }
-        gHideSuit = false;
-        drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t, 0, p.gunSkin);
-        gHideSuit = model != nullptr;
+        gHideSuit = gMeasure;
+        gunAt = MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base));
+        if (!gMeasure) drawGunModel(p.gun, gunAt, t, 0, p.gunSkin, p.gunLook);
+        gGunMag = 0;
+        gHideSuit = model != nullptr || gMeasure;
     } else {
         for (int s = -1; s <= 1; s += 2) {
             // arms swing against the legs: the right arm goes forward with the left leg
@@ -962,10 +1050,17 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
             bool openHand = p.gliding || p.air > 0.5f || p.dead >= 0;
             if (emote) {
                 int side = s > 0 ? 1 : 0;
-                flex = mixf(flex, ep.raise[side] - lean, ek);  // emote arms ignore the lean
-                abd = mixf(abd, ep.out[side], ek);
-                elbow = mixf(elbow, ep.bend[side], ek);
-                if (ek > 0.5f) openHand = ep.open[side];
+                flex = mixf(flex, ep.raise[side] - lean, epk);  // emote arms ignore the lean
+                abd = mixf(abd, ep.out[side], epk);
+                elbow = mixf(elbow, ep.bend[side], epk);
+                if (epk > 0.5f) openHand = ep.open[side];
+            }
+            {  // a clip's arms
+                int side = s > 0 ? 1 : 0, o = side ? CH_RAISE_R - CH_RAISE_L : 0;
+                if (cw[CH_RAISE_L + o] > 0) flex = mixf(flex, cv[CH_RAISE_L + o] - lean, cw[CH_RAISE_L + o]);
+                abd = C(CH_OUT_L + o, abd);
+                elbow = C(CH_BEND_L + o, elbow);
+                if (cw[CH_HAND_L + o] > 0.5f) openHand = cv[CH_HAND_L + o] > 0.5f;
             }
             if (p.dead >= 0) {
                 float k = sstep(0.0f, 0.75f, p.dead);
@@ -987,7 +1082,7 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
             glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, openHand);
         }
         if (emote && p.showGun && !p.gliding && !model)  // the gun slung on the back
-            drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.5f, 0.5f, 0.5f), hip.child({-0.27f, 0.2f, 0}, {0.9f, PI / 2, 0}).base), t, 0, p.gunSkin);
+            drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.5f, 0.5f, 0.5f), hip.child({-0.27f, 0.2f, 0}, {0.9f, PI / 2, 0}).base), t, 0, p.gunSkin, p.gunLook);
     }
 
     // ---- helmet: looks along the aim and stays level while the body leans ----
@@ -996,10 +1091,13 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     float headYaw = 0.3f * std::sin(t * 0.23f) * p.idle * (aiming ? 0.3f : 1.0f);
     float headRoll = 0;
     if (emote) {  // the head joins in, and faces the way the body does
-        look = mixf(look, ep.nod + lean * 0.3f, ek);
-        headYaw = mixf(headYaw, ep.turn, ek);
-        headRoll = ep.tilt * ek;
+        look = mixf(look, ep.nod + lean * 0.3f, epk);
+        headYaw = mixf(headYaw, ep.turn, epk);
+        headRoll = ep.tilt * epk;
     }
+    if (cw[CH_NOD] > 0) look = mixf(look, cv[CH_NOD] + lean * 0.3f, cw[CH_NOD]);
+    headYaw = C(CH_TURN, headYaw);
+    headRoll = C(CH_TILT, headRoll);
     Rig head = hip.child({0.0f, 0.42f, 0}, {headRoll, headYaw, look});
     bone[BONE_HEAD] = head.base;
     const Rig headPlain = head;  // for parts: the size of the helmet, not its shape
@@ -1050,6 +1148,13 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         if (on(64))
             for (int s = -1; s <= 1; s += 2) head.ring({-0.01f, -0.01f, 0.147f * s}, {0.06f, 0.008f, 0.06f}, p.team, {PI / 2, 0, 0}, 0, 0.4f);  // ear rings
     }
+    bone[BONE_MAG] = bone[BONE_BODY];  // a "mag" piece on a body goes with the body
+    if (p.boneOut) {  // for the Animator: where each part is, and the gun
+        for (int b = 0; b < BONE_COUNT; ++b) p.boneOut[b] = bone[b];
+        p.boneOut[BONE_COUNT] = gunAt;
+        p.boneOut[BONE_COUNT + 1] = root.base;
+    }
+    if (gMeasure) return;
     gHideSuit = false;
     if (model) drawImported(*model, bone, base, dye(WHITE), p.dead >= 0 ? 0 : faceK, p.face, p.faceColor);
     if (p.body) drawParts(B, headPlain, hip, p, t);
@@ -1062,7 +1167,171 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
 // ---------------------------------------------------------------------------
 // Guns: grip at the origin, barrel along +X
 // ---------------------------------------------------------------------------
-void drawGunModel(int gun, Matrix base, float t, float flash, int skin) {
+namespace {
+// A gun look from the Gun maker: a kit of parts, or an imported model.
+void drawGunLook(const GunLook& L, int gun, Matrix base, float t, float flash) {
+    const bool small = isSecondary(gun);
+    Rig r{MatrixMultiply(MatrixScale(L.size, L.size, L.size), base)};
+    Color M{L.main[0], L.main[1], L.main[2], 255}, D{L.dark[0], L.dark[1], L.dark[2], 255}, Lt{L.light[0], L.light[1], L.light[2], 255};
+    const float glow = L.glow;
+    const float mag = gGunMag;
+    if (!L.model.empty()) {  // an imported model
+        if (const ImportedModel* m = importedModel(L.model, L.modelTurn, true)) {
+            Matrix sm = MatrixMultiply(MatrixScale(small ? 0.62f : 1.0f, small ? 0.62f : 1.0f, small ? 0.62f : 1.0f), r.base);
+            if (m->has[BONE_BODY]) gfx.draw(m->mesh[BONE_BODY], sm, WHITE, 0, 0.35f);
+            if (m->has[BONE_MAG]) gfx.draw(m->mesh[BONE_MAG], MatrixMultiply(MatrixTranslate(-mag * 0.3f, -mag, 0), sm), WHITE, 0, 0.35f);
+            if (flash > 0) r.ball({small ? 0.32f : 0.55f, 0.03f, 0}, {0.1f, 0.1f, 0.1f}, Lt, {0, 0, 0}, 1);
+            return;
+        }
+    }
+    const float k = small ? 0.62f : 1.0f;
+    const float len = 0.5f * L.bodyLen * k, bl = 0.26f * L.barrelLen * k;
+    const float x0 = len * 0.8f, x1 = x0 + bl, by = 0.035f;  // barrel start, tip, height
+    // body
+    switch (L.body) {
+        case GB_ROUND: r.cyl({len * 0.35f, 0.02f, 0}, {0.1f, len * 0.95f, 0.1f}, M, {0, 0, -PI / 2}, 0, 0.5f); break;
+        case GB_SLEEK:
+            r.soft({len * 0.38f, 0.02f, 0}, {len, 0.07f, 0.05f}, M, {0, 0, 0}, 0, 0.6f);
+            r.box({len * 0.38f, 0.058f, 0}, {len * 0.8f, 0.012f, 0.03f}, Lt, {0, 0, 0}, glow);
+            break;
+        case GB_CHUNKY:
+            r.box({len * 0.35f, 0.02f, 0}, {len * 0.95f, 0.13f, 0.1f}, M);
+            for (int s = -1; s <= 1; s += 2) r.box({len * 0.4f, 0.02f, 0.052f * s}, {len * 0.6f, 0.07f, 0.01f}, D);
+            r.box({len * 0.35f, 0.09f, 0}, {len * 0.5f, 0.02f, 0.05f}, Lt, {0, 0, 0}, glow);
+            break;
+        case GB_RETRO:
+            r.ballHi({len * 0.35f, 0.02f, 0}, {len * 0.95f, 0.13f, 0.11f}, M, 0, 0.7f);
+            for (int i = 0; i < 3; ++i) r.ring({len * (0.15f + i * 0.2f), 0.02f, 0}, {0.13f, 0.012f, 0.13f}, Lt, {0, 0, -PI / 2}, glow);
+            break;
+        default:
+            r.box({len * 0.35f, 0.02f, 0}, {len * 0.9f, 0.09f, 0.07f}, M);
+            r.box({len * 0.3f, 0.075f, 0}, {len * 0.6f, 0.02f, 0.045f}, Lt, {0, 0, 0}, glow);
+            break;
+    }
+    // barrel
+    auto tube = [&](float z, float yy, float rad, Color c) { r.cyl({(x0 + x1) / 2, yy, z}, {rad, bl, rad}, c, {0, 0, -PI / 2}, 0, 0.5f); };
+    switch (L.barrel) {
+        case GBR_DOUBLE: tube(-0.022f, by, 0.035f, D), tube(0.022f, by, 0.035f, D); break;
+        case GBR_TRIPLE: tube(-0.024f, by - 0.01f, 0.03f, D), tube(0.024f, by - 0.01f, 0.03f, D), tube(0, by + 0.03f, 0.03f, D); break;
+        case GBR_WIDE: tube(0, by, 0.075f, D); break;
+        case GBR_COIL:
+            tube(0, by, 0.03f, D);
+            for (int i = 0; i < 5; ++i) r.ring({x0 + bl * (0.1f + i * 0.2f), by, 0}, {0.075f, 0.014f, 0.075f}, Lt, {0, 0, -PI / 2}, glow + 0.2f);
+            break;
+        case GBR_ROTARY: {
+            float spin = t * (flash > 0 ? 30.0f : 2.0f);
+            for (int i = 0; i < 6; ++i) {
+                float a = spin + i * PI / 3;
+                tube(0.03f * std::cos(a), by + 0.03f * std::sin(a), 0.022f, D);
+            }
+            r.ring({x0 + bl * 0.15f, by, 0}, {0.1f, 0.03f, 0.1f}, M, {0, 0, -PI / 2});
+            r.ring({x1 - 0.02f, by, 0}, {0.1f, 0.02f, 0.1f}, M, {0, 0, -PI / 2});
+            break;
+        }
+        default: tube(0, by, 0.04f, D); break;
+    }
+    // muzzle
+    switch (L.muzzle) {
+        case GMZ_BRAKE: r.box({x1 + 0.03f, by, 0}, {0.06f, 0.05f, 0.06f}, D); break;
+        case GMZ_SILENCER: r.cyl({x1 + 0.07f, by, 0}, {0.07f, 0.14f, 0.07f}, D, {0, 0, -PI / 2}, 0, 0.4f); break;
+        case GMZ_RING: r.ring({x1, by, 0}, {0.09f, 0.02f, 0.09f}, Lt, {0, 0, -PI / 2}, glow + 0.4f); break;
+        case GMZ_FLARED: r.cyl({x1 + 0.02f, by, 0}, {0.1f, 0.05f, 0.1f}, M, {0, 0, -PI / 2}, 0, 0.6f); break;
+        default: break;
+    }
+    // stock
+    if (!small) switch (L.stock) {
+        case GS_SHORT: r.box({-0.1f, 0.0f, 0}, {0.16f, 0.075f, 0.05f}, D, {0, 0, 0.05f}); break;
+        case GS_LONG: r.box({-0.18f, -0.015f, 0}, {0.3f, 0.085f, 0.05f}, D, {0, 0, 0.08f}); r.box({-0.32f, -0.03f, 0}, {0.03f, 0.13f, 0.055f}, M); break;
+        case GS_FRAME:
+            r.box({-0.14f, 0.035f, 0}, {0.26f, 0.018f, 0.02f}, D);
+            r.box({-0.14f, -0.035f, 0}, {0.26f, 0.018f, 0.02f}, D, {0, 0, 0.12f});
+            r.box({-0.27f, -0.005f, 0}, {0.02f, 0.11f, 0.04f}, D);
+            break;
+        default: break;
+    }
+    // grip
+    r.box({0.0f, -0.075f, 0}, {0.06f, 0.15f, 0.05f}, D, {0, 0, L.grip == GG_STRAIGHT ? 0.0f : -0.3f});
+    if (L.grip == GG_FOREGRIP) r.box({x0 * 0.85f, -0.05f, 0}, {0.04f, 0.11f, 0.04f}, D);
+    // sight
+    switch (L.sight) {
+        case GSI_DOT:
+            r.box({len * 0.45f, 0.085f, 0}, {0.05f, 0.035f, 0.035f}, D);
+            r.ball({len * 0.45f, 0.09f, 0}, {0.014f, 0.014f, 0.014f}, {255, 40, 40, 255}, {0, 0, 0}, 1);
+            break;
+        case GSI_SCOPE:
+            r.cyl({len * 0.45f, 0.1f, 0}, {0.05f, len * 0.55f, 0.05f}, D, {0, 0, -PI / 2}, 0, 0.5f);
+            r.cyl({len * 0.45f + len * 0.28f, 0.1f, 0}, {0.045f, 0.01f, 0.045f}, Lt, {0, 0, -PI / 2}, 0.6f);
+            break;
+        case GSI_LASER:
+            r.box({x0 * 0.9f, -0.02f, 0.035f}, {0.06f, 0.025f, 0.025f}, D);
+            r.ball({x0 * 0.9f + 0.035f, -0.02f, 0.035f}, {0.012f, 0.012f, 0.012f}, {255, 40, 40, 255}, {0, 0, 0}, 1);
+            break;
+        case GSI_HOLO:
+            r.box({len * 0.45f, 0.08f, 0}, {0.03f, 0.02f, 0.04f}, D);
+            r.ring({len * 0.47f, 0.12f, 0}, {0.06f, 0.008f, 0.06f}, Lt, {0, 0, -PI / 2}, 0.8f);
+            break;
+        default: break;
+    }
+    // magazine (a Reload animation slides it out)
+    {
+        Rig mr = r.child({-mag * 0.3f, -mag, 0}, {0, 0, 0});
+        float mx = small ? 0.0f : len * 0.42f;
+        switch (L.mag) {
+            case GM_BOX: mr.box({mx, -0.07f, 0}, {0.06f, 0.1f, 0.045f}, D, {0, 0, small ? -0.3f : -0.1f}); break;
+            case GM_DRUM: mr.cyl({mx, -0.08f, 0}, {0.13f, 0.06f, 0.13f}, D, {PI / 2, 0, 0}, 0, 0.5f); break;
+            case GM_LONG: mr.box({mx + 0.02f, -0.11f, 0}, {0.05f, 0.18f, 0.04f}, D, {0, 0, -0.25f}); break;
+            case GM_CELLS:
+                for (int i = 0; i < 3; ++i) mr.cyl({mx - 0.04f + i * 0.04f, -0.06f, 0}, {0.03f, 0.08f, 0.03f}, Lt, {0, 0, 0}, glow + 0.3f);
+                break;
+            default: break;
+        }
+    }
+    // extra
+    switch (L.extra) {
+        case GX_BLADE: r.box({x1 + 0.06f, by - 0.045f, 0}, {0.16f, 0.025f, 0.008f}, {210, 215, 225, 255}, {0, 0, -0.08f}, 0, 0.9f); break;
+        case GX_FINS:
+            for (int s = -1; s <= 1; s += 2) r.box({len * 0.2f, 0.07f, 0.04f * s}, {0.12f, 0.05f, 0.008f}, Lt, {0.5f * s, 0, 0.4f}, glow);
+            break;
+        case GX_SPIKES:
+            for (int i = 0; i < 4; ++i) r.box({len * (0.1f + i * 0.2f), 0.085f, 0}, {0.025f, 0.05f, 0.025f}, D, {0, PI / 4, 0});
+            break;
+        case GX_ANTENNA:
+            r.cyl({-0.02f, 0.14f, 0.03f}, {0.008f, 0.2f, 0.008f}, D);
+            r.ball({-0.02f, 0.24f, 0.03f}, {0.025f, 0.025f, 0.025f}, Lt, {0, 0, 0}, 0.4f + 0.6f * (0.5f + 0.5f * std::sin(t * 6)));
+            break;
+        default: break;
+    }
+    float tip = x1 + (L.muzzle == GMZ_SILENCER ? 0.14f : 0.03f);
+    if (flash > 0) {
+        float fsz = L.muzzle == GMZ_SILENCER ? 0.5f : 1.0f;
+        r.ball({tip + 0.04f, by, 0}, {0.12f * fsz, 0.12f * fsz, 0.12f * fsz}, Lt, {0, 0, 0}, 1);
+        r.ball({tip + 0.04f, by, 0}, {0.06f * fsz, 0.06f * fsz, 0.06f * fsz}, WHITE, {0, 0, 0}, 1);
+    }
+}
+}  // namespace
+
+const AnimClip* gunClipNow(const GunLook* look, int anim, float t) {
+    if (!look || anim < 0 || anim >= GA_COUNT || look->anim[anim].empty()) return nullptr;
+    const AnimClip* c = clipFor(look->anim[anim]);
+    if (!c || (!c->loop && t > c->length) || (c->loop && t > 10)) return nullptr;
+    return c;
+}
+
+Matrix gunClipMatrix(const AnimClip* c, float t) {
+    if (!c) return MatrixIdentity();
+    Matrix turn = MatrixMultiply(MatrixMultiply(MatrixRotateX(c->value(CH_GUN_ROLL, t)), MatrixRotateY(c->value(CH_GUN_YAW, t))),
+                                 MatrixRotateZ(c->value(CH_GUN_PITCH, t)));
+    return MatrixMultiply(turn, MatrixTranslate(c->value(CH_GUN_X, t), c->value(CH_GUN_Y, t), c->value(CH_GUN_Z, t)));
+}
+
+void setGunMag(float out) { gGunMag = out; }
+
+void drawGunModel(int gun, Matrix base, float t, float flash, int skin, const GunLook* look) {
+    if (gMeasure) return;
+    if (look) {
+        drawGunLook(*look, gunShape(gun), base, t, flash);
+        return;
+    }
     const GunInfo& g = kGuns[gun];
     gun = gunShape(gun);  // a custom gun is shaped like the gun it was made from
     Rig r{base};

@@ -45,6 +45,7 @@ struct CustomEmote {
     unsigned char color[3] = {140, 235, 255};  // the face's light
     FaceDots face[2];     // the second is used when twoFaces
     bool twoFaces = false;
+    std::string clip;     // made in the Animator: the clip's hash (clip.hpp) plays instead of the poses
 };
 
 std::string encodeEmote(const CustomEmote& e);

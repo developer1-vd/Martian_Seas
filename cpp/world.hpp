@@ -135,6 +135,7 @@ struct Input {
     bool swap = false;     // pressed: to your secondary (pistol) and back
     int emote = 0;         // pressed: play the emote in this slot, 1 to kMaxEmotes (emotes.hpp)
     bool upgrade = false;  // pressed: spend oil on a weapon upgrade (Survival)
+    bool inspect = false;  // pressed: look your gun over (a gun look's Inspect animation)
 };
 
 struct Player {
@@ -178,6 +179,14 @@ struct Player {
     std::string emoteNow;
     std::string body;      // custom body recipe (body.hpp), "" the plain astronaut  // its recipe (emotes.hpp), for drawing it
     std::string emotes[kMaxEmotes];  // the emotes this person made (recipes; "" = an empty slot)
+    std::vector<std::string> gunLooks;  // their gun looks (gunlook.hpp recipes): only the host has these
+    std::string gunLook;   // the look of the gun in their hands ("" the gun's own)
+    mutable std::string lookSent;  // host: the look last put in a snapshot
+    int gunAnim = -1;      // a look's animation playing (GunAnim), -1 none
+    float gunAnimT = 0;    // seconds into it
+    int lastGun = -1;      // to see a gun change (Equip)
+    // True if their body, emotes or gun looks use this model or clip (a hash).
+    bool uses(const std::string& hash) const;
     float oil = 0;         // Survival: oil carried
     int up = 0;            // Survival: weapon upgrade level
 
@@ -250,6 +259,13 @@ struct Helper {
 };
 
 enum LandmarkKind { LM_BEACON, LM_ROVER, LM_LANDER, LM_MONOLITH, LM_FLAG, LM_ICE, LM_DISH, LM_SKULL };
+
+// Asks (MGET lines into out) for every model and clip these recipes use that we don't have.
+void askAssets(std::string& out, const std::vector<std::string>& recipes);
+class World;
+// Looks up every clip the players' gun looks, emotes and walks use, so the
+// missing ones show in missingClips() before they are first played.
+void touchClips(const World& w);
 
 class World {
 public:
@@ -379,6 +395,7 @@ public:
     // The emotes a player made (recipes, slot 1 first; broken ones are left out).
     void setEmotes(int id, const std::vector<std::string>& recipes);
     void setBody(int id, const std::string& recipe);
+    void setGunLooks(int id, const std::vector<std::string>& recipes);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);

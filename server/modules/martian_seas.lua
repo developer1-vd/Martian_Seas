@@ -225,7 +225,7 @@ local function check(old, new, bank, t)
   out.spent = spent
 
   -- the body they made: one short recipe
-  if type(new.body) == "string" and #new.body <= 200 then out.body = new.body else out.body = old.body end
+  if type(new.body) == "string" and #new.body <= 260 then out.body = new.body else out.body = old.body end
 
   -- the emotes they made: eight short recipes at most
   if type(new.emotes) == "table" then
@@ -239,6 +239,19 @@ local function check(old, new, bank, t)
     out.emotes = old.emotes
   end
   out.shields = shields_now + bought_shields
+
+  -- gun looks and Animator clips: short text, a limited number
+  local function keep_list(list, oldlist, most, longest)
+    if type(list) ~= "table" then return oldlist end
+    local kept = {}
+    for _, r in ipairs(list) do
+      if #kept >= most then break end
+      if type(r) == "string" and #r <= longest and not r:find("%s") then kept[#kept + 1] = r end
+    end
+    return kept
+  end
+  out.guns = keep_list(new.guns, old.guns, 16, 400)
+  out.anims = keep_list(new.anims, old.anims, 24, 5000)
 
   local rentals = set_of(old.rentals)
   local gspent = math.max(gspent0, num(new.gems_spent))
@@ -324,6 +337,19 @@ local function before_delete(context, payload)
   return payload
 end
 
+-- "test" and "demo" are local test-mode accounts in the game (everything free):
+-- no online account may take those names.
+local function before_auth(context, payload)
+  if payload and payload.create then
+    local name = string.lower(payload.username or "")
+    if name == "test" or name == "demo" then
+      error({"test and demo are only for local test accounts", 3})  -- 3: invalid argument
+    end
+  end
+  return payload
+end
+
+nk.register_req_before(before_auth, "AuthenticateEmail")
 nk.register_req_before(before_write, "WriteStorageObjects")
 nk.register_req_before(before_delete, "DeleteStorageObjects")
 

@@ -62,6 +62,7 @@ struct CustomBody {
     std::string model;  // an imported model's hash (32 hex), "" none
     int modelTurn = 0;  // quarter turns, if the model faces the wrong way
     WalkStyle walk;
+    std::string walkClip;  // a walk cycle made in the Animator (clip.hpp hash), "" none
 };
 
 std::string encodeBody(const CustomBody& b);
@@ -73,7 +74,9 @@ bool isModelHash(const std::string& h);
 constexpr size_t kMaxModelBytes = 512 * 1024;
 // Which bone a piece hangs on.
 enum ModelBone { BONE_BODY, BONE_HEAD, BONE_ARM_L, BONE_ARM_R, BONE_FORE_L, BONE_FORE_R, BONE_LEG_L, BONE_LEG_R,
-                 BONE_SHIN_L, BONE_SHIN_R, BONE_FOOT_L, BONE_FOOT_R, BONE_COUNT };
+                 BONE_SHIN_L, BONE_SHIN_R, BONE_FOOT_L, BONE_FOOT_R,
+                 BONE_MAG,  // a gun's magazine ("mag", "magazine"); on a body it goes with the body
+                 BONE_COUNT };
 int boneForName(const std::string& name);  // -1: no part of the body in the name
 
 struct ModelGeo {

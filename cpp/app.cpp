@@ -17,6 +17,7 @@
 #include <atomic>
 #include <fstream>
 #include <thread>
+#include <tuple>
 #include <sstream>
 #if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
@@ -37,6 +38,8 @@ static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "online.hpp"
 #include "censor.hpp"
 #include "voice.hpp"
+#include "sfx.hpp"
+#include "gunlook.hpp"
 #include "touch.hpp"
 #include "scene.hpp"
 #include "space.hpp"
@@ -62,6 +65,7 @@ struct Settings {
     bool chatOn = true;        // multiplayer text chat
     bool voiceOn = true;       // multiplayer voice chat (hold Q)
     float voiceVolume = 1.0f;  // others' voices, 0..2
+    float sfxVolume = 0.7f;    // gun shots, 0..2
     int doom = 1;              // doomsday rocket: 0 never, 1 sometimes, 2 often
     int paradox = 1;           // time paradoxes: the same
 } settings;
@@ -569,6 +573,35 @@ struct Profile {
         pending.body = recipe.empty() ? "-" : recipe;
         save();
     }
+    // Gun looks (gunlook.hpp recipes) and the Animator's clips (clip.hpp text).
+    std::vector<std::string> gunLooks() const { return listOf(!pending.guns.empty() ? pending.guns : wallet.guns); }
+    std::vector<std::string> anims() const { return listOf(!pending.anims.empty() ? pending.anims : wallet.anims); }
+    void setGunLooks(const std::vector<std::string>& list) {
+        pending.guns = list.empty() ? std::vector<std::string>{"-"} : list;
+        save();
+    }
+    // Keeps a clip (and puts it in the models folder). Its hash, "" if it is not a clip or there is no room.
+    std::string addAnim(const std::string& text) {
+        std::string hash;
+        if (!storeClip(text, hash)) return "";
+        auto all = anims();
+        for (auto& a : all) if (clipHash(a) == hash) return hash;
+        if (all.size() >= size_t(kMaxAnims)) all.erase(all.begin());  // the oldest goes
+        all.push_back(text);
+        pending.anims = all;
+        save();
+        return hash;
+    }
+    // Puts every clip of this account in the models folder, so games can send them.
+    void storeAnims() const {
+        std::string h;
+        for (auto& a : anims()) storeClip(a, h);
+    }
+    static std::vector<std::string> listOf(const std::vector<std::string>& v) {
+        std::vector<std::string> out;
+        for (auto& x : v) if (x != "-" && !x.empty()) out.push_back(x);
+        return out;
+    }
     void setEmote(int slot, const std::string& recipe) {
         auto all = emotes();
         if (slot < 0 || slot >= kMaxEmotes) return;
@@ -581,7 +614,11 @@ struct Profile {
     // The owner has unlimited MarsCoin and MarsGems, unless Account settings says not.
     static constexpr long kUnlimited = 999999;
     long flagsNow() const { long f = pending.flags >= 0 ? pending.flags : wallet.flags; return f < 0 ? 0 : f; }
-    bool unlimited() const { return isOwner() && !(flagsNow() & 1); }
+    bool unlimited() const { return (isOwner() && !(flagsNow() & 1)) || testMode(); }
+    // Test mode: a local account named "test" or "demo" has everything, unlimited
+    // MarsCoin and MarsGems, and a daily reward every time. It can't go online
+    // (the online server refuses those names), so none of it leaves this computer.
+    bool testMode() const { return !guest && !onlineAcct && isTestAccountName(name); }
     long coins() const { return unlimited() ? kUnlimited : wallet.balance() + pending.coins - pending.spent; }
     long gems() const { return unlimited() ? kUnlimited : wallet.gemBalance() + pending.gems - pending.gemsSpent; }
     // Seconds left on a one-day item (0: none).
@@ -881,6 +918,7 @@ Input readInput(Look& look, bool captured) {
     in.grenade = IsKeyPressed(KEY_Z) || touch::pressed(touch::GRENADE);
     in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
     in.upgrade = IsKeyPressed(KEY_U) || touch::pressed(touch::UPGRADE);
+    in.inspect = IsKeyPressed(KEY_I);  // look your gun over (a gun look's Inspect animation)
     return in;
 }
 
@@ -1832,12 +1870,20 @@ void chatAndVoiceMenu() {
             opt("Voice volume", std::to_string(int(settings.voiceVolume * 100 + 0.5f)) + "%"),
             tr("Muted players"),
             tr("Banned players"),
+            opt("Gun sounds", std::to_string(int(settings.sfxVolume * 100 + 0.5f)) + "%"),
             tr("Back"),
         };
-        int c = Menu::choose(tr("Chat and voice"), items, sel,
+        int c = Menu::choose(tr("Sound, chat and voice"), items, sel,
                              {tr("Ctrl+T to type in a multiplayer game"), tr("hold Q to talk in a multiplayer game"), "", tr("unmute people you muted"),
-                              tr("people banned from games you host"), ""});
-        if (c < 0 || c == 5) return;
+                              tr("people banned from games you host"), tr("every shot you hear"), ""});
+        if (c < 0 || c == 6) return;
+        if (c == 5) {
+            sel = c;
+            settings.sfxVolume = settings.sfxVolume >= 1.99f ? 0.0f : settings.sfxVolume + 0.25f;
+            sfx::setVolume(settings.sfxVolume);
+            sfx::play(SND_BANG, 1, 1);
+            continue;
+        }
         if (c == 4) { sel = c; bannedMenu(); continue; }
         sel = c;
         if (c == 0) settings.chatOn = !settings.chatOn;
@@ -1863,6 +1909,27 @@ void chatAndVoiceMenu() {
 // ---------------------------------------------------------------------------
 // Time paradoxes on screen: a tint for each, the rewind's tape, a label
 // ---------------------------------------------------------------------------
+// Every new shot makes its gun's sound (or its gun look's), quieter far away.
+void shotSounds(const World& w, int viewId) {
+    static float lastFlash[World::kMaxPlayers] = {};
+    const Player& me = w.players[size_t(viewId)];
+    for (const Player& p : w.players) {
+        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
+        bool shot = p.alive && p.flash > lastFlash[id] + 0.01f;
+        lastFlash[id] = p.flash;
+        if (!shot) continue;
+        float d = std::hypot(std::hypot(p.x - me.x, p.y - me.y), p.z - me.z);
+        if (d > 70) continue;
+        int kind = sfx::gunSound(p.gun);
+        float pitch = 1;
+        if (const GunLook* look = gunLookFor(p.gunLook)) {
+            if (look->sound != SND_GAME) kind = look->sound;
+            pitch = look->pitch;
+        }
+        sfx::play(kind, pitch, 1 / (1 + d / 9));
+    }
+}
+
 void paradoxScreen(const World& w, int myId, const Camera3D& cam, float time) {
     const int SW = GetScreenWidth(), SH = GetScreenHeight();
     float sea = w.seaNow();
@@ -1916,6 +1983,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     float yaw = viewId == myId ? look.yaw : vp.a, pitch = viewId == myId ? look.pitch : vp.pitch;
     int cam = settings.camMode;
     if (vp.alive && vp.emoteT > 0 && vp.emote > 0 && vp.vehicle < 0) cam = CAM_EMOTE;  // turn round to see the face
+    shotSounds(w, viewId);
     sv.render(w, viewId, cam, yaw, pitch, time, dt);
     if (settings.autoQuality) gfx.adaptQuality(dt);
     BeginDrawing();
@@ -2110,7 +2178,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     }
     w.doomRate = settings.doom;
     w.paradoxRate = settings.paradox;
-    w.setupPlayers(prof.name, prof.isOwner() && mode != Mode::Explore);
+    w.setupPlayers(prof.name, (prof.isOwner() || prof.testMode()) && mode != Mode::Explore);
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
@@ -2119,9 +2187,12 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         w.setKit(0, prof.kitSuit(), battle ? prof.kitGun() : -1, prof.hidden(), battle ? prof.kitSecondary() : -1, prof.kitSkin());
         w.setEmotes(0, prof.emotes());
         w.setBody(0, prof.body());
+        w.setGunLooks(0, prof.gunLooks());
+        prof.storeAnims();
     }
     if (const char* r = std::getenv("MARTIAN_SEAS_EMOTE_RECIPE")) w.setEmotes(0, {r});  // for screenshots: slot 1
     if (const char* r = std::getenv("MARTIAN_SEAS_BODY_RECIPE")) w.setBody(0, r);  // for screenshots
+    if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) w.setGunLooks(0, {r});  // for screenshots
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
@@ -2227,12 +2298,14 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                 }
                 if (GetTime() - modelAskAt > 4) {  // models we saw but don't have: ask whoever wears them
                     modelAskAt = GetTime();
-                    for (auto& h : missingModels())
+                    touchClips(w);
+                    auto miss = missingModels();
+                    for (auto& h : missingClips()) miss.push_back(h);
+                    for (auto& h : miss)
                         if (++modelAsked[h] <= 5)
                             for (auto& r : remotes) {
                                 const Player* q = r.conn.playerId >= 0 ? findPlayer(w, r.conn.playerId) : nullptr;
-                                const CustomBody* b = q ? bodyFor(q->body) : nullptr;
-                                if (b && b->model == h) { r.conn.out += "MGET " + h + "\n"; break; }
+                                if (q && q->uses(h)) { r.conn.out += "MGET " + h + "\n"; break; }
                             }
                 }
                 for (auto& r : remotes) {
@@ -2285,8 +2358,10 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0, upg = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                            is >> mel >> gren >> swp >> emo >> upg;  // older clients send none of these
+                            int insp = 0;
+                            is >> mel >> gren >> swp >> emo >> upg >> insp;  // older clients send none of these
                             if (upg == 1) r.input.upgrade = true;
+                            if (insp == 1) r.input.inspect = true;
                             if (emo > 0 && emo <= kMaxEmotes) r.input.emote = emo;
                             if (swp == 1) r.input.swap = true;
                             if (mel == 1) r.input.melee = true;
@@ -2315,13 +2390,19 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             std::vector<std::string> list;
                             for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
                             w.setEmotes(r.conn.playerId, list);
+                            askAssets(r.conn.out, list);
                         } else if (line.rfind("BODY ", 0) == 0 && r.conn.playerId >= 0) {  // their custom body
                             w.setBody(r.conn.playerId, line.substr(5));
-                            const CustomBody* b = bodyFor(line.substr(5));
-                            if (b && !b->model.empty() && modelPath(b->model).empty()) r.conn.out += "MGET " + b->model + "\n";
+                            askAssets(r.conn.out, {line.substr(5)});
+                        } else if (line.rfind("GUNS ", 0) == 0 && r.conn.playerId >= 0) {  // their gun looks
+                            std::istringstream is(line.substr(5));
+                            std::vector<std::string> list;
+                            for (std::string g; list.size() < size_t(kMaxGunLooks) && is >> g;) list.push_back(g);
+                            w.setGunLooks(r.conn.playerId, list);
+                            askAssets(r.conn.out, list);
                         } else if (line.rfind("MFILE ", 0) == 0 && r.conn.playerId >= 0) {  // a model we asked for
                             std::string done;
-                            if (modelInbox.add(line, done)) forgetImportedModel(done);
+                            if (modelInbox.add(line, done)) forgetImportedModel(done), forgetClip(done);
                         } else if (line.rfind("MGET ", 0) == 0 && r.conn.playerId >= 0) {  // someone wants a model we have
                             if (r.modelsSent < 24)
                                 for (auto& c : modelChunks(line.substr(5))) r.conn.out += c + "\n";
@@ -2390,6 +2471,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     r.input.gun = -1;
                     r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = r.input.swap = false;
                     r.input.emote = 0;
+                    r.input.inspect = false;
                 }
             w.step(dt, inputs);
             for (int id : w.cheaters)  // anti-cheat caught an aimbot (never the host: their game decides)
@@ -2570,6 +2652,14 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         for (const std::string& e : prof.emotes()) conn.out += " " + (e.empty() ? std::string("-") : e);
         conn.out += "\n";
         if (!prof.body().empty()) conn.out += "BODY " + prof.body() + "\n";
+        prof.storeAnims();
+        auto looks = prof.gunLooks();
+        if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) looks = {r};  // for tests
+        if (!looks.empty()) {
+            conn.out += "GUNS";
+            for (auto& g : looks) conn.out += " " + g;
+            conn.out += "\n";
+        }
     }
 
     int myId = -1;
@@ -2656,13 +2746,16 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
                 for (auto& c : modelChunks(line.substr(5))) conn.out += c + "\n";
             } else if (line.rfind("MFILE ", 0) == 0) {  // someone's model, passed on by the host
                 std::string done;
-                if (modelInbox.add(line, done)) forgetImportedModel(done);
+                if (modelInbox.add(line, done)) forgetImportedModel(done), forgetClip(done);
             }
             else pending.push_back(line);
         }
         if (GetTime() - modelAskAt > 4) {  // models we saw but don't have
             modelAskAt = GetTime();
-            for (auto& h : missingModels())
+            touchClips(w);
+            auto miss = missingModels();
+            for (auto& h : missingClips()) miss.push_back(h);
+            for (auto& h : miss)
                 if (++modelAsked[h] <= 5) conn.out += "MGET " + h + "\n";
         }
         if (conn.closed) { lost = tr("Lost connection to the host."); return false; }
@@ -2686,9 +2779,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             wasAlive = me->alive;
         }
         char buf[176];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
                       look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap),
-                      in.emote, int(in.upgrade));
+                      in.emote, int(in.upgrade), int(in.inspect));
         conn.out += buf;
         netPump(conn);
         return true;
@@ -3107,6 +3200,7 @@ void dailyReward(Profile& prof) {
         if (!prof.loadWallet(err)) return;  // the server is down: try again later
     }
     long today = todayNumber(), last = prof.dailyDayNow();
+    if (prof.testMode() && last >= today) last = today - 1;  // test mode: no waiting for tomorrow
     if (last >= today) return;
     long streak = prof.streakNow(), shields = prof.shieldsNow(), used = 0;
     bool lost = false;
@@ -3471,6 +3565,800 @@ std::string workshopMaker(Profile& prof, int kind) {
 // face drawn dot by dot on the visor, and what it says. Saved in a slot on your
 // account. Free: making emotes is the point.
 // A 3D astronaut doing the emote, drawn in `box` (1080p UI units).
+// ---------------------------------------------------------------------------
+// The Animator: a small Blender-style editor for clips (clip.hpp).
+//   Viewport: click a joint, drag its coloured rings (turn) or arrows (move);
+//             right-drag to orbit, the wheel to zoom.
+//   Timeline: a dope sheet of keyframes, or the graph editor (Tab) with the
+//             curves; click or drag a key, drag the top to scrub.
+//   Keys: Space play, I key the joint, K key everything, X delete, Ctrl+C/V,
+//         Ctrl+Z/Y undo, T easing, A select all, O onion skin, arrows step.
+// The caller keeps the clip with Profile::addAnim when this returns true.
+// ---------------------------------------------------------------------------
+namespace {
+struct AnimView {
+    float yaw = -0.9f, pitch = 0.2f, dist = 4.0f, height = 0.85f;
+};
+
+std::vector<int> jointsFor(int kind) {
+    std::vector<int> j;
+    for (int i = 0; i < J_COUNT; ++i)
+        if (kind == CLIP_GUN || (i != J_GUN && i != J_MAG)) j.push_back(i);
+    return j;
+}
+
+Color channelColor(int k) {
+    static const Color c[6] = {{235, 80, 80, 255}, {110, 210, 90, 255}, {90, 150, 255, 255},
+                               {240, 200, 70, 255}, {80, 220, 220, 255}, {220, 110, 230, 255}};
+    return c[std::clamp(k, 0, 5)];
+}
+}  // namespace
+
+bool animator(const Profile& prof, AnimClip& clip, const std::string& title, const CustomBody* body, const GunLook* look) {
+    const int kind = clip.kind;
+    const std::vector<int> joints = jointsFor(kind);
+    AnimView view;
+    if (kind == CLIP_GUN) view.yaw = -1.25f, view.dist = 2.4f, view.height = 0.85f;
+    float t = 0;
+    bool playing = false, graph = std::getenv("MARTIAN_SEAS_ANIM_GRAPH") != nullptr, onion = true;  // (for screenshots)
+    int sel = kind == CLIP_GUN ? J_GUN : J_ARM_R;  // the selected joint
+    std::set<std::pair<int, int>> keySel;            // selected keys: channel, frame
+    std::vector<AnimClip> undo, redo;
+    std::vector<std::tuple<int, int, Key>> copied;   // channel, frames after the first, key
+    const AnimClip original = clip;
+    CustomBody bodyCopy;  // without its own walk clip, which this one replaces
+    if (body) {
+        bodyCopy = *body;
+        bodyCopy.walkClip.clear();
+        body = &bodyCopy;
+    }
+    auto push = [&] {
+        undo.push_back(clip);
+        if (undo.size() > 120) undo.erase(undo.begin());
+        redo.clear();
+    };
+    auto frames = [&] { return std::max(1, int(std::lround(clip.length * kClipFps))); };
+    auto frameOf = [&](float s) { return int(std::lround(s * kClipFps)); };
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& s) { note = s, noteAt = GetTime(); };
+
+    // the layout (1080p units)
+    const float topH = 64, leftW = 320, tlY = 700;
+    // what the astronaut is doing under the clip
+    auto basePose = [&](float at) {
+        AstroPose ps;
+        ps.time = float(GetTime());
+        ps.body = body ? body : bodyFor(prof.body());
+        const ShopItem* suit = shopItem(prof.skin());
+        if (!prof.guest && suit && suit->kind == SHOP_SUIT) {
+            ps.suit = {suit->r, suit->g, suit->b, 255};
+            ps.suitShine = suit->shine, ps.style = suit->style;
+            ps.accent = {suit->ar, suit->ag, suit->ab, suit->aa};
+            ps.visor = {suit->vr, suit->vg, suit->vb, 255};
+        }
+        ps.showGun = kind == CLIP_GUN;
+        ps.gunLook = look;
+        if (look) ps.gun = std::clamp(look->gun, 0, GUN_COUNT - 1);
+        if (kind == CLIP_WALK) {
+            ps.moving = 1;
+            ps.gait = at / std::max(0.2f, clip.length) * 2 * PI;
+        } else if (kind == CLIP_EMOTE) {
+            ps.idle = 0;
+        }
+        ps.clip = &clip;
+        ps.clipT = at;
+        return ps;
+    };
+    const float modelYaw = PI / 2;  // the astronaut faces the camera's default side
+    Matrix M[BONE_COUNT + 2];
+    auto measure = [&](const AnimClip& c, float at, Matrix* out) {
+        AstroPose ps = basePose(at);
+        ps.clip = &c;
+        ps.measure = true;
+        ps.boneOut = out;
+        drawAstronaut(ps, place(0, 0, 0, modelYaw));
+    };
+    // a joint's place, and the point that shows how its channels move it
+    auto jointPos = [&](int j, const Matrix* m, Vector3& pos, Vector3& probe) {
+        auto at = [&](int b, Vector3 v) { return Vector3Transform(v, m[b]); };
+        switch (j) {
+            case J_ROOT: pos = at(BONE_COUNT + 1, {0, 0, 0}); probe = at(BONE_BODY, {0.3f, 0.1f, 0}); break;
+            case J_BODY: pos = at(BONE_BODY, {0, 0, 0}); probe = at(BONE_BODY, {0.05f, 0.45f, 0}); break;
+            case J_HEAD: pos = at(BONE_HEAD, {0, 0.05f, 0}); probe = at(BONE_HEAD, {0.2f, 0.12f, 0.03f}); break;
+            case J_ARM_L: case J_ARM_R: {
+                int b = j == J_ARM_L ? BONE_ARM_L : BONE_ARM_R;
+                pos = at(b, {0, 0, 0}), probe = at(b, {0, -0.21f, 0});
+                break;
+            }
+            case J_FORE_L: case J_FORE_R: {
+                int b = j == J_FORE_L ? BONE_FORE_L : BONE_FORE_R;
+                pos = at(b, {0, 0, 0}), probe = at(b, {0, -0.2f, 0});
+                break;
+            }
+            case J_HAND_L: case J_HAND_R: pos = probe = at(j == J_HAND_L ? BONE_FORE_L : BONE_FORE_R, {0, -0.19f, 0}); break;
+            case J_THIGH_L: case J_THIGH_R: {
+                int b = j == J_THIGH_L ? BONE_LEG_L : BONE_LEG_R;
+                pos = at(b, {0, 0, 0}), probe = at(b, {0, -0.23f, 0});
+                break;
+            }
+            case J_SHIN_L: case J_SHIN_R: {
+                int b = j == J_SHIN_L ? BONE_SHIN_L : BONE_SHIN_R;
+                pos = at(b, {0, 0, 0}), probe = at(b, {0, -0.17f, 0});
+                break;
+            }
+            case J_FOOT_L: case J_FOOT_R: {
+                int b = j == J_FOOT_L ? BONE_FOOT_L : BONE_FOOT_R;
+                pos = at(b, {0, 0, 0}), probe = at(b, {0.13f, -0.07f, 0});
+                break;
+            }
+            case J_GUN: pos = at(BONE_COUNT, {0, 0, 0}); probe = at(BONE_COUNT, {0.5f, 0.12f, 0.08f}); break;  // off every axis, so each turn moves it
+            default: pos = probe = at(BONE_COUNT, {0.25f, -0.2f, 0}); break;  // the magazine
+        }
+    };
+    struct Handle {
+        int ch;
+        bool move;
+        Vector3 pos, axis;  // turn: the ring's axis; move: the arrow's way
+        Color col;
+        std::vector<Vector2> line;  // on screen
+    };
+    int dragCh = -1, dragKeys = 0, scrubbing = 0, orbiting = 0;
+    int dragFrame0 = 0;
+    float dragVal0 = 0;
+    Vector2 dragM0{};
+    float tlScroll = 0;
+    bool changed = false;
+    Camera3D cam{};
+    auto toScreen = [&](Vector3 p) {
+        Vector2 s = GetWorldToScreenEx(p, cam, GetScreenWidth(), GetScreenHeight());
+        return Vector2{s.x / K(), s.y / K()};
+    };
+    auto distSeg = [](Vector2 p, Vector2 a, Vector2 b) {
+        Vector2 ab = Vector2Subtract(b, a);
+        float l2 = Vector2LengthSqr(ab);
+        float u = l2 > 0 ? std::clamp(Vector2DotProduct(Vector2Subtract(p, a), ab) / l2, 0.0f, 1.0f) : 0;
+        return Vector2Distance(p, Vector2Add(a, Vector2Scale(ab, u)));
+    };
+    auto channelsOf = [&](int j) {
+        std::vector<int> v;
+        for (int c : jointInfo(j).ch) if (c >= 0) v.push_back(c);
+        return v;
+    };
+    auto keyJoint = [&](int j, int fr) {
+        for (int c : channelsOf(j)) clip.setKey(c, fr / kClipFps, clip.value(c, fr / kClipFps));
+    };
+    auto deleteSelected = [&] {
+        if (keySel.empty()) return;
+        push();
+        for (auto& [c, f] : keySel) clip.removeKey(c, f / kClipFps);
+        keySel.clear();
+        changed = true;
+    };
+    auto setEase = [&](int e) {
+        if (keySel.empty()) return;
+        push();
+        for (auto& [c, f] : keySel) {
+            int i = clip.keyAt(c, f / kClipFps);
+            if (i >= 0) clip.keys[size_t(c)][size_t(i)].ease = e;
+        }
+        changed = true;
+        tell(trf("Easing: {0}", {tr(kEaseNames[e])}));
+    };
+    int easeMenu = -1;  // a popup of easings, open at the mouse
+    Vector2 easeAt{};
+
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        const float dt = GetFrameTime();
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        const Vector2 md = {GetMouseDelta().x / K(), GetMouseDelta().y / K()};
+        const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER);
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        const bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT), down = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        const bool rpressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+        const Rectangle vp{leftW, topH, RW() - leftW, tlY - topH};  // the viewport
+        const Rectangle tl{leftW, tlY, RW() - leftW - 20, 1080 - tlY - 44};  // the timeline's keys
+        const bool inVp = m.x >= vp.x && m.x < vp.x + vp.width && m.y >= vp.y && m.y < vp.y + vp.height, inTl = m.y >= tlY && m.y < 1080 - 44;
+        int fr = frameOf(t);
+
+        // ---- keys ----
+        if (IsKeyPressed(KEY_ESCAPE)) {
+            if (easeMenu >= 0) easeMenu = -1;
+            else if (!changed || Menu::choose(tr("Leave the Animator without saving?"), {tr("Keep editing"), tr("Leave without saving")}) == 1) {
+                clip = original;
+                return false;
+            }
+            freshFrame();
+        }
+        if (IsKeyPressed(KEY_SPACE)) playing = !playing;
+        if (IsKeyPressed(KEY_TAB)) graph = !graph;
+        if (IsKeyPressed(KEY_O)) onion = !onion;
+        if (IsKeyPressed(KEY_RIGHT)) playing = false, t = std::min(clip.length, (fr + 1) / kClipFps);
+        if (IsKeyPressed(KEY_LEFT)) playing = false, t = std::max(0.0f, (fr - 1) / kClipFps);
+        if (IsKeyPressed(KEY_HOME)) t = 0;
+        if (IsKeyPressed(KEY_END)) t = clip.length;
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_DOWN)) {  // the next or previous key of anything
+            float best = IsKeyPressed(KEY_UP) ? 1e9f : -1e9f;
+            for (auto& ks : clip.keys)
+                for (auto& k : ks) {
+                    if (IsKeyPressed(KEY_UP) && k.t > t + 1e-3f) best = std::min(best, k.t);
+                    if (IsKeyPressed(KEY_DOWN) && k.t < t - 1e-3f) best = std::max(best, k.t);
+                }
+            if (std::fabs(best) < 1e8f) t = best, playing = false;
+        }
+        if (IsKeyPressed(KEY_I) && !ctrl) { push(); keyJoint(sel, fr); changed = true; tell(trf("Keyed {0}", {tr(jointInfo(sel).name)})); }
+        if (IsKeyPressed(KEY_K)) {
+            push();
+            for (int j : joints) keyJoint(j, fr);
+            changed = true;
+            tell(tr("Keyed the whole pose"));
+        }
+        if (IsKeyPressed(KEY_X) || IsKeyPressed(KEY_DELETE)) deleteSelected();
+        if (IsKeyPressed(KEY_A) && !ctrl) {
+            if (!keySel.empty() && !shift) keySel.clear();
+            else
+                for (int c = 0; c < CH_COUNT; ++c)
+                    for (auto& k : clip.keys[size_t(c)]) keySel.insert({c, frameOf(k.t)});
+        }
+        if (IsKeyPressed(KEY_T)) {
+            int e = EASE_SMOOTH;
+            if (!keySel.empty()) {
+                auto [c, f] = *keySel.begin();
+                int i = clip.keyAt(c, f / kClipFps);
+                if (i >= 0) e = (clip.keys[size_t(c)][size_t(i)].ease + 1) % EASE_COUNT;
+            }
+            setEase(e);
+        }
+        if (ctrl && IsKeyPressed(KEY_C) && !keySel.empty()) {
+            copied.clear();
+            int first = 1 << 30;
+            for (auto& [c, f] : keySel) first = std::min(first, f);
+            for (auto& [c, f] : keySel) {
+                int i = clip.keyAt(c, f / kClipFps);
+                if (i >= 0) copied.push_back({c, f - first, clip.keys[size_t(c)][size_t(i)]});
+            }
+            tell(trf("Copied {0} keys", {std::to_string(copied.size())}));
+        }
+        if (ctrl && IsKeyPressed(KEY_V) && !copied.empty()) {
+            push();
+            keySel.clear();
+            for (auto& [c, off, k] : copied) {
+                int f = fr + off;
+                if (f > frames()) continue;
+                clip.setKey(c, f / kClipFps, k.v, k.ease);
+                keySel.insert({c, f});
+            }
+            changed = true;
+        }
+        if (ctrl && IsKeyPressed(KEY_Z) && !shift && !undo.empty()) { redo.push_back(clip); clip = undo.back(); undo.pop_back(); keySel.clear(); }
+        if (ctrl && (IsKeyPressed(KEY_Y) || (shift && IsKeyPressed(KEY_Z))) && !redo.empty()) {
+            undo.push_back(clip); clip = redo.back(); redo.pop_back(); keySel.clear();
+        }
+        if (playing) {
+            t += dt;
+            if (t > clip.length) t = clip.loop ? std::fmod(t, clip.length) : (playing = false, clip.length);
+        }
+        fr = frameOf(t);
+
+        // ---- the camera ----
+        if (inVp && (rpressed || IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))) orbiting = 1;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_RIGHT) && !IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)) orbiting = 0;
+        if (orbiting) {
+            if (shift) view.height = std::clamp(view.height + md.y * 0.004f, 0.1f, 1.6f);
+            else view.yaw -= md.x * 0.008f, view.pitch = std::clamp(view.pitch + md.y * 0.006f, -0.6f, 1.3f);
+        }
+        if (inVp && GetMouseWheelMove() != 0) view.dist = std::clamp(view.dist * (1 - GetMouseWheelMove() * 0.1f), 1.0f, 8.0f);
+        if (inTl && GetMouseWheelMove() != 0 && !graph) tlScroll = std::max(0.0f, tlScroll - GetMouseWheelMove() * 22);
+        {
+            const float fovy = 34;
+            float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+            float cx = (vp.x + vp.width / 2) / RW() * 2 - 1, cy = 1 - (vp.y + vp.height / 2) / 1080 * 2;
+            float th = std::tan(fovy * DEG2RAD / 2);
+            float a = PI / 2 + view.yaw;
+            Vector3 at = to3(0, 0, view.height);
+            Vector3 eye = Vector3Add(at, to3(std::cos(a) * std::cos(view.pitch) * view.dist, std::sin(a) * std::cos(view.pitch) * view.dist,
+                                             std::sin(view.pitch) * view.dist));
+            Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
+            Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+            Vector3 up = Vector3CrossProduct(right, fwd);
+            Vector3 shiftV = Vector3Add(Vector3Scale(right, -cx * th * aspect * view.dist), Vector3Scale(up, -cy * th * view.dist));
+            cam.position = Vector3Add(eye, shiftV);
+            cam.target = Vector3Add(at, shiftV);
+            cam.up = {0, 1, 0};
+            cam.fovy = fovy;
+            cam.projection = CAMERA_PERSPECTIVE;
+        }
+
+        // ---- where things are, and the handles of the selected joint ----
+        measure(clip, t, M);
+        std::vector<Handle> handles;
+        {
+            Vector3 pos, probe;
+            jointPos(sel, M, pos, probe);
+            float camD = Vector3Distance(cam.position, pos);
+            int k = 0;
+            for (int c : channelsOf(sel)) {
+                const ChannelInfo& ci = channelInfo(c);
+                if (ci.step) { ++k; continue; }
+                AnimClip test = clip;
+                float v = clip.value(c, t), eps = channelMoves(c) ? 0.02f : 0.05f;
+                if (v + eps > ci.hi) eps = -eps;
+                test.setKey(c, t, v + eps);
+                Matrix M2[BONE_COUNT + 2];
+                measure(test, t, M2);
+                Vector3 pos2, probe2;
+                jointPos(sel, M2, pos2, probe2);
+                Handle h{c, channelMoves(c), pos, {}, channelColor(k), {}};
+                if (h.move) {
+                    Vector3 d = Vector3Subtract(probe2, probe);
+                    if (eps < 0) d = Vector3Negate(d);
+                    if (Vector3Length(d) < 1e-6f) { ++k; continue; }
+                    h.axis = Vector3Normalize(d);
+                    float len = 0.07f * camD;
+                    Vector3 a = Vector3Add(pos, Vector3Scale(h.axis, len * 0.2f)), b = Vector3Add(pos, Vector3Scale(h.axis, len));
+                    h.line = {toScreen(a), toScreen(b)};
+                } else {
+                    Vector3 r0 = Vector3Subtract(probe, pos), r1 = Vector3Subtract(probe2, pos);
+                    Vector3 ax = Vector3CrossProduct(r0, r1);
+                    if (eps < 0) ax = Vector3Negate(ax);
+                    if (Vector3Length(ax) < 1e-8f) { ++k; continue; }
+                    h.axis = Vector3Normalize(ax);
+                    Vector3 u = Vector3Normalize(Vector3CrossProduct(h.axis, std::fabs(h.axis.y) < 0.9f ? Vector3{0, 1, 0} : Vector3{1, 0, 0}));
+                    Vector3 w2 = Vector3CrossProduct(h.axis, u);
+                    float rad = (0.045f + 0.012f * k) * camD;
+                    for (int i = 0; i <= 48; ++i) {
+                        float a = i / 48.0f * 2 * PI;
+                        h.line.push_back(toScreen(Vector3Add(pos, Vector3Add(Vector3Scale(u, std::cos(a) * rad), Vector3Scale(w2, std::sin(a) * rad)))));
+                    }
+                }
+                handles.push_back(h);
+                ++k;
+            }
+        }
+        int hover = -1;
+        if (inVp && dragCh < 0 && easeMenu < 0) {
+            float best = 9;
+            for (size_t i = 0; i < handles.size(); ++i)
+                for (size_t s = 0; s + 1 < handles[i].line.size(); ++s) {
+                    float d = distSeg(m, handles[i].line[s], handles[i].line[s + 1]);
+                    if (d < best) best = d, hover = int(i);
+                }
+        }
+        // drag a handle: the value follows the mouse (worked out from how the part moves on screen)
+        if (pressed && hover >= 0) {
+            push();
+            dragCh = handles[size_t(hover)].ch;
+            changed = true;
+            playing = false;
+        }
+        if (dragCh >= 0 && down && (md.x != 0 || md.y != 0)) {
+            float v = clip.value(dragCh, t), eps = channelMoves(dragCh) ? 0.01f : 0.03f;
+            const ChannelInfo& ci = channelInfo(dragCh);
+            if (v + eps > ci.hi) eps = -eps;
+            AnimClip test = clip;
+            test.setKey(dragCh, t, v + eps);
+            Matrix M2[BONE_COUNT + 2];
+            measure(test, t, M2);
+            Vector3 pos, probe, pos2, probe2;
+            jointPos(sel, M, pos, probe);
+            jointPos(sel, M2, pos2, probe2);
+            Vector2 J = Vector2Scale(Vector2Subtract(toScreen(probe2), toScreen(probe)), 1 / eps);
+            float j2 = Vector2LengthSqr(J);
+            if (j2 > 1) {
+                float dv = Vector2DotProduct(md, J) / j2;
+                dv = std::clamp(dv, -0.25f, 0.25f);
+                clip.setKey(dragCh, t, v + dv);
+            }
+        }
+        if (!down) dragCh = -1;
+        // click a joint to select it
+        if (pressed && inVp && hover < 0 && dragCh < 0) {
+            float best = 18;
+            int pick = -1;
+            for (int j : joints) {
+                Vector3 pos, probe;
+                jointPos(j, M, pos, probe);
+                float d = Vector2Distance(m, toScreen(pos));
+                if (d < best) best = d, pick = j;
+            }
+            if (pick >= 0) {
+                if (pick == sel && (pick == J_HAND_L || pick == J_HAND_R)) {  // a hand: open or close it here
+                    push();
+                    int c = pick == J_HAND_L ? CH_HAND_L : CH_HAND_R;
+                    clip.setKey(c, t, clip.value(c, t) > 0.5f ? 0.0f : 1.0f, EASE_CONSTANT);
+                    changed = true;
+                }
+                sel = pick;
+            }
+        }
+
+        // ---- draw: the 3D view ----
+        gfx.beginScene(BLACK);
+        BeginMode3D(cam);
+        SceneLight L;
+        L.fogDensity = 0.004f;
+        L.sunDir = Vector3Normalize(Vector3{-0.4f, -1, -0.3f});
+        gfx.applyLight(L, cam.position);
+        gfx.drawSky(cam.position, L);
+        gfx.draw(gfx.cylinder, MatrixMultiply(MatrixScale(0.9f, 0.05f, 0.9f), MatrixTranslate(0, -0.05f, 0)), {150, 84, 58, 255}, 0, 0.1f);
+        for (int i = -4; i <= 4; ++i) {  // a floor grid, to see moves
+            gfx.draw(gfx.cube, MatrixMultiply(MatrixScale(1.8f, 0.004f, 0.006f), MatrixTranslate(0, 0.002f, i * 0.2f)), {110, 60, 40, 255}, 0, 0);
+            gfx.draw(gfx.cube, MatrixMultiply(MatrixScale(0.006f, 0.004f, 1.8f), MatrixTranslate(i * 0.2f, 0.002f, 0)), {110, 60, 40, 255}, 0, 0);
+        }
+        drawAstronaut(basePose(t), place(0, 0, 0, modelYaw));
+        EndMode3D();
+        gfx.endScene();
+
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        // onion skin: stick figures a few frames before (blue) and after (orange)
+        if (onion) {
+            auto stick = [&](float at, Color c) {
+                Matrix G[BONE_COUNT + 2];
+                measure(clip, at, G);
+                auto P = [&](int b, Vector3 v) { return toScreen(Vector3Transform(v, G[b])); };
+                std::vector<std::pair<Vector2, Vector2>> segs = {
+                    {P(BONE_BODY, {0, 0, 0}), P(BONE_BODY, {0, 0.38f, 0})}, {P(BONE_BODY, {0, 0.38f, 0}), P(BONE_HEAD, {0, 0.1f, 0})},
+                    {P(BONE_ARM_L, {0, 0, 0}), P(BONE_FORE_L, {0, 0, 0})}, {P(BONE_FORE_L, {0, 0, 0}), P(BONE_FORE_L, {0, -0.2f, 0})},
+                    {P(BONE_ARM_R, {0, 0, 0}), P(BONE_FORE_R, {0, 0, 0})}, {P(BONE_FORE_R, {0, 0, 0}), P(BONE_FORE_R, {0, -0.2f, 0})},
+                    {P(BONE_LEG_L, {0, 0, 0}), P(BONE_SHIN_L, {0, 0, 0})}, {P(BONE_SHIN_L, {0, 0, 0}), P(BONE_FOOT_L, {0, 0, 0})},
+                    {P(BONE_LEG_R, {0, 0, 0}), P(BONE_SHIN_R, {0, 0, 0})}, {P(BONE_SHIN_R, {0, 0, 0}), P(BONE_FOOT_R, {0, 0, 0})},
+                    {P(BONE_FOOT_L, {0, 0, 0}), P(BONE_FOOT_L, {0.13f, -0.07f, 0})}, {P(BONE_FOOT_R, {0, 0, 0}), P(BONE_FOOT_R, {0.13f, -0.07f, 0})},
+                };
+                if (kind == CLIP_GUN) segs.push_back({P(BONE_COUNT, {-0.1f, 0, 0}), P(BONE_COUNT, {0.6f, 0, 0})});
+                for (auto& [a, b] : segs) DrawLineEx({a.x * K(), a.y * K()}, {b.x * K(), b.y * K()}, 3 * K(), c);
+                Vector2 h = P(BONE_HEAD, {0.02f, 0.08f, 0});
+                DrawCircleV({h.x * K(), h.y * K()}, 9 * K(), c);
+            };
+            const float step = 4 / kClipFps;
+            for (int i = 2; i >= 1; --i) {
+                float a = t - step * i, b = t + step * i;
+                if (clip.loop) a = std::fmod(a + clip.length * 4, clip.length), b = std::fmod(b, clip.length);
+                unsigned char al = (unsigned char)(i == 1 ? 150 : 80);
+                if (clip.loop || a >= 0) stick(a, {90, 150, 255, al});
+                if (clip.loop || b <= clip.length) stick(b, {255, 150, 70, al});
+            }
+        }
+        // joints and handles
+        for (int j : joints) {
+            Vector3 pos, probe;
+            jointPos(j, M, pos, probe);
+            Vector2 s = toScreen(pos);
+            bool keyed = false;
+            for (int c : channelsOf(j)) keyed |= clip.keyAt(c, t) >= 0;
+            DrawCircleV({s.x * K(), s.y * K()}, (j == sel ? 8 : 6) * K(), j == sel ? kGold : keyed ? Color{255, 220, 120, 230} : Color{255, 255, 255, 170});
+            DrawCircleV({s.x * K(), s.y * K()}, (j == sel ? 4 : 3) * K(), {20, 16, 24, 255});
+        }
+        for (size_t i = 0; i < handles.size(); ++i) {
+            const Handle& h = handles[i];
+            bool hot = int(i) == hover || h.ch == dragCh;
+            Color c = hot ? Color{255, 255, 255, 255} : h.col;
+            for (size_t s = 0; s + 1 < h.line.size(); ++s)
+                DrawLineEx({h.line[s].x * K(), h.line[s].y * K()}, {h.line[s + 1].x * K(), h.line[s + 1].y * K()}, (hot ? 4.0f : 2.5f) * K(), c);
+            if (h.move && h.line.size() == 2) DrawCircleV({h.line[1].x * K(), h.line[1].y * K()}, 7 * K(), c);
+        }
+
+        // ---- panels ----
+        rect(0, 0, RW(), topH, {12, 10, 16, 245});
+        rect(0, topH, leftW, tlY - topH, {16, 13, 20, 240});
+        rect(0, tlY, RW(), 1080 - tlY, {14, 11, 18, 248});
+        frame(vp.x, vp.y, vp.width, vp.height, {70, 60, 70, 255}, 1.2f);
+        gfx.text(title, 20, 16, 30, kGold, true);
+        // top buttons
+        float bx = 20 + gfx.textWidth(title, 30, true) + 30;
+        auto button = [&](const std::string& label, bool on = false) {
+            float w = gfx.textWidth(label, 19, true) + 26;
+            bool hot = mouseIn(bx, 12, w, 40);
+            rect(bx, 12, w, 40, on ? Color{60, 46, 30, 255} : hot ? Color{40, 34, 44, 255} : Color{26, 22, 30, 255});
+            frame(bx, 12, w, 40, on || hot ? kGold : Color{70, 60, 70, 255}, 1.2f);
+            gfx.textCentered(label, bx + w / 2, 22, 19, on ? kGold : kText, true);
+            bx += w + 8;
+            return hot && pressed && easeMenu < 0;
+        };
+        if (button(playing ? tr("Pause") : tr("Play"), playing)) playing = !playing;
+        if (button(clip.loop ? tr("Loops") : tr("Plays once"), clip.loop)) { push(); clip.loop = !clip.loop; changed = true; }
+        if (button("-")) {
+            push();
+            clip.length = std::max(0.2f, clip.length - 0.1f);
+            for (auto& ks : clip.keys) ks.erase(std::remove_if(ks.begin(), ks.end(), [&](const Key& k) { return k.t > clip.length + 1e-4f; }), ks.end());
+            t = std::min(t, clip.length);
+            changed = true;
+        }
+        {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.1f s", clip.length);
+            gfx.textCentered(buf, bx + 34, 22, 19, kText, true);
+            bx += 68;
+        }
+        if (button("+")) { push(); clip.length = std::min(10.0f, clip.length + 0.1f); changed = true; }
+        if (button(tr("Onion skin"), onion)) onion = !onion;
+        if (button(graph ? tr("Graph") : tr("Dope sheet"), graph)) graph = !graph;
+        if (button(tr("Undo")) && !undo.empty()) { redo.push_back(clip); clip = undo.back(); undo.pop_back(); keySel.clear(); }
+        if (button(tr("Redo")) && !redo.empty()) { undo.push_back(clip); clip = redo.back(); redo.pop_back(); keySel.clear(); }
+        bx = RW() - 300;
+        if (button(tr("Save"), true)) {
+            if (clip.keyCount() == 0) tell(tr("Add some keys first: pick a joint, drag a ring, or press I."));
+            else return true;
+        }
+        if (button(tr("Cancel"))) {
+            if (!changed || Menu::choose(tr("Leave the Animator without saving?"), {tr("Keep editing"), tr("Leave without saving")}) == 1) {
+                clip = original;
+                return false;
+            }
+            freshFrame();
+        }
+
+        // left: the joints (outliner) and the selected joint's values
+        gfx.text(tr("Joints"), 20, topH + 12, 20, kGold, true);
+        float y = topH + 42;
+        for (int j : joints) {
+            bool on = j == sel, hot = mouseIn(10, y, leftW - 20, 19);
+            if (on) rect(10, y, leftW - 20, 19, {60, 46, 30, 255});
+            bool keyed = false;
+            for (int c : channelsOf(j)) keyed |= clip.has(c);
+            gfx.text(tr(jointInfo(j).name), 24, y + 1, 16, on ? kGold : keyed ? kText : kDim, on);
+            if (keyed) DrawCircleV({(leftW - 30) * K(), (y + 10) * K()}, 4 * K(), {255, 200, 90, 255});
+            if (hot && pressed) sel = j;
+            y += 19;
+        }
+        y += 6;
+        gfx.text(tr(jointInfo(sel).name), 20, y, 20, kGold, true);
+        y += 26;
+        for (int c : channelsOf(sel)) {
+            const ChannelInfo& ci = channelInfo(c);
+            float v = clip.value(c, t);
+            bool here = clip.keyAt(c, t) >= 0;
+            gfx.text(tr(ci.name), 20, y, 15, kDim);
+            if (here) DrawCircleV({(leftW - 24) * K(), (y + 8) * K()}, 5 * K(), {255, 200, 90, 255});
+            Rectangle bar{20, y + 19, leftW - 60, 6};
+            rect(bar.x, bar.y, bar.width, bar.height, {255, 255, 255, 40});
+            float u = (v - ci.lo) / (ci.hi - ci.lo);
+            DrawCircleV({(bar.x + bar.width * u) * K(), (bar.y + 3) * K()}, 8 * K(), here ? kGold : kText);
+            if (mouseIn(bar.x - 8, bar.y - 10, bar.width + 16, 24) && pressed) push(), dragKeys = -100 - c;
+            if (dragKeys == -100 - c && down) {
+                float nv = ci.lo + std::clamp((m.x - bar.x) / bar.width, 0.0f, 1.0f) * (ci.hi - ci.lo);
+                clip.setKey(c, t, nv, ci.step ? EASE_CONSTANT : -1);
+                changed = true;
+            }
+            y += 34;
+        }
+        if (!down && dragKeys <= -100) dragKeys = 0;
+
+        // ---- the timeline ----
+        const int nF = frames();
+        auto xOf = [&](float f) { return tl.x + 10 + (tl.width - 20) * f / nF; };
+        auto fOf = [&](float x) { return std::clamp(int(std::lround((x - tl.x - 10) / (tl.width - 20) * nF)), 0, nF); };
+        // the ruler: click or drag to scrub
+        rect(tl.x, tl.y, tl.width, 26, {24, 20, 28, 255});
+        int every = nF > 150 ? 30 : nF > 60 ? 10 : 5;
+        for (int f = 0; f <= nF; ++f) {
+            if (f % every && f != nF) continue;
+            float x = xOf(float(f));
+            rect(x, tl.y + 16, 1, 10, kDim);
+            gfx.text(std::to_string(f), x + 3, tl.y + 3, 13, kDim);
+        }
+        if (pressed && mouseIn(tl.x, tl.y, tl.width, 26)) scrubbing = 1, playing = false;
+        if (scrubbing && down) t = fOf(m.x) / kClipFps;
+        if (!down) scrubbing = 0;
+        fr = frameOf(t);
+        // rows
+        struct Row { int joint, ch; std::string label; };
+        std::vector<Row> rows;
+        rows.push_back({-1, -1, tr("All keys")});
+        for (int j : joints) {
+            bool any = false;
+            for (int c : channelsOf(j)) any |= clip.has(c);
+            if (!any && j != sel) continue;
+            rows.push_back({j, -1, tr(jointInfo(j).name)});
+            if (j == sel)
+                for (int c : channelsOf(j)) rows.push_back({j, c, "   " + std::string(tr(channelInfo(c).name))});
+        }
+        const float rowH = 22, rowsY = tl.y + 30, rowsH = 1080 - 48 - rowsY;
+        BeginScissorMode(0, int(rowsY * K()), GetScreenWidth(), int(rowsH * K()));
+        auto chansOfRow = [&](const Row& r) {
+            std::vector<int> cs;
+            if (r.ch >= 0) cs.push_back(r.ch);
+            else if (r.joint >= 0) cs = channelsOf(r.joint);
+            else for (int j : joints) for (int c : channelsOf(j)) cs.push_back(c);
+            return cs;
+        };
+        static int pressRow = -1;
+        if (!graph) {
+            tlScroll = std::min(tlScroll, std::max(0.0f, rows.size() * rowH - rowsH));
+            for (size_t i = 0; i < rows.size(); ++i) {
+                float ry = rowsY + i * rowH - tlScroll;
+                if (ry < rowsY - rowH || ry > rowsY + rowsH) continue;
+                const Row& r = rows[i];
+                if (i % 2) rect(0, ry, RW(), rowH, {255, 255, 255, 8});
+                bool isSel = r.joint == sel && r.ch < 0;
+                gfx.text(r.label, 16, ry + 3, 15, isSel ? kGold : r.ch >= 0 ? kDim : kText, isSel);
+                // the keys on this row: one diamond per frame
+                std::set<int> fs;
+                for (int c : chansOfRow(r)) for (auto& k : clip.keys[size_t(c)]) fs.insert(frameOf(k.t));
+                for (int f : fs) {
+                    bool all = true, anySel = false;
+                    for (int c : chansOfRow(r)) {
+                        if (clip.keyAt(c, f / kClipFps) < 0) continue;
+                        bool s = keySel.count({c, f});
+                        all &= s, anySel |= s;
+                    }
+                    float x = xOf(float(f)), cy = ry + rowH / 2;
+                    Color c = anySel && all ? kGold : anySel ? Color{255, 230, 160, 255} : Color{210, 205, 215, 255};
+                    Vector2 dT{x * K(), (cy - 7) * K()}, dL{(x - 7) * K(), cy * K()}, dB{x * K(), (cy + 7) * K()}, dR{(x + 7) * K(), cy * K()};
+                    DrawTriangle(dT, dL, dB, c);
+                    DrawTriangle(dT, dB, dR, c);
+                    for (auto [p0, p1] : {std::pair{dT, dL}, {dL, dB}, {dB, dR}, {dR, dT}}) DrawLineEx(p0, p1, 1.2f * K(), {20, 16, 24, 255});
+                }
+                // click a key (shift: add), drag to move; right-click: easing
+                if ((pressed || rpressed) && mouseIn(tl.x, ry, tl.width, rowH) && m.y >= rowsY && easeMenu < 0) {
+                    int f = fOf(m.x);
+                    int hit = -1;
+                    for (int ff : fs)
+                        if (std::fabs(xOf(float(ff)) - m.x) < 8) hit = ff;
+                    if (hit >= 0) {
+                        bool already = true;
+                        for (int c : chansOfRow(r)) if (clip.keyAt(c, hit / kClipFps) >= 0) already &= keySel.count({c, hit}) > 0;
+                        if (!shift && !already) keySel.clear();
+                        for (int c : chansOfRow(r)) if (clip.keyAt(c, hit / kClipFps) >= 0) keySel.insert({c, hit});
+                        if (pressed) push(), dragKeys = 1, dragFrame0 = hit, pressRow = int(i);
+                        if (rpressed) easeMenu = 0, easeAt = m;
+                    } else if (pressed) {
+                        if (!shift) keySel.clear();
+                        t = f / kClipFps;
+                        playing = false;
+                        if (r.joint >= 0) sel = r.joint;
+                    }
+                }
+            }
+            if (dragKeys == 1 && down && !keySel.empty()) {
+                int to = fOf(m.x), shiftF = to - dragFrame0;
+                int lo = 1 << 30, hi = -1;
+                for (auto& [c, f] : keySel) lo = std::min(lo, f), hi = std::max(hi, f);
+                shiftF = std::clamp(shiftF, -lo, nF - hi);
+                if (shiftF != 0) {
+                    std::vector<std::tuple<int, int, Key>> moving;
+                    for (auto& [c, f] : keySel) {
+                        int i = clip.keyAt(c, f / kClipFps);
+                        if (i >= 0) moving.push_back({c, f, clip.keys[size_t(c)][size_t(i)]}), clip.removeKey(c, f / kClipFps);
+                    }
+                    keySel.clear();
+                    for (auto& [c, f, k] : moving) {
+                        clip.removeKey(c, (f + shiftF) / kClipFps);
+                        clip.setKey(c, (f + shiftF) / kClipFps, k.v, k.ease);
+                        keySel.insert({c, f + shiftF});
+                    }
+                    dragFrame0 += shiftF;
+                    changed = true;
+                }
+            }
+        } else {
+            // the graph editor: the selected joint's curves (or every curve with keys)
+            std::vector<int> cs = channelsOf(sel);
+            bool anyKeys = false;
+            for (int c : cs) anyKeys |= clip.has(c);
+            if (!anyKeys)
+                for (int c = 0; c < CH_COUNT; ++c) if (clip.has(c)) cs.push_back(c);
+            const float gy = rowsY + 10, gh = rowsH - 20;
+            // the view fits the curves (Blender's View All); dragging a key keeps it still
+            static float gLo = -1, gHi = 1;
+            if (dragKeys != 2) {
+                float lo = 1e9f, hi = -1e9f;
+                for (int c : cs)
+                    for (int s = 0; s <= 60; ++s) {
+                        float v = clip.value(c, clip.length * s / 60);
+                        lo = std::min(lo, v), hi = std::max(hi, v);
+                    }
+                if (lo > hi) lo = -1, hi = 1;
+                float mid = (lo + hi) / 2, half = std::max(0.1f, (hi - lo) / 2 * 1.2f);
+                gLo = mid - half, gHi = mid + half;
+            }
+            for (int i = 0; i <= 4; ++i) {  // value lines
+                float v = gLo + (gHi - gLo) * i / 4, ly = gy + gh * (1 - float(i) / 4);
+                rect(tl.x, ly, tl.width, 1, {255, 255, 255, 18});
+                char buf[16];
+                std::snprintf(buf, sizeof buf, "%.2f", v);
+                gfx.text(buf, tl.x + tl.width - 46, ly - 15, 13, fade(kDim, 0.7f));
+            }
+            auto yOf = [&](int, float v) { return gy + gh * (1 - (v - gLo) / (gHi - gLo)); };
+            int k = 0;
+            for (int c : cs) {
+                Color col = channelColor(k++);
+                Vector2 prev{};
+                for (int px = 0; px <= int(tl.width - 20); px += 3) {
+                    float s = px / (tl.width - 20) * clip.length;
+                    Vector2 p{tl.x + 10 + px, yOf(c, clip.value(c, s))};
+                    if (px) DrawLineEx({prev.x * K(), prev.y * K()}, {p.x * K(), p.y * K()}, 2 * K(), col);
+                    prev = p;
+                }
+                gfx.text(tr(channelInfo(c).name), 16, gy + (k - 1) * 20, 15, col);
+                for (auto& key : clip.keys[size_t(c)]) {
+                    int f = frameOf(key.t);
+                    Vector2 p{xOf(float(f)), yOf(c, key.v)};
+                    bool s = keySel.count({c, f}) > 0;
+                    DrawCircleV({p.x * K(), p.y * K()}, (s ? 7 : 5) * K(), s ? kGold : col);
+                    if ((pressed || rpressed) && Vector2Distance(m, p) < 9 && easeMenu < 0) {
+                        if (!shift && !s) keySel.clear();
+                        keySel.insert({c, f});
+                        if (pressed) push(), dragKeys = 2, dragFrame0 = f, dragVal0 = key.v, dragM0 = m, pressRow = c;
+                        if (rpressed) easeMenu = 0, easeAt = m;
+                    }
+                }
+            }
+            if (dragKeys == 2 && down && keySel.size() == 1) {
+                auto [c, f] = *keySel.begin();
+                const ChannelInfo& ci = channelInfo(c);
+                int i = clip.keyAt(c, f / kClipFps);
+                if (i >= 0) {
+                    Key kk = clip.keys[size_t(c)][size_t(i)];
+                    int to = shift ? f : fOf(m.x);
+                    float nv = std::clamp(dragVal0 - (m.y - dragM0.y) / gh * (gHi - gLo), ci.lo, ci.hi);
+                    clip.removeKey(c, f / kClipFps);
+                    clip.removeKey(c, to / kClipFps);
+                    clip.setKey(c, to / kClipFps, nv, kk.ease);
+                    keySel.clear();
+                    keySel.insert({c, to});
+                    changed = true;
+                }
+            } else if (pressed && mouseIn(tl.x, gy, tl.width, gh) && dragKeys != 2 && easeMenu < 0) {
+                bool onKey = false;
+                for (int c : cs) for (auto& key : clip.keys[size_t(c)]) onKey |= Vector2Distance(m, {xOf(float(frameOf(key.t))), yOf(c, key.v)}) < 9;
+                if (!onKey) { if (!shift) keySel.clear(); t = fOf(m.x) / kClipFps; playing = false; }
+            }
+        }
+        if (!down && dragKeys > 0) dragKeys = 0;
+        EndScissorMode();
+        // the playhead
+        {
+            float x = xOf(float(frameOf(t)));
+            rect(x - 1, tl.y, 2, 1080 - tl.y - 44, {255, 120, 90, 255});
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%d", frameOf(t));
+            float w = gfx.textWidth(buf, 14, true) + 10;
+            rect(x - w / 2, tl.y, w, 18, {255, 120, 90, 255});
+            gfx.textCentered(buf, x, tl.y + 1, 14, {20, 10, 10, 255}, true);
+        }
+        // the selected key's easing
+        if (!keySel.empty()) {
+            auto [c, f] = *keySel.begin();
+            int i = clip.keyAt(c, f / kClipFps);
+            if (i >= 0) gfx.text(trf("Easing: {0}  (T to change, right-click for the list)", {tr(kEaseNames[clip.keys[size_t(c)][size_t(i)].ease])}),
+                                 leftW + 10, 1080 - 36, 16, kText);
+        }
+        gfx.text(tr("I key  K key all  X delete  Ctrl+C/V copy  Ctrl+Z undo  Space play  Tab graph  right-drag orbit"), RW() - 920, 1080 - 36, 16, kDim);
+        // the easing popup
+        if (easeMenu >= 0) {
+            float w = 190, h = EASE_COUNT * 30 + 10, x = std::min(easeAt.x, RW() - w - 10), yy = std::min(easeAt.y, 1080 - h - 10);
+            rect(x, yy, w, h, {20, 16, 26, 250});
+            frame(x, yy, w, h, kGold, 1.5f);
+            for (int e = 0; e < EASE_COUNT; ++e) {
+                bool hot = mouseIn(x, yy + 5 + e * 30, w, 30);
+                if (hot) rect(x + 2, yy + 5 + e * 30, w - 4, 30, {60, 46, 30, 255});
+                // a little picture of the curve
+                for (int s = 0; s < 20; ++s) {
+                    float u0 = s / 20.0f, u1 = (s + 1) / 20.0f;
+                    float v0 = e == EASE_CONSTANT ? 0 : easeCurve(e, u0), v1 = e == EASE_CONSTANT ? (s == 19 ? 1.0f : 0.0f) : easeCurve(e, u1);
+                    DrawLineEx({(x + 12 + u0 * 30) * K(), (yy + 30 + e * 30 - v0 * 18) * K()}, {(x + 12 + u1 * 30) * K(), (yy + 30 + e * 30 - v1 * 18) * K()},
+                               1.5f * K(), kGold);
+                }
+                gfx.text(tr(kEaseNames[e]), x + 54, yy + 10 + e * 30, 17, hot ? kGold : kText);
+                if (hot && pressed) { setEase(e); easeMenu = -1; }
+            }
+            if ((pressed || rpressed) && !mouseIn(x, yy, w, h)) easeMenu = -1;
+        }
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 22, true) + 40;
+            rect(vp.x + vp.width / 2 - w / 2, vp.y + 14, w, 44, {0, 0, 0, 210});
+            gfx.textCentered(note, vp.x + vp.width / 2, vp.y + 24, 22, kGold, true);
+        }
+        EndDrawing();
+    }
+    return false;
+}
+
 static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectangle box, const Profile& prof, const CustomBody* body = nullptr,
                          bool walking = false) {
     const float fovy = 32, d = 6.6f * std::clamp(440 / box.height, 0.5f, 1.0f) * (box.height > 600 ? 1.25f : 1.0f);
@@ -3532,6 +4420,30 @@ static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectan
     gfx.endScene();
 }
 
+// An emote's poses as keyframes: a place to start animating from.
+AnimClip clipFromPoses(const CustomEmote& em) {
+    AnimClip c;
+    c.kind = CLIP_EMOTE;
+    c.length = std::clamp(em.length, 0.2f, 10.0f);
+    c.loop = true;
+    float at = 0;
+    for (size_t i = 0; at <= c.length + 1e-3f && !em.poses.empty(); ++i, at += em.beat) {
+        const EmotePose& p = em.poses[i % em.poses.size()];
+        for (int s = 0; s < 2; ++s) {
+            int o = s ? CH_RAISE_R - CH_RAISE_L : 0;
+            c.setKey(CH_RAISE_L + o, at, p.raise[s]);
+            c.setKey(CH_OUT_L + o, at, p.out[s]);
+            c.setKey(CH_BEND_L + o, at, p.bend[s]);
+            c.setKey(CH_HAND_L + o, at, p.open[s] ? 1.0f : 0.0f, EASE_CONSTANT);
+        }
+        c.setKey(CH_TURN, at, p.turn), c.setKey(CH_NOD, at, p.nod), c.setKey(CH_TILT, at, p.tilt);
+        c.setKey(CH_LEAN, at, p.lean), c.setKey(CH_SWAY, at, p.sway), c.setKey(CH_TWIST, at, p.twist);
+        c.setKey(CH_HOP, at, p.hop);
+        if (em.poses.size() == 1) break;
+    }
+    return c;
+}
+
 void emoteMaker(Profile& prof, int slot) {
     CustomEmote em;
     if (!decodeEmote(prof.emotes()[size_t(slot)], em)) {
@@ -3570,7 +4482,7 @@ void emoteMaker(Profile& prof, int slot) {
     };
     const int kPoseN = int(sizeof kPoseRows / sizeof kPoseRows[0]);
     static const char* kMain[] = {"Says", "Length", "Beat", "Spin", "Dancing feet", "Face colour", "Second face", "Pose", "Add a pose",
-                                  "Remove this pose", "Save", "Delete"};
+                                  "Remove this pose", "Animate", "Save", "Delete"};
     const int kMainN = int(sizeof kMain / sizeof kMain[0]), total = kMainN + kPoseN;
     auto poseValue = [&](EmotePose& p, int r) -> float* {
         const Slider& s = kPoseRows[r];
@@ -3621,7 +4533,7 @@ void emoteMaker(Profile& prof, int slot) {
         }
 
         // --- draw ---
-        const float colA = 60, colB = 610, wA = 520, wB = 560, top = 200, rhA = 56, rhB = 44;
+        const float colA = 60, colB = 610, wA = 520, wB = 560, top = 200, rhA = 52, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 440};
         float age = float(std::fmod(GetTime() - t0, double(em.length)));
@@ -3676,6 +4588,11 @@ void emoteMaker(Profile& prof, int slot) {
                 continue;
             }
             std::string r = kMain[i];
+            if (r == "Animate") {  // keyframe it in the Animator instead of poses
+                std::string label = em.clip.empty() ? tr("Animate (keyframes)") : tr("Edit the animation");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fs, on ? kGold : Color{150, 200, 255, 255}, true);
+                continue;
+            }
             if (r == "Add a pose" || r == "Remove this pose" || r == "Save" || r == "Delete") {
                 bool off = (r == "Add a pose" && int(em.poses.size()) >= kMaxPoses) || (r == "Remove this pose" && em.poses.size() <= 1);
                 Color lc = r == "Delete" ? Color{230, 120, 100, 255} : r == "Save" ? kGreen : kText;
@@ -3786,6 +4703,22 @@ void emoteMaker(Profile& prof, int slot) {
             }
         } else if (r == "Remove this pose") {
             if (em.poses.size() > 1) em.poses.erase(em.poses.begin() + pose);
+        } else if (r == "Animate") {
+            int what = 0;
+            if (!em.clip.empty()) what = Menu::choose(tr("The animation"), {tr("Edit it in the Animator"), tr("Stop using it (back to the poses)"), tr("Back")});
+            if (what == 1) em.clip.clear();
+            if (what == 0) {
+                AnimClip c;
+                if (const AnimClip* now = em.clip.empty() ? nullptr : clipFor(em.clip)) c = *now;
+                else c = clipFromPoses(em);
+                if (animator(prof, c, tr("ANIMATOR: emote"), nullptr, nullptr)) {
+                    std::string h = prof.addAnim(clipText(c));
+                    if (h.empty()) tell(tr("Could not keep the animation."));
+                    else em.clip = h, em.length = std::max(1.0f, c.length), tell(tr("Animation added. Save the emote to keep it."));
+                }
+            }
+            EnableCursor();
+            freshFrame();
         } else if (r == "Save") {
             if (prof.guest) { tell(tr("Log in to keep emotes.")); continue; }
             std::string recipe = encodeEmote(em);
@@ -3825,8 +4758,8 @@ void bodyMaker(Profile& prof) {
         {"Feet apart", 0, 2, &WalkStyle::wide, "close", "wide"},
     };
     const int kWalkN = 9;
-    static const char* kWalkMain[] = {"Walk style", "Arms", "Robot steps", "Save", "Back to the normal walk"};
-    const int kWalkTotal = 1 + kWalkN + 4;  // style, sliders, arms, robot, save, normal
+    static const char* kWalkMain[] = {"Walk style", "Arms", "Robot steps", "Keyframe your walk", "Save", "Back to the normal walk"};
+    const int kWalkTotal = 1 + kWalkN + 5;  // style, sliders, arms, robot, keyframes, save, normal
     struct Row { const char* name; float lo, hi; float CustomBody::*f; const char* left; const char* right; };
     static const Row kShape[] = {
         {"Height", 0.8f, 1.2f, &CustomBody::height, "short", "tall"},
@@ -3942,6 +4875,9 @@ void bodyMaker(Profile& prof) {
                                                       : tr(W.robot ? "On" : "Off");
                     gfx.text(v, br.x, ty, fs, kText, true);
                     gfx.text("<   >", bx.x + bx.width - 90, ty, fs, on ? kGold : kDim, true);
+                } else if (r == "Keyframe your walk") {
+                    std::string label = b.walkClip.empty() ? tr("Keyframe your walk (Animator)") : tr("Edit your keyframed walk");
+                    gfx.textCentered(label, bx.x + bx.width / 2, ty, fs, on ? kGold : Color{150, 200, 255, 255}, true);
                 } else {
                     Color lc = r == "Save" ? kGreen : Color{230, 120, 100, 255};
                     gfx.textCentered(tr(r.c_str()), bx.x + bx.width / 2, ty, fs, on ? kGold : lc, true);
@@ -3963,7 +4899,26 @@ void bodyMaker(Profile& prof) {
             if (r == "Walk style") cyclePreset(1);
             else if (r == "Arms") W.arms = (W.arms + 1) % ARMS_COUNT;
             else if (r == "Robot steps") W.robot = !W.robot;
-            else if (r == "Back to the normal walk") { W = WalkStyle(); tell(tr("Back to the normal walk. Save to keep it.")); }
+            else if (r == "Back to the normal walk") { W = WalkStyle(); b.walkClip.clear(); tell(tr("Back to the normal walk. Save to keep it.")); }
+            else if (r == "Keyframe your walk") {
+                int what = 0;
+                if (!b.walkClip.empty())
+                    what = Menu::choose(tr("Your keyframed walk"), {tr("Edit it in the Animator"), tr("Stop using it (only the sliders)"), tr("Back")});
+                if (what == 1) b.walkClip.clear();
+                if (what == 0) {
+                    AnimClip c;
+                    c.kind = CLIP_WALK;
+                    c.length = 1.0f;  // one stride: two steps
+                    if (const AnimClip* now = b.walkClip.empty() ? nullptr : clipFor(b.walkClip)) c = *now;
+                    if (animator(prof, c, tr("ANIMATOR: walk (one stride, two steps)"), &b, nullptr)) {
+                        std::string h = prof.addAnim(clipText(c));
+                        if (h.empty()) tell(tr("Could not keep the animation."));
+                        else b.walkClip = h, tell(tr("Walk added. Save to keep it."));
+                    }
+                }
+                EnableCursor();
+                freshFrame();
+            }
             else if (r == "Save") {
                 if (prof.guest) { tell(tr("Log in to keep your body.")); continue; }
                 prof.setBody(encodeBody(b));
@@ -4144,6 +5099,323 @@ void bodyMaker(Profile& prof) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The Gun maker (Shop > Gun looks): how a gun looks and sounds. It shoots like
+// the gun it dresses. A kit of parts in your colours, or a model of your own,
+// a shot sound, and Fire, Equip, Reload and Inspect animations from the Animator.
+// ---------------------------------------------------------------------------
+static void gunPreview(const GunLook& g, const AnimClip* clip, float t, float viewYaw, Rectangle box, float flash) {
+    const float fovy = 30, d = 2.2f;
+    float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+    float cx = (box.x + box.width / 2) / RW() * 2 - 1, cy = 1 - (box.y + box.height / 2) / 1080 * 2;
+    float th = std::tan(fovy * DEG2RAD / 2);
+    Vector3 at{0.1f, 1.0f, 0}, eye{0.1f, 1.35f, d};
+    Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
+    Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+    Vector3 up = Vector3CrossProduct(right, fwd);
+    Vector3 shift = Vector3Add(Vector3Scale(right, -cx * th * aspect * d), Vector3Scale(up, -cy * th * d));
+    Camera3D cam{};
+    cam.position = Vector3Add(eye, shift);
+    cam.target = Vector3Add(at, shift);
+    cam.up = {0, 1, 0};
+    cam.fovy = fovy;
+    cam.projection = CAMERA_PERSPECTIVE;
+    SceneLight L;
+    L.fogDensity = 0.004f;
+    L.sunDir = Vector3Normalize(Vector3{-0.5f, -1, -0.6f});
+    gfx.beginScene(BLACK);
+    BeginMode3D(cam);
+    gfx.applyLight(L, cam.position);
+    gfx.drawSky(cam.position, L);
+    Matrix m = MatrixMultiply(MatrixRotateY(viewYaw), MatrixTranslate(0.1f, 0.95f, 0));
+    m = MatrixMultiply(MatrixMultiply(MatrixTranslate(-0.42f, 0, 0), MatrixScale(0.8f, 0.8f, 0.8f)), m);
+    if (clip) m = MatrixMultiply(gunClipMatrix(clip, t), m);
+    setGunMag(clip ? clip->value(CH_MAG, t) : 0.0f);
+    drawGunModel(g.gun >= 0 ? g.gun : GUN_REGOLITH, m, float(GetTime()), flash, 0, &g);
+    setGunMag(0);
+    EndMode3D();
+    gfx.endScene();
+}
+
+void gunMaker(Profile& prof, int slot) {
+    GunLook g;
+    auto looks = prof.gunLooks();
+    if (slot < int(looks.size())) {
+        if (const GunLook* now = gunLookFor(looks[size_t(slot)])) g = *now;
+    } else {
+        g.name = trf("Gun look {0}", {std::to_string(slot + 1)});
+        if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) decodeGunLook(r, g);  // for screenshots
+        g.gun = prof.kitGun() >= 0 && prof.kitGun() < GUN_COUNT ? prof.kitGun() : GUN_REGOLITH;
+    }
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    static const char* kA[] = {"Name", "For", "Import a model", "Model faces", "Remove the model", "Sound", "Pitch",
+                               "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
+    static const char* kB[] = {"Body", "Barrel", "Stock", "Grip", "Sight", "Magazine", "Muzzle", "Extra",
+                               "Body length", "Barrel length", "Size", "Glow", "Main colour", "Dark colour", "Light colour"};
+    const int nA = 13, nB = 15, total = nA + nB;
+    int sel = 0, colorIdx[3] = {-1, -1, -1};
+    float viewYaw = -0.5f, playT = 0, flash = 0;
+    int playing = -1;  // the animation shown in the preview
+    double lastShot = 0;
+    auto gunOk = [](int gun) { return gun >= 0 && gun < GUN_COUNT; };
+    auto cycleGun = [&](int step) {  // -1 (every gun), then the built-in guns
+        int n = GUN_COUNT + 1, v = g.gun + 1;
+        v = ((v + step) % n + n) % n;
+        g.gun = v - 1;
+    };
+    auto partRef = [&](const std::string& r, int*& v, int& n, const char* const*& names) {
+        v = nullptr;
+        if (r == "Body") v = &g.body, n = GB_COUNT, names = kGunBodyNames;
+        else if (r == "Barrel") v = &g.barrel, n = GBR_COUNT, names = kGunBarrelNames;
+        else if (r == "Stock") v = &g.stock, n = GS_COUNT, names = kGunStockNames;
+        else if (r == "Grip") v = &g.grip, n = GG_COUNT, names = kGunGripNames;
+        else if (r == "Sight") v = &g.sight, n = GSI_COUNT, names = kGunSightNames;
+        else if (r == "Magazine") v = &g.mag, n = GM_COUNT, names = kGunMagNames;
+        else if (r == "Muzzle") v = &g.muzzle, n = GMZ_COUNT, names = kGunMuzzleNames;
+        else if (r == "Extra") v = &g.extra, n = GX_COUNT, names = kGunExtraNames;
+        else if (r == "Sound") v = &g.sound, n = SND_COUNT, names = kShotSoundNames;
+    };
+    struct Range { const char* name; float GunLook::*f; float lo, hi; const char* l; const char* r; };
+    static const Range kRanges[] = {
+        {"Body length", &GunLook::bodyLen, 0.6f, 1.6f, "short", "long"},
+        {"Barrel length", &GunLook::barrelLen, 0.5f, 2, "stubby", "long"},
+        {"Size", &GunLook::size, 0.7f, 1.4f, "small", "big"},
+        {"Glow", &GunLook::glow, 0, 1, "none", "bright"},
+        {"Pitch", &GunLook::pitch, 0.5f, 2, "low", "high"},
+    };
+    auto rangeOf = [&](const std::string& r) -> const Range* {
+        for (const Range& x : kRanges) if (r == x.name) return &x;
+        return nullptr;
+    };
+    auto colorOf = [&](const std::string& r) -> unsigned char* {
+        return r == "Main colour" ? g.main : r == "Dark colour" ? g.dark : r == "Light colour" ? g.light : nullptr;
+    };
+    auto animOf = [&](const std::string& r) {
+        for (int a = 0; a < GA_COUNT; ++a) if (r == kGunAnimNames[a]) return a;
+        return -1;
+    };
+    auto shoot = [&] {
+        int kind = g.sound == SND_GAME ? sfx::gunSound(gunOk(g.gun) ? g.gun : GUN_REGOLITH) : g.sound;
+        sfx::play(kind, g.pitch, 1);
+        flash = 1;
+        lastShot = GetTime();
+    };
+    auto importFrom = [&](const std::string& path) {
+        std::string hash, err;
+        if (importModel(path, hash, err)) {
+            forgetImportedModel(hash);
+            g.model = hash;
+            g.modelTurn = 0;
+            tell(tr("Imported! A piece named \"mag\" moves as the magazine."));
+        } else {
+            tell(trf("Could not import it: {0}", {err}));
+        }
+    };
+    auto editAnim = [&](int a) {
+        int what = 0;
+        if (!g.anim[a].empty())
+            what = Menu::choose(trf("The {0} animation", {tr(kGunAnimNames[a])}), {tr("Edit it in the Animator"), tr("Remove it"), tr("Back")});
+        if (what == 1) g.anim[a].clear();
+        if (what != 0) return;
+        AnimClip c;
+        c.kind = CLIP_GUN;
+        c.loop = false;
+        static const float kLen[GA_COUNT] = {0.3f, 0.6f, 1.6f, 2.5f};
+        c.length = kLen[a];
+        if (const AnimClip* now = g.anim[a].empty() ? nullptr : clipFor(g.anim[a])) c = *now;
+        if (animator(prof, c, trf("ANIMATOR: {0}", {tr(kGunAnimNames[a])}), nullptr, &g)) {
+            std::string h = prof.addAnim(clipText(c));
+            if (h.empty()) tell(tr("Could not keep the animation."));
+            else g.anim[a] = h, playing = a, playT = 0, tell(tr("Animation added. Save the look to keep it."));
+        }
+    };
+    const Color kGreen{120, 220, 120, 255};
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        const float dt = GetFrameTime();
+        int dir = (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) - (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A));
+        bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER);
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(total - 1, sel + 1);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
+        if (IsKeyDown(KEY_Q)) viewYaw -= dt * 1.5f;
+        if (IsKeyDown(KEY_E)) viewYaw += dt * 1.5f;
+        if (IsKeyPressed(KEY_SPACE)) shoot();
+        if (IsFileDropped()) {
+            FilePathList l = LoadDroppedFiles();
+            if (l.count > 0) importFrom(l.paths[0]);
+            UnloadDroppedFiles(l);
+        }
+        std::string selName = sel < nA ? kA[sel] : kB[sel - nA];
+        if (animOf(selName) >= 0 && playing != animOf(selName)) playing = animOf(selName), playT = 0;
+        if (dir) {
+            int* v; int n; const char* const* names;
+            partRef(selName, v, n, names);
+            if (v) {
+                *v = ((*v + dir) % n + n) % n;
+                if (selName == "Sound") shoot();
+            } else if (selName == "For") cycleGun(dir);
+            else if (selName == "Model faces" && !g.model.empty()) g.modelTurn = ((g.modelTurn + dir) % 4 + 4) % 4;
+            else if (const Range* rg = rangeOf(selName)) {
+                g.*(rg->f) = std::clamp(g.*(rg->f) + dir * (rg->hi - rg->lo) * 0.1f, rg->lo, rg->hi);
+                if (selName == "Pitch") shoot();
+            } else if (unsigned char* c = colorOf(selName)) {
+                int& ci = colorIdx[selName == "Main colour" ? 0 : selName == "Dark colour" ? 1 : 2];
+                ci = ((ci + dir) % kPaletteSize + kPaletteSize) % kPaletteSize;
+                c[0] = kPalette[ci].c.r, c[1] = kPalette[ci].c.g, c[2] = kPalette[ci].c.b;
+            }
+        }
+        // the preview plays the chosen animation, again and again
+        const AnimClip* clip = playing >= 0 && !g.anim[playing].empty() ? clipFor(g.anim[playing]) : nullptr;
+        if (clip) {
+            playT += dt;
+            if (playT > clip->length + 0.6f) playT = 0;
+            if (playing == GA_FIRE && playT < dt) flash = 1;
+        }
+        flash = std::max(0.0f, flash - dt * 8);
+
+        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 52, rhB = 44;
+        const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
+        Rectangle prevBox{pxL, top - 30, pw, 560};
+        gunPreview(g, clip, std::min(playT, clip ? clip->length : 0.0f), viewYaw, prevBox, flash);
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        rect(0, 0, pxL - 10, 1080, {5, 3, 8, 215});
+        rect(pxL - 10, 0, RW(), prevBox.y - 10, {5, 3, 8, 215});
+        rect(pxL - 10, prevBox.y + prevBox.height + 10, RW(), 1080, {5, 3, 8, 215});
+        gfx.text(tr("GUN MAKER"), colA, 70, 50, kGold, true);
+        gfx.text(tr("Only how it looks and sounds: it shoots like the gun it is for."), colA, 132, 22, kDim);
+        frame(prevBox.x, prevBox.y, prevBox.width, prevBox.height, {70, 60, 70, 255}, 1.5f);
+        gfx.text(tr("Q and E: turn it. Space: fire"), prevBox.x + 16, prevBox.y + prevBox.height - 32, 18, kDim);
+        gfx.textCentered(g.name, prevBox.x + pw / 2, prevBox.y + 18, fitSize(g.name, 30, pw - 40, true), kText, true);
+        if (clip) gfx.textCentered(trf("Playing: {0}", {tr(kGunAnimNames[playing])}), prevBox.x + pw / 2, prevBox.y + 58, 20, Color{150, 200, 255, 255}, true);
+        bool down = IsMouseButtonDown(MOUSE_BUTTON_LEFT), pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        for (int i = 0; i < total; ++i) {
+            Rectangle b = i < nA ? Rectangle{colA, top + i * (rhA + 8), wA, rhA} : Rectangle{colB, top + (i - nA) * (rhB + 6), wB, rhB};
+            std::string r = i < nA ? kA[i] : kB[i - nA];
+            bool on = i == sel, hover = mouseIn(b.x, b.y, b.width, b.height);
+            if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
+            if (hover && pressed) { sel = i; act = true; }
+            rect(b.x, b.y, b.width, b.height, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(b.x, b.y, b.width, b.height, on ? kGold : Color{70, 60, 70, 255}, on ? 2.5f : 1.2f);
+            float fs = i < nA ? 21 : 19, ty = b.y + (b.height - fs) / 2 - 2;
+            Rectangle br{b.x + b.width * 0.42f, b.y + b.height / 2 - 3, b.width * 0.52f, 6};
+            bool haveModel = !g.model.empty();
+            bool off = (r == "Model faces" || r == "Remove the model") && !haveModel;
+#if defined(__EMSCRIPTEN__)
+            if (r == "Import a model") off = true;
+#endif
+            int a = animOf(r);
+            if (r == "Save" || r == "Delete" || r == "Import a model" || r == "Remove the model") {
+                Color lc = r == "Delete" ? Color{230, 120, 100, 255} : r == "Save" ? kGreen : kText;
+                gfx.textCentered(tr(r.c_str()), b.x + b.width / 2, ty, fs, off ? fade(kDim, 0.5f) : on ? kGold : lc, true);
+                continue;
+            }
+            {
+                std::string label = a >= 0 ? trf("{0} animation", {tr(r.c_str())}) : std::string(tr(r.c_str()));
+                gfx.text(label, b.x + 16, ty, fitSize(label, fs, br.x - b.x - 26, true), off ? fade(kDim, 0.5f) : kDim, true);
+            }
+            int* v; int n; const char* const* names;
+            partRef(r, v, n, names);
+            if (a >= 0) {
+                bool has = !g.anim[a].empty();
+                gfx.text(has ? tr("keyframed") : tr("make one"), br.x + 10, ty, fs, has ? kGreen : Color{150, 200, 255, 255}, true);
+            } else if (v) {
+                gfx.text(tr(names[*v]), br.x, ty, fs, kText, true);
+                gfx.text("<   >", b.x + b.width - 80, ty, fs, on ? kGold : kDim, true);
+                if (haveModel && r != "Sound") gfx.text(tr("(model)"), b.x + b.width - 170, ty + 2, 14, kDim);
+            } else if (r == "For") {
+                std::string gn = g.gun < 0 ? tr("Every gun") : tr(kGuns[g.gun].name);
+                gfx.text(gn, br.x, ty, fitSize(gn, fs, br.width - 90, true), kText, true);
+                gfx.text("<   >", b.x + b.width - 80, ty, fs, on ? kGold : kDim, true);
+            } else if (r == "Name") {
+                gfx.text(g.name, br.x, ty, fitSize(g.name, fs, br.width, true), kText, true);
+            } else if (r == "Model faces") {
+                if (haveModel) gfx.text(std::to_string(g.modelTurn * 90) + "\xC2\xB0", br.x, ty, fs, kText, true);
+            } else if (const Range* rg = rangeOf(r)) {
+                float val = g.*(rg->f);
+                if (hover && down && m.x >= br.x - 14) val = rg->lo + std::clamp((m.x - br.x) / br.width, 0.0f, 1.0f) * (rg->hi - rg->lo);
+                if (r == "Pitch" && IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && hover) shoot();
+                g.*(rg->f) = val;
+                rect(br.x, br.y, br.width, br.height, {255, 255, 255, 40});
+                DrawCircleV({(br.x + br.width * (val - rg->lo) / (rg->hi - rg->lo)) * K(), (br.y + 3) * K()}, 9 * K(), on ? kGold : kText);
+                gfx.text(tr(rg->l), br.x, br.y + 9, 13, kDim);
+                gfx.text(tr(rg->r), br.x + br.width - gfx.textWidth(tr(rg->r), 13), br.y + 9, 13, kDim);
+            } else if (unsigned char* c = colorOf(r)) {
+                rect(br.x, b.y + 10, b.height - 20, b.height - 20, {c[0], c[1], c[2], 255});
+                frame(br.x, b.y + 10, b.height - 20, b.height - 20, {255, 255, 255, 120}, 1.5f);
+                gfx.text("<   >", b.x + b.width - 80, ty, fs, on ? kGold : kDim, true);
+            }
+        }
+        // under the preview: what the selected row does
+        {
+            std::string h = selName == "Import a model" ? tr("Drag a .glb or .obj file onto the window, or choose this to type where it is.")
+                          : animOf(selName) >= 0 ? tr("Enter: keyframe it in the Animator. Move the gun, and the magazine out and in.")
+                          : selName == "For" ? tr("Pick a gun, or \"Every gun\" for any gun without a look of its own.")
+                          : selName == "Sound" || selName == "Pitch" ? tr("Left and right to hear it. Space fires.")
+                                                                      : tr("Up and down to choose, left and right to change.");
+            gfx.text(h, pxL, prevBox.y + prevBox.height + 24, fitSize(h, 20, pw), kText);
+        }
+        gfx.text(tr("Esc to leave without saving"), colA, 1080 - 54, 20, kDim);
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 28, true) + 60;
+            rect(RW() / 2 - w / 2, 1080 - 150, w, 60, {0, 0, 0, 220});
+            gfx.textCentered(note, RW() / 2, 1080 - 136, 28, kGold, true);
+        }
+        EndDrawing();
+        if (!act) continue;
+        std::string r = selName;
+        int* v; int n; const char* const* names;
+        partRef(r, v, n, names);
+        if (v) { *v = (*v + 1) % n; if (r == "Sound") shoot(); }
+        else if (r == "For") cycleGun(1);
+        else if (r == "Name") {
+            std::string s = g.name;
+            if (Menu::ask(tr("Its name"), s, false, 24) && !s.empty()) g.name = censorText(s);
+            EnableCursor();
+            freshFrame();
+        } else if (r == "Model faces" && !g.model.empty()) g.modelTurn = (g.modelTurn + 1) % 4;
+        else if (r == "Remove the model") g.model.clear();
+        else if (r == "Import a model") {
+#if !defined(__EMSCRIPTEN__)
+            std::string path;
+            if (Menu::ask(tr("Where is the .glb or .obj file?"), path, false, 400) && !path.empty()) importFrom(path);
+            EnableCursor();
+            freshFrame();
+#endif
+        } else if (unsigned char* c = colorOf(r)) {
+            int& ci = colorIdx[r == "Main colour" ? 0 : r == "Dark colour" ? 1 : 2];
+            ci = (ci + 1) % kPaletteSize;
+            c[0] = kPalette[ci].c.r, c[1] = kPalette[ci].c.g, c[2] = kPalette[ci].c.b;
+        } else if (animOf(r) >= 0) {
+            editAnim(animOf(r));
+            EnableCursor();
+            freshFrame();
+        } else if (r == "Save") {
+            if (prof.guest) { tell(tr("Log in to keep gun looks.")); continue; }
+            std::string recipe = encodeGunLook(g);
+            GunLook back;
+            if (!decodeGunLook(recipe, back)) { tell(tr("Could not save it.")); continue; }
+            auto list = prof.gunLooks();
+            if (slot < int(list.size())) list[size_t(slot)] = recipe;
+            else if (int(list.size()) < kMaxGunLooks) list.push_back(recipe);
+            prof.setGunLooks(list);
+            return;
+        } else if (r == "Delete") {
+            auto list = prof.gunLooks();
+            if (slot < int(list.size())) list.erase(list.begin() + slot);
+            prof.setGunLooks(list);
+            return;
+        }
+    }
+}
+
 void shopMenu(Profile& prof) {
     if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
     if (!prof.walletReady()) {
@@ -4151,8 +5423,8 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_BODY, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
-    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, -1, SHOP_MAP, -1, -1, -1};
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_BODY, TAB_GUNLOOKS, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, -1, -1, SHOP_MAP, -1, -1, -1};
     // A card's item: kShop[i], or add-on item i - kAddonBase.
     const int kAddonBase = 100000;
     auto itemAt = [&](int i) -> const ShopItem* {
@@ -4172,6 +5444,20 @@ void shopMenu(Profile& prof) {
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
     if (std::getenv("MARTIAN_SEAS_BODY_MAKER")) bodyMaker(prof);  // for screenshots
+    if (const char* k = std::getenv("MARTIAN_SEAS_ANIMATOR")) {  // for screenshots: 0 emote, 1 walk, 2 gun; MARTIAN_SEAS_CLIP: a clip file
+        AnimClip c;
+        c.kind = std::clamp(std::atoi(k), 0, CLIP_KINDS - 1);
+        if (const char* f = std::getenv("MARTIAN_SEAS_CLIP")) {
+            std::ifstream in(f);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            while (!text.empty() && std::isspace((unsigned char)text.back())) text.pop_back();
+            parseClip(text, c);
+        }
+        GunLook gl;
+        if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) decodeGunLook(r, gl);
+        animator(prof, c, tr("ANIMATOR"), nullptr, c.kind == CLIP_GUN ? &gl : nullptr);
+    }
+    if (const char* m = std::getenv("MARTIAN_SEAS_GUN_MAKER")) gunMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxGunLooks - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
         int k = std::atoi(m);
@@ -4195,6 +5481,9 @@ void shopMenu(Profile& prof) {
             for (int i = 0; i < kMaxEmotes; ++i) items.push_back(i);  // your emote slots
         } else if (tab == TAB_BODY) {
             items.push_back(0);  // the Body maker
+        } else if (tab == TAB_GUNLOOKS) {  // your looks, and an empty card to make one
+            int have = int(prof.gunLooks().size());
+            for (int i = 0; i < std::min(kMaxGunLooks, have + 1); ++i) items.push_back(i);
         } else if (tab == TAB_WORKSHOP) {
             for (int i = 0; i < 4; ++i) items.push_back(i);  // make a gun, a suit, a skin; the add-on packs
             for (size_t i = 0; i < addonItems().size(); ++i)
@@ -4206,7 +5495,7 @@ void shopMenu(Profile& prof) {
                 if (addonItems()[i]->item.kind == kindOf[tab]) items.push_back(kAddonBase + int(i));
         }
         int n = int(items.size());
-        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP || tab == TAB_BODY ? 3 : 6;
+        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP || tab == TAB_BODY || tab == TAB_GUNLOOKS ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
@@ -4233,7 +5522,7 @@ void shopMenu(Profile& prof) {
             gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
         }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Body", "Maps", "Parts", "Extras", "Workshop"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Body", "Gun looks", "Maps", "Parts", "Extras", "Workshop"};
         const int tabWas = tab;
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
@@ -4381,6 +5670,37 @@ void shopMenu(Profile& prof) {
                     hint = tr("Enter: open the Body maker");
                     if (act) {
                         bodyMaker(prof);
+                        EnableCursor();
+                        freshFrame();
+                        gBack->start = true;
+                    }
+                }
+                continue;
+            }
+            if (tab == TAB_GUNLOOKS) {  // a gun look: how a gun looks and sounds
+                int slot = items[size_t(i)];
+                auto looks = prof.gunLooks();
+                const GunLook* gl = slot < int(looks.size()) ? gunLookFor(looks[size_t(slot)]) : nullptr;
+                frame(x, y, cwd, ch, onSel ? kGold : gl ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                if (gl) {
+                    gfx.text(gl->name, x + 22, y + 16, fitSize(gl->name, 26, cwd - 44, true), kText, true);
+                    std::string forGun = gl->gun < 0 ? tr("for every gun") : trf("for the {0}", {tr(kGuns[gl->gun].name)});
+                    gfx.text(forGun, x + 22, y + 54, fitSize(forGun, 18, cwd - 44), kDim);
+                    Color c1{gl->main[0], gl->main[1], gl->main[2], 255}, c2{gl->light[0], gl->light[1], gl->light[2], 255};
+                    gunPicture(x + cwd - 150, y + 96, 1.0f, c1, c2, false);
+                    int anims = 0;
+                    for (auto& a : gl->anim) anims += !a.empty();
+                    std::string what = gl->model.empty() ? tr("parts kit") : tr("own model");
+                    if (anims) what += ", " + trf("{0} animations", {std::to_string(anims)});
+                    gfx.text(what, x + 22, y + ch - 36, 17, Color{150, 200, 255, 255});
+                } else {
+                    gfx.textCentered("+", x + cwd / 2, y + 30, 64, fade(kDim, 0.7f), true);
+                    gfx.textCentered(tr("Make a gun look"), x + cwd / 2, y + ch - 46, 20, kDim, true);
+                }
+                if (onSel) {
+                    hint = gl ? tr("Enter: change it") : tr("Enter: make a gun look (free)");
+                    if (act) {
+                        gunMaker(prof, slot);
                         EnableCursor();
                         freshFrame();
                         gBack->start = true;
@@ -4588,6 +5908,7 @@ void shopMenu(Profile& prof) {
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
                  : tab == TAB_BODY ? tr("Change your shape, add parts, or wear a model you made in Blender. Everyone in your games sees it.")
+                 : tab == TAB_GUNLOOKS ? tr("Free: dress your guns in parts or your own model, with their own sound and animations.")
                  : tab == TAB_EMOTES ? tr("Make your own emotes: poses, a face you draw, and what it says. Everyone in your games sees them.")
                  : tab == TAB_WORKSHOP ? tr("Make your own, or put add-on packs in the addons folder. Friends in your games see them too.")
                                      : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),
@@ -5075,6 +6396,10 @@ bool moveToCloud(Profile& prof) {
         return false;
     }
     std::string localName = prof.name, err;
+    if (prof.testMode()) {
+        Menu::show({tr("Test accounts stay on this computer"), tr("Accounts named test or demo are in test mode: they have everything, so they can't go online.")});
+        return false;
+    }
     int how = Menu::choose(trf("Move {0} to {1}", {localName, server.label()}),
                            {trf("Make an online account called {0}", {localName}), tr("Add it to an online account I already have"), tr("Back")}, 0,
                            {tr("everything moves: stats, coins, suits and guns"), tr("its stats and coins are added to that account"), ""});
@@ -5237,7 +6562,7 @@ void settingsMenu() {
             opt("Touch controls", touch::modeName(touch::mode)),
             opt("Doomsday rocket", tr(settings.doom == 0 ? "never" : settings.doom == 1 ? "sometimes" : "often")),
             opt("Time paradoxes", tr(settings.paradox == 0 ? "never" : settings.paradox == 1 ? "sometimes" : "often")),
-            tr("Chat and voice"),
+            tr("Sound, chat and voice"),
             opt("Online server", [] {
                 OnlineServer o = loadOnlineServer();
                 return o.on() ? o.label() : std::string(tr("off"));
@@ -5372,6 +6697,13 @@ Start startScreen(const Profile& prof, int& sel) {
         // footer
         std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf(prof.onlineAcct ? "Signed in online as {0}" : "Signed in as {0}", {prof.name});
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
+        if (prof.testMode()) {  // everything free: say so, so nobody wonders where the coins came from
+            float tx = 40 + gfx.textWidth(who, 22) + 16;
+            std::string tm = tr("TEST MODE");
+            float tw = gfx.textWidth(tm, 18, true) + 20;
+            rect(tx, 1080 - 60, tw, 32, {255, 120, 200, 230});
+            gfx.text(tm, tx + 10, 1080 - 54, 18, {30, 10, 20, 255}, true);
+        }
         gfx.textCentered(tr("Arrows or mouse to choose    Enter to start"), W / 2, 1080 - 56, 22, kDim);
 #ifdef MARTIAN_SEAS_VULKAN
         std::string ver = std::string("v") + kGameVersion + "  -  Vulkan";
@@ -5404,6 +6736,7 @@ int runGame(const std::string& ownerAccount) {
     SetTargetFPS(240);
 #endif
     if (!gfx.init()) { CloseWindow(); return 1; }
+    if (sfx::start()) sfx::setVolume(settings.sfxVolume);
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
     // The title bar and taskbar icon. (On macOS the app bundle's icon is used.)
     {
