@@ -3,7 +3,7 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
-## Unreleased
+## v1.2.0
 
 **Custom player models.** The shop's new Body tab: change your height, build,
 head, arm and leg length and helmet, add horns, antennae, ears, wings, a tail,
@@ -38,6 +38,11 @@ must be paid for. Cheated MarsCoin and free items aren't kept.
 game with messages, tells everyone, and files a report for the moderators.
 
 **Fixes.** The shop no longer crashes when you click the Emotes or Maps tab.
+
+**For server hosts.** Update the online server's module (`server/modules`) and
+rebuild the match servers along with this release: the emote refund and the
+saved emotes and bodies need the new checks, and players on 1.1.0 can't join
+1.2.0 games.
 Quick mouse clicks are no longer missed when the game runs slowly. In the
 browser, turning with the mouse uses all of your mouse movement, so it is no
 longer slow and uneven.

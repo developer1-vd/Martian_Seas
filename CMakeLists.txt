@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(martian_seas VERSION 1.1.0 LANGUAGES CXX C)
+project(martian_seas VERSION 1.2.0 LANGUAGES CXX C)
 # Shown on the start screen; players must have the same version to play together.
 add_compile_definitions(MARTIAN_SEAS_VERSION="${PROJECT_VERSION}")
 
