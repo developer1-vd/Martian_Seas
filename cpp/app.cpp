@@ -3471,13 +3471,14 @@ std::string workshopMaker(Profile& prof, int kind) {
 // face drawn dot by dot on the visor, and what it says. Saved in a slot on your
 // account. Free: making emotes is the point.
 // A 3D astronaut doing the emote, drawn in `box` (1080p UI units).
-static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectangle box, const Profile& prof, const CustomBody* body = nullptr) {
+static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectangle box, const Profile& prof, const CustomBody* body = nullptr,
+                         bool walking = false) {
     const float fovy = 32, d = 6.6f * std::clamp(440 / box.height, 0.5f, 1.0f) * (box.height > 600 ? 1.25f : 1.0f);
     float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
     // keep the astronaut in the middle of the box: the camera looks beside it
     float cx = (box.x + box.width / 2) / RW() * 2 - 1, cy = 1 - (box.y + box.height / 2) / 1080 * 2;
     float th = std::tan(fovy * DEG2RAD / 2);
-    float a = PI / 2 + viewYaw;  // the camera's side of the astronaut (grid angle)
+    float a = PI / 2;  // the camera's side of the astronaut (grid angle)
     Vector3 at = to3(0, 0, 0.82f);
     Vector3 eye = Vector3Add(at, to3(std::cos(a) * d, std::sin(a) * d, 0.8f));
     Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
@@ -3520,10 +3521,13 @@ static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectan
         pose.face = &em->face[emoteFaceAt(*em, age)];
         pose.faceColor = {em->color[0], em->color[1], em->color[2], 255};
         pose.faceK = 1;
+    } else if (walking) {  // walking on the spot
+        pose.moving = 1;
+        pose.gait = float(GetTime()) * 4.2f;
     } else {
         pose.idle = 1;
     }
-    drawAstronaut(pose, place(0, 0, 0, a));  // facing the camera
+    drawAstronaut(pose, place(0, 0, 0, a + viewYaw));  // facing the camera, turned by Q and E
     EndMode3D();
     gfx.endScene();
 }
@@ -3801,11 +3805,28 @@ void emoteMaker(Profile& prof, int slot) {
 void bodyMaker(Profile& prof) {
     CustomBody b;
     if (const CustomBody* now = bodyFor(prof.body())) b = *now;
-    int sel = 0;
+    int sel = 0, page = 0;  // page 0: how you look, 1: how you walk
+    if (std::getenv("MARTIAN_SEAS_WALK_MAKER")) page = 1;  // for screenshots
+    int lastPage = 0;
     float viewYaw = -0.5f;
     std::string note;
     double noteAt = -10;
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    struct WalkRow { const char* name; float lo, hi; float WalkStyle::*f; const char* left; const char* right; };
+    static const WalkRow kWalk[] = {
+        {"Stride", 0.4f, 1.6f, &WalkStyle::stride, "small steps", "long steps"},
+        {"Step speed", 0.6f, 1.6f, &WalkStyle::tempo, "slow", "quick"},
+        {"Bounce", 0, 3, &WalkStyle::bounce, "smooth", "bouncy"},
+        {"Arm swing", 0, 2.5f, &WalkStyle::swing, "still", "big"},
+        {"Hip sway", 0, 3, &WalkStyle::sway, "straight", "swaying"},
+        {"Lean", -0.3f, 0.5f, &WalkStyle::lean, "back", "forward"},
+        {"Knee lift", 0, 2.5f, &WalkStyle::knees, "shuffle", "high"},
+        {"Crouch", 0, 0.5f, &WalkStyle::crouch, "upright", "low"},
+        {"Feet apart", 0, 2, &WalkStyle::wide, "close", "wide"},
+    };
+    const int kWalkN = 9;
+    static const char* kWalkMain[] = {"Walk style", "Arms", "Robot steps", "Save", "Back to the normal walk"};
+    const int kWalkTotal = 1 + kWalkN + 4;  // style, sliders, arms, robot, save, normal
     struct Row { const char* name; float lo, hi; float CustomBody::*f; const char* left; const char* right; };
     static const Row kShape[] = {
         {"Height", 0.8f, 1.2f, &CustomBody::height, "short", "tall"},
@@ -3841,6 +3862,115 @@ void bodyMaker(Profile& prof) {
         int dir = (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) - (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A));
         bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE);
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return;
+        if (IsKeyPressed(KEY_TAB)) page = 1 - page, sel = 0;
+        if (page != lastPage) viewYaw = page == 1 ? -1.2f : -0.5f, lastPage = page;  // a walk shows best from the side
+        if (page == 1) {  // ---- the Walk page ----
+            WalkStyle& W = b.walk;
+            auto rowName = [&](int i) -> std::string {
+                if (i == 0) return kWalkMain[0];
+                if (i <= kWalkN) return kWalk[i - 1].name;
+                return kWalkMain[i - kWalkN];
+            };
+            if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(kWalkTotal - 1, sel + 1);
+            if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
+            if (IsKeyDown(KEY_Q)) viewYaw -= GetFrameTime() * 1.5f;
+            if (IsKeyDown(KEY_E)) viewYaw += GetFrameTime() * 1.5f;
+            const auto& presets = walkPresets();
+            auto cyclePreset = [&](int step) {
+                int n = int(presets.size()), cur = walkPresetOf(W);
+                W = presets[size_t(((cur < 0 ? 0 : cur + step) % n + n) % n)].w;
+            };
+            if (dir) {
+                std::string r = rowName(sel);
+                if (sel >= 1 && sel <= kWalkN) {
+                    const WalkRow& wr = kWalk[sel - 1];
+                    W.*(wr.f) = std::clamp(W.*(wr.f) + dir * (wr.hi - wr.lo) * 0.1f, wr.lo, wr.hi);
+                } else if (r == "Walk style") cyclePreset(dir);
+                else if (r == "Arms") W.arms = ((W.arms + dir) % ARMS_COUNT + ARMS_COUNT) % ARMS_COUNT;
+                else if (r == "Robot steps") W.robot = !W.robot;
+            }
+            const float colA = 60, wA = 760, top = 190, rh = 46;
+            const float pxL = colA + wA + 40, pw = RW() - 50 - pxL;
+            Rectangle prevBox{pxL, top - 30, pw, 820};
+            emotePreview(nullptr, 0, viewYaw, prevBox, prof, &b, true);
+            BeginDrawing();
+            ClearBackground(BLACK);
+            gfx.present();
+            rect(0, 0, pxL - 10, 1080, {5, 3, 8, 215});
+            rect(pxL - 10, 0, RW(), prevBox.y - 10, {5, 3, 8, 215});
+            rect(pxL - 10, prevBox.y + prevBox.height + 10, RW(), 1080, {5, 3, 8, 215});
+            gfx.text(tr("BODY MAKER"), colA, 70, 50, kGold, true);
+            gfx.text(tr("Make your own walk. Everyone in your games sees it."), colA, 132, 22, kDim);
+            frame(prevBox.x, prevBox.y, prevBox.width, prevBox.height, {70, 60, 70, 255}, 1.5f);
+            gfx.text(tr("Q and E: turn it"), prevBox.x + 16, prevBox.y + prevBox.height - 32, 18, kDim);
+            bool down = IsMouseButtonDown(MOUSE_BUTTON_LEFT), pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+            Vector2 m = GetMousePosition();
+            m = {m.x / K(), m.y / K()};
+            for (int pg = 0; pg < 2; ++pg) {  // the page tabs
+                float tx = pxL + pg * 190, ty = 86;
+                bool cur = pg == page;
+                rect(tx, ty, 176, 50, cur ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+                frame(tx, ty, 176, 50, cur ? kGold : Color{70, 60, 70, 255}, cur ? 2.5f : 1.2f);
+                gfx.textCentered(tr(pg == 0 ? "Look" : "Walk"), tx + 88, ty + 12, 22, cur ? kGold : kText, true);
+                if (pressed && mouseIn(tx, ty, 176, 50)) page = pg, sel = 0;
+            }
+            for (int i = 0; i < kWalkTotal; ++i) {
+                Rectangle bx{colA, top + i * (rh + 6), wA, rh};
+                bool on = i == sel, hover = mouseIn(bx.x, bx.y, bx.width, bx.height);
+                if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
+                if (hover && pressed) { sel = i; act = true; }
+                rect(bx.x, bx.y, bx.width, bx.height, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+                frame(bx.x, bx.y, bx.width, bx.height, on ? kGold : Color{70, 60, 70, 255}, on ? 2.5f : 1.2f);
+                float fs = 21, ty = bx.y + (bx.height - fs) / 2 - 2;
+                std::string r = rowName(i);
+                Rectangle br{bx.x + bx.width * 0.45f, bx.y + bx.height / 2 - 3, bx.width * 0.5f, 6};
+                if (i >= 1 && i <= kWalkN) {
+                    const WalkRow& wr = kWalk[i - 1];
+                    float v = W.*(wr.f);
+                    if (hover && down && m.x >= br.x - 14) v = wr.lo + std::clamp((m.x - br.x) / br.width, 0.0f, 1.0f) * (wr.hi - wr.lo);
+                    W.*(wr.f) = v;
+                    gfx.text(tr(wr.name), bx.x + 18, ty, fs, kDim, true);
+                    rect(br.x, br.y, br.width, br.height, {255, 255, 255, 40});
+                    DrawCircleV({(br.x + br.width * (v - wr.lo) / (wr.hi - wr.lo)) * K(), (br.y + 3) * K()}, 9 * K(), on ? kGold : kText);
+                    gfx.text(tr(wr.left), br.x, br.y + 9, 13, kDim);
+                    gfx.text(tr(wr.right), br.x + br.width - gfx.textWidth(tr(wr.right), 13), br.y + 9, 13, kDim);
+                } else if (r == "Walk style" || r == "Arms" || r == "Robot steps") {
+                    gfx.text(tr(r.c_str()), bx.x + 18, ty, fs, kDim, true);
+                    int pi = walkPresetOf(W);
+                    std::string v = r == "Walk style" ? (pi < 0 ? tr("Your own") : tr(presets[size_t(pi)].name))
+                                    : r == "Arms"     ? tr(kWalkArmNames[W.arms])
+                                                      : tr(W.robot ? "On" : "Off");
+                    gfx.text(v, br.x, ty, fs, kText, true);
+                    gfx.text("<   >", bx.x + bx.width - 90, ty, fs, on ? kGold : kDim, true);
+                } else {
+                    Color lc = r == "Save" ? kGreen : Color{230, 120, 100, 255};
+                    gfx.textCentered(tr(r.c_str()), bx.x + bx.width / 2, ty, fs, on ? kGold : lc, true);
+                }
+            }
+            {
+                std::string h = tr("Arm styles show while your hands are free: guns are held the same way by everyone.");
+                gfx.text(h, colA, top + kWalkTotal * (rh + 6) + 12, fitSize(h, 18, wA), kDim);
+            }
+            gfx.text(tr("Tab: Look and Walk. Up and down to choose, left and right to change, Esc to leave"), colA, 1080 - 54, 20, kDim);
+            if (GetTime() - noteAt < 4) {
+                float w = gfx.textWidth(note, 26, true) + 60;
+                rect(RW() / 2 - w / 2, 1080 - 150, w, 58, {0, 0, 0, 220});
+                gfx.textCentered(note, RW() / 2, 1080 - 136, 26, kGold, true);
+            }
+            EndDrawing();
+            if (!act || page != 1) continue;
+            std::string r = rowName(sel);
+            if (r == "Walk style") cyclePreset(1);
+            else if (r == "Arms") W.arms = (W.arms + 1) % ARMS_COUNT;
+            else if (r == "Robot steps") W.robot = !W.robot;
+            else if (r == "Back to the normal walk") { W = WalkStyle(); tell(tr("Back to the normal walk. Save to keep it.")); }
+            else if (r == "Save") {
+                if (prof.guest) { tell(tr("Log in to keep your body.")); continue; }
+                prof.setBody(encodeBody(b));
+                return;
+            }
+            continue;
+        }
         if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(total - 1, sel + 1);
         if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
         if (IsKeyDown(KEY_Q)) viewYaw -= GetFrameTime() * 1.5f;
@@ -3882,6 +4012,14 @@ void bodyMaker(Profile& prof) {
         gfx.text(tr("BODY MAKER"), colA, 70, 50, kGold, true);
         gfx.text(tr("Only how you look changes: everyone keeps the same hitbox."), colA, 132, 22, kDim);
         frame(prevBox.x, prevBox.y, prevBox.width, prevBox.height, {70, 60, 70, 255}, 1.5f);
+        for (int pg = 0; pg < 2; ++pg) {  // the page tabs
+            float tx = pxL + pg * 190, ty = 86;
+            bool cur = pg == page;
+            rect(tx, ty, 176, 50, cur ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(tx, ty, 176, 50, cur ? kGold : Color{70, 60, 70, 255}, cur ? 2.5f : 1.2f);
+            gfx.textCentered(tr(pg == 0 ? "Look" : "Walk"), tx + 88, ty + 12, 22, cur ? kGold : kText, true);
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && mouseIn(tx, ty, 176, 50)) page = pg, sel = 0;
+        }
         gfx.text(tr("Q and E: turn it"), prevBox.x + 16, prevBox.y + prevBox.height - 32, 18, kDim);
         if (!b.model.empty() && !modelPath(b.model).empty())
             gfx.text(tr("Your model"), prevBox.x + 16, prevBox.y + 14, 22, kGold, true);
@@ -3969,14 +4107,14 @@ void bodyMaker(Profile& prof) {
             gfx.text(tr("so they move; see the README for the full list."), colA, y + 72, 18, kDim);
 #endif
         }
-        gfx.text(tr("Up and down to choose, left and right to change, Esc to leave"), colA, 1080 - 54, 20, kDim);
+        gfx.text(tr("Tab: Look and Walk. Up and down to choose, left and right to change, Esc to leave"), colA, 1080 - 54, 20, kDim);
         if (GetTime() - noteAt < 4) {
             float w = gfx.textWidth(note, 26, true) + 60;
             rect(RW() / 2 - w / 2, 1080 - 150, w, 58, {0, 0, 0, 220});
             gfx.textCentered(note, RW() / 2, 1080 - 136, 26, kGold, true);
         }
         EndDrawing();
-        if (!act) continue;
+        if (!act || page != 0) continue;
         if (sel >= kA) {
             BodyPart& pt = b.parts[sel - kA];
             if (!pt.on) pt.on = true;
@@ -4234,7 +4372,8 @@ void shopMenu(Profile& prof) {
             if (tab == TAB_BODY) {  // the Body maker
                 frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
                 gfx.text(tr("Make your body"), x + 22, y + 18, 28, kText, true);
-                gfx.text(tr("shape, helmet, parts, or your own 3D model"), x + 22, y + 58, fitSize(tr("shape, helmet, parts, or your own 3D model"), 18, cwd - 44), kDim);
+                gfx.text(tr("shape, helmet, parts, your walk, or your own 3D model"), x + 22, y + 58,
+                         fitSize(tr("shape, helmet, parts, your walk, or your own 3D model"), 18, cwd - 44), kDim);
                 const CustomBody* now = bodyFor(prof.body());
                 gfx.text(now ? (now->model.empty() ? tr("You have a custom body") : tr("You wear your own model")) : tr("The plain astronaut"), x + 22, y + 100,
                          20, now ? kGreen : kDim, true);

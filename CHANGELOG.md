@@ -12,6 +12,12 @@ or .obj). Named pieces (head, arm_l, leg_r...) move with the walk and emotes.
 Everyone in your games sees it: the host passes models on to anyone who
 doesn't have them. Only looks change; hitboxes stay the same.
 
+**Custom walks.** The Body maker's Walk page: choose a walk (swagger, robot,
+bouncy, sneaky, march, waddle, zombie, stroll) or make your own with sliders
+for stride, step speed, bounce, arm swing, hip sway, lean, knee lift, crouch
+and stance. Everyone in your games sees how you walk. The emote and body
+previews now turn with Q and E.
+
 **Make your own emotes.** The shop's emotes are gone: the Emotes tab now opens
 an Emote maker with eight slots. Pose the body (up to four poses it moves
 through in a loop), add a spin and dancing feet, draw a face dot by dot on the

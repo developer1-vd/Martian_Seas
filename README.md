@@ -492,6 +492,12 @@ harder to hit.
 - **Helmet**: Round, Tall, Wide or Robot (a box head with a screen for a face).
 - **Parts**: horns, antennae, ears, wings, a tail, a big backpack and a halo,
   each with its own colour and size.
+- **Walk** (the second page, or Tab): pick a walk style (Normal, Swagger,
+  Robot, Bouncy, Sneaky, March, Waddle, Zombie, Stroll) or make your own with
+  sliders for stride, step speed, bounce, arm swing, hip sway, lean, knee lift,
+  crouch and how far apart your feet are, plus arms out in front or behind
+  your back, and jerky robot steps. Arm styles show while your hands are free:
+  everyone holds a gun the same way.
 - **Your own model**: made in Blender, 3ds Max or anything that exports
   **.glb** (glTF Binary) or **.obj**. Drag the file onto the game window, or
   pick **Import a model** and type where it is. It must be under 512 KB and

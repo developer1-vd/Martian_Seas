@@ -414,17 +414,21 @@ LegAngles legPose(const AstroPose& p, int s) {
     float psi = p.gait + (s > 0 ? 0.0f : PI);
     float sn = std::sin(psi), cs = std::cos(psi);
     float mv = p.moving, run = p.run;
+    static const WalkStyle kNormalWalk;
+    const WalkStyle& W = p.body ? p.body->walk : kNormalWalk;
     float early = cs < 0 ? std::max(0.0f, std::sin(2 * (psi - PI / 2))) : 0.0f;  // weight coming onto the leg
     // walk: modest swing, the knee folds just after toe-off
     float hW = 0.42f * sn;
-    float kW = -(0.06f + 0.95f * std::pow(std::max(0.0f, std::cos(psi - 0.35f)), 1.5f) + 0.16f * early);
+    float lift = std::pow(std::max(0.0f, std::cos(psi - 0.35f)), 1.5f);  // the leg coming through
+    float kW = -(0.06f + 0.95f * W.knees * lift + 0.16f * early);
+    hW = hW * W.stride + 0.45f * std::max(0.0f, W.knees - 1) * lift;  // high knees lift the thigh too
     // run: long reach forward, heel kicks up behind, soft knee under load
     float hR = 0.72f * sn + 0.14f;
     float kR = -(0.22f + 1.55f * std::pow(std::max(0.0f, std::cos(psi - 0.55f)), 1.2f) + 0.42f * std::max(0.0f, -cs));
     LegAngles L;
     L.h = mixf(hW, hR, run) * mv + 0.04f * (1 - mv);
     L.k = mixf(kW, kR, run) * mv - 0.09f * (1 - mv);
-    L.abd = 0.035f * (1 - mv);
+    L.abd = 0.035f * (1 - mv) + 0.09f * W.wide * mv;
     // ankle: flat on the ground while standing on it; heel strike and toe-off in the swing
     float stanceW = sstep(-0.2f, 0.25f, -cs);
     float toeOff = std::pow(std::max(0.0f, std::cos(psi - (1.5f * PI + 0.3f))), 4.0f);
@@ -739,6 +743,16 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
             p.run = 0;
         }
     }
+    const WalkStyle& W = B.walk;
+    if (p.moving > 0.01f && !p.gliding && !p.seated) {  // a walk of your own
+        p.gait *= W.tempo;
+        if (W.robot) {  // eight jerky moves a stride
+            const float q = PI / 4;
+            float f = p.gait / q, i = std::floor(f);
+            p.gait = (i + sstep(0.55f, 1.0f, f - i)) * q;
+        }
+        p.crouch = std::max(p.crouch, W.crouch * p.moving * (1 - p.run * 0.5f) * (1 - p.air));
+    }
     makeKit();
     const AstroKit& K = kit[p.lod];
     float t = p.time;
@@ -777,11 +791,12 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     float mv = p.moving;
     hipY += p.run * mv * 0.08f * std::max(0.0f, -std::cos(2 * p.gait));  // bounding flight on a run, in low gravity
     hipY += 0.004f * std::sin(t * 1.7f) * (1 - mv);                       // breathing
+    hipY += 0.022f * (W.bounce - 1) * mv * (1 - p.air) * std::fabs(std::sin(p.gait));  // a bouncy walk
     if (p.seated) hipY = 0.46f;
-    float shiftZ = (-0.014f * std::cos(p.gait) * mv * (1 - p.run) + 0.012f * std::sin(t * 0.45f) * p.idle) * (1 - p.air);
-    float lean = p.lean - 0.32f * p.flinch + 0.22f * p.land;
-    float twist = p.showGun ? 0.0f : -0.07f * std::sin(p.gait) * mv;      // shoulders swing against the hips
-    float roll = p.bank + 0.03f * std::cos(p.gait) * mv * (1 - p.run) * (1 - p.air);
+    float shiftZ = (-0.014f * W.sway * std::cos(p.gait) * mv * (1 - p.run) + 0.012f * std::sin(t * 0.45f) * p.idle) * (1 - p.air);
+    float lean = p.lean - 0.32f * p.flinch + 0.22f * p.land + W.lean * mv * (1 - p.air);
+    float twist = p.showGun ? 0.0f : -0.07f * W.sway * std::sin(p.gait) * mv;  // shoulders swing against the hips
+    float roll = p.bank + 0.03f * W.sway * std::cos(p.gait) * mv * (1 - p.run) * (1 - p.air);
     if (emote) {
         float still = ek * (1 - std::min(1.0f, pose.moving * 2)) * (1 - p.air);  // the hop only standing
         lean = mixf(lean, ep.lean, ek);
@@ -921,11 +936,20 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     } else {
         for (int s = -1; s <= 1; s += 2) {
             // arms swing against the legs: the right arm goes forward with the left leg
-            float amp = mv * mixf(0.42f, 0.85f, p.run);
+            float amp = mv * mixf(0.42f, 0.85f, p.run) * W.swing;
             float swing = -std::sin(p.gait + (s > 0 ? 0.0f : PI)) * amp;
             float flex = swing + 0.12f * p.run * mv;
             float abd = 0.1f + 0.04f * std::sin(t * 0.8f + s) * p.idle;
             float elbow = 0.2f + mv * mixf(0.12f, 1.35f, p.run) + 0.3f * std::max(0.0f, swing);
+            if (W.arms == ARMS_FORWARD) {  // arms out in front, a little sway
+                flex = mixf(flex, 1.45f + 0.08f * std::sin(p.gait + s), mv);
+                elbow = mixf(elbow, 0.12f, mv);
+                abd = mixf(abd, 0.02f, mv);
+            } else if (W.arms == ARMS_BEHIND) {  // hands clasped behind the back
+                flex = mixf(flex, -0.45f, mv);
+                elbow = mixf(elbow, 1.7f, mv);
+                abd = mixf(abd, 0.3f, mv);
+            }
             // in the air: arms out for balance (up when rising, wider when falling)
             float up = sstep(-3.0f, 2.0f, p.rise);
             flex = mixf(flex, mixf(0.15f, 1.25f, up) + 0.12f * std::sin(t * 3 + s), p.air * (p.thrusting ? 0.3f : 1.0f));

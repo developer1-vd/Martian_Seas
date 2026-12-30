@@ -58,13 +58,23 @@ std::string encodeBody(const CustomBody& b) {
         for (unsigned char x : v) { s += kHex[x >> 4]; s += kHex[x & 15]; }
     }
     s += "," + (isModelHash(b.model) ? b.model : std::string("-")) + "," + std::to_string(((b.modelTurn % 4) + 4) % 4);
+    if (!(b.walk == WalkStyle())) {  // a walk of your own: 10 more bytes
+        const WalkStyle& w = b.walk;
+        auto by = [](float v, int lo, int hi) { return (unsigned char)std::clamp(int(std::lround(v)), lo, hi); };
+        unsigned char v[10] = {by(w.stride * 100, 40, 160), by(w.tempo * 100, 60, 160), by(w.bounce * 50, 0, 150), by(w.swing * 50, 0, 125),
+                               by(w.sway * 50, 0, 150),     by((w.lean + 0.3f) * 200, 0, 160), by(w.knees * 50, 0, 125),
+                               by(w.crouch * 200, 0, 100),  by(w.wide * 50, 0, 100),
+                               (unsigned char)(std::clamp(w.arms, 0, ARMS_COUNT - 1) | (w.robot ? 4 : 0))};
+        s += ",w";
+        for (unsigned char x : v) { s += kHex[x >> 4]; s += kHex[x & 15]; }
+    }
     return s;
 }
 
 bool decodeBody(const std::string& recipe, CustomBody& b) {
     if (recipe.size() > 200 || recipe.compare(0, 2, "b,") != 0) return false;
     auto f = split(recipe, ',');
-    if (f.size() != 10) return false;
+    if (f.size() != 10 && f.size() != 11) return false;
     CustomBody o;
     long v[6];
     const long lo[6] = {80, 80, 80, 85, 85, 0}, hi[6] = {120, 135, 150, 120, 120, HELMET_COUNT - 1};
@@ -91,8 +101,63 @@ bool decodeBody(const std::string& recipe, CustomBody& b) {
     long turn;
     if (!toInt(f[9], 0, 3, turn)) return false;
     o.modelTurn = int(turn);
+    if (f.size() == 11) {
+        const std::string& wh = f[10];
+        if (wh.size() != 21 || wh[0] != 'w') return false;
+        int x[10];
+        for (int k = 0; k < 10; ++k) {
+            int a = hexv(wh[size_t(1 + k * 2)]), c = hexv(wh[size_t(2 + k * 2)]);
+            if (a < 0 || c < 0) return false;
+            x[k] = a * 16 + c;
+        }
+        const int lo[9] = {40, 60, 0, 0, 0, 0, 0, 0, 0}, hi[9] = {160, 160, 150, 125, 150, 160, 125, 100, 100};
+        for (int k = 0; k < 9; ++k)
+            if (x[k] < lo[k] || x[k] > hi[k]) return false;
+        if ((x[9] & 3) >= ARMS_COUNT || x[9] > 7) return false;
+        WalkStyle& w = o.walk;
+        w.stride = x[0] / 100.0f, w.tempo = x[1] / 100.0f, w.bounce = x[2] / 50.0f, w.swing = x[3] / 50.0f, w.sway = x[4] / 50.0f;
+        w.lean = x[5] / 200.0f - 0.3f, w.knees = x[6] / 50.0f, w.crouch = x[7] / 200.0f, w.wide = x[8] / 50.0f;
+        w.arms = x[9] & 3, w.robot = (x[9] & 4) != 0;
+    }
     b = o;
     return true;
+}
+
+bool WalkStyle::operator==(const WalkStyle& o) const {
+    auto eq = [](float a, float b) { return std::fabs(a - b) < 0.011f; };
+    return eq(stride, o.stride) && eq(tempo, o.tempo) && eq(bounce, o.bounce) && eq(swing, o.swing) && eq(sway, o.sway) && eq(lean, o.lean) &&
+           eq(knees, o.knees) && eq(crouch, o.crouch) && eq(wide, o.wide) && arms == o.arms && robot == o.robot;
+}
+
+const std::vector<WalkPreset>& walkPresets() {
+    static const std::vector<WalkPreset> k = [] {
+        std::vector<WalkPreset> v;
+        auto add = [&](const char* n, float stride, float tempo, float bounce, float swing, float sway, float lean, float knees, float crouch,
+                       float wide, int arms, bool robot) {
+            WalkStyle w;
+            w.stride = stride, w.tempo = tempo, w.bounce = bounce, w.swing = swing, w.sway = sway, w.lean = lean, w.knees = knees;
+            w.crouch = crouch, w.wide = wide, w.arms = arms, w.robot = robot;
+            v.push_back({n, w});
+        };
+        add("Normal", 1, 1, 1, 1, 1, 0, 1, 0, 0, ARMS_SWING, false);
+        add("Swagger", 1.1f, 0.9f, 1.6f, 1.7f, 2.4f, -0.1f, 0.9f, 0, 0.3f, ARMS_SWING, false);
+        add("Robot", 0.8f, 0.9f, 0, 0.6f, 0, 0, 0.3f, 0, 0.2f, ARMS_SWING, true);
+        add("Bouncy", 0.9f, 1.2f, 3, 1.4f, 1, -0.05f, 1.8f, 0, 0, ARMS_SWING, false);
+        add("Sneaky", 0.7f, 0.8f, 0.4f, 0.3f, 0.6f, 0.3f, 1.2f, 0.35f, 0.4f, ARMS_BEHIND, false);
+        add("March", 1, 1, 0.6f, 2.2f, 0.3f, -0.08f, 2.5f, 0, 0, ARMS_SWING, false);
+        add("Waddle", 0.5f, 1.5f, 0.8f, 0.4f, 3, 0, 0.3f, 0.1f, 1.6f, ARMS_SWING, false);
+        add("Zombie", 0.6f, 0.6f, 0.5f, 0.2f, 2, 0.25f, 0.4f, 0.1f, 0.6f, ARMS_FORWARD, false);
+        add("Stroll", 0.9f, 0.85f, 0.7f, 0.5f, 1.2f, -0.05f, 0.8f, 0, 0, ARMS_BEHIND, false);
+        return v;
+    }();
+    return k;
+}
+
+int walkPresetOf(const WalkStyle& w) {
+    const auto& k = walkPresets();
+    for (size_t i = 0; i < k.size(); ++i)
+        if (k[i].w == w) return int(i);
+    return -1;
 }
 
 const CustomBody* bodyFor(const std::string& recipe) {

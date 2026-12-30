@@ -30,6 +30,27 @@ struct BodyPart {
     unsigned char color[3] = {230, 80, 60};
 };
 
+// How you walk: the default is the astronaut's own walk.
+enum WalkArms { ARMS_SWING, ARMS_FORWARD, ARMS_BEHIND, ARMS_COUNT };
+inline const char* kWalkArmNames[ARMS_COUNT] = {"Swing", "Out in front", "Behind the back"};
+struct WalkStyle {
+    float stride = 1;   // 0.4 .. 1.6: how far the legs swing
+    float tempo = 1;    // 0.6 .. 1.6: how quickly the steps come
+    float bounce = 1;   // 0 .. 3: up and down
+    float swing = 1;    // 0 .. 2.5: arm swing
+    float sway = 1;     // 0 .. 3: hips rolling side to side
+    float lean = 0;     // -0.3 .. 0.5 radians, + forward
+    float knees = 1;    // 0 .. 2.5: knee lift
+    float crouch = 0;   // 0 .. 0.5: knees bent all the way
+    float wide = 0;     // 0 .. 2: feet apart
+    int arms = ARMS_SWING;
+    bool robot = false;  // jerky steps, stiff knees
+    bool operator==(const WalkStyle& o) const;
+};
+struct WalkPreset { const char* name; WalkStyle w; };
+const std::vector<WalkPreset>& walkPresets();  // the first is the normal walk
+int walkPresetOf(const WalkStyle& w);          // -1: a walk of your own
+
 struct CustomBody {
     float height = 1;  // 0.8 .. 1.2 (the whole body)
     float build = 1;   // 0.8 .. 1.35 (shoulders and chest)
@@ -40,6 +61,7 @@ struct CustomBody {
     BodyPart parts[PART_COUNT];
     std::string model;  // an imported model's hash (32 hex), "" none
     int modelTurn = 0;  // quarter turns, if the model faces the wrong way
+    WalkStyle walk;
 };
 
 std::string encodeBody(const CustomBody& b);
