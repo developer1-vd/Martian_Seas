@@ -78,6 +78,12 @@ void onKey(GLFWwindow*, int key, int, int action, int) {
         C.repeat[key] = 1;
     }
 }
+std::vector<std::string> gDropped;  // files dropped on the window
+void onDrop(GLFWwindow*, int n, const char** paths) {
+    gDropped.clear();
+    for (int i = 0; i < n && i < 64; ++i) gDropped.push_back(paths[i]);
+}
+
 void onChar(GLFWwindow*, unsigned int cp) {
     if (C.charCount < 16) C.charQueue[C.charCount++] = int(cp);
 }
@@ -232,6 +238,7 @@ void InitWindow(int width, int height, const char* title) {
     }
     glfwSetKeyCallback(C.win, onKey);
     glfwSetCharCallback(C.win, onChar);
+    glfwSetDropCallback(C.win, onDrop);
     glfwSetMouseButtonCallback(C.win, onButton);
     glfwSetScrollCallback(C.win, onScroll);
     glfwSetCursorPosCallback(C.win, onCursor);
@@ -419,6 +426,22 @@ const char* GetApplicationDirectory() {
 // Input
 // ===========================================================================
 bool IsKeyDown(int key) { return key > 0 && key < 512 && C.keys[key]; }
+bool IsFileDropped() { return !gDropped.empty(); }
+FilePathList LoadDroppedFiles() {
+    FilePathList l{};
+    l.count = l.capacity = unsigned(gDropped.size());
+    l.paths = (char**)std::calloc(gDropped.size() + 1, sizeof(char*));
+    for (size_t i = 0; i < gDropped.size(); ++i) {
+        l.paths[i] = (char*)std::malloc(gDropped[i].size() + 1);
+        std::memcpy(l.paths[i], gDropped[i].c_str(), gDropped[i].size() + 1);
+    }
+    gDropped.clear();
+    return l;
+}
+void UnloadDroppedFiles(FilePathList l) {
+    for (unsigned i = 0; i < l.count; ++i) std::free(l.paths[i]);
+    std::free(l.paths);
+}
 bool IsKeyPressed(int key) { return key > 0 && key < 512 && C.keys[key] && !C.prevKeys[key]; }
 bool IsKeyPressedRepeat(int key) { return key > 0 && key < 512 && C.repeat[key]; }
 bool IsKeyReleased(int key) { return key > 0 && key < 512 && !C.keys[key] && C.prevKeys[key]; }

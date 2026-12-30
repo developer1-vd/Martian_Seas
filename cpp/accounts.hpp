@@ -28,6 +28,8 @@ struct Stats {
     // The emotes you made (emotes.hpp recipes, slot 1 first, "-" an empty slot).
     // In a stats change: set when changed (all of them), else empty.
     std::vector<std::string> emotes;
+    // The custom body (body.hpp recipe; "-" the plain astronaut). In a change: "" unchanged.
+    std::string body;
     long gemBalance() const { return gems - gemsSpent; }
     long balance() const { return coins - spent; }
 };

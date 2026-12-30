@@ -4,12 +4,18 @@
 #include "shop.hpp"
 #include "sculpt.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <map>
+#include <memory>
 
 namespace {
 
 constexpr Color SUIT{236, 234, 228, 255}, JOINT{120, 122, 128, 255};
 constexpr Color BOOT{88, 84, 80, 255}, PACK{205, 205, 200, 255};
+
+bool gHideSuit = false;  // drawing an imported model: the suit is not drawn, only its frames are worked out
 
 // A part placed in a parent frame.
 struct Rig {
@@ -18,37 +24,47 @@ struct Rig {
         return MatrixMultiply(TRS(pos, rot, size), base);
     }
     void box(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.cube, at(pos, size, rot), c, emissive, spec);
     }
     // well rounded box (padded suit parts, tyres, packs)
     void soft(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.cubeSoft, at(pos, size, rot), c, emissive, spec);
     }
     // nearly a capsule (arms and legs)
     void limb(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.limb, at(pos, size, rot), c, emissive, spec);
     }
     void ball(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.35f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.sphereLow, at(pos, Vector3Scale(size, 0.5f), rot), c, emissive, spec);
     }
     void ballHi(Vector3 pos, Vector3 size, Color c, float emissive = 0, float spec = 0.5f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.sphere, at(pos, Vector3Scale(size, 0.5f)), c, emissive, spec);
     }
     // tapered capsule (wider end up)
     void cap(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.25f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.capsule, at(pos, size, rot), c, emissive, spec);
     }
     // ring around local Y; size = (outer diameter, tube thickness, outer diameter)
     void ring(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.45f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.torus, at(pos, {size.x, size.y / 0.2f, size.z}, rot), c, emissive, spec);
     }
     // rocket bell, mouth down
     void bell(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float spec = 0.55f) const {
+        if (gHideSuit) return;
         gfx.draw(gfx.bell, at(pos, size, rot), c, 0, spec);
     }
-    void mesh(const Mesh& m, Color c, float spec = 0.3f) const { gfx.draw(m, base, c, 0, spec); }
+    void mesh(const Mesh& m, Color c, float spec = 0.3f) const {
+        if (gHideSuit) return; gfx.draw(m, base, c, 0, spec); }
     // Cylinder centred on pos, along local Y before rotation; size = (diameter, length, diameter).
     void cyl(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.3f) const {
+        if (gHideSuit) return;
         Matrix m = MatrixMultiply(MatrixTranslate(0, -0.5f, 0), MatrixScale(size.x * 0.5f, size.y, size.z * 0.5f));
         m = MatrixMultiply(m, MatrixRotateXYZ(rot));
         m = MatrixMultiply(m, MatrixTranslate(pos.x, pos.y, pos.z));
@@ -523,8 +539,186 @@ void drawFace(const Rig& head, const FaceDots* face, Color c, float k) {
 
 void faceDots(const FaceDots& f, Color c, const std::function<void(float u, float v, float d, Color c)>& dot) { faceGrid(f, c, dot); }
 
-void drawAstronaut(const AstroPose& pose, Matrix base) {
+// ---------------------------------------------------------------------------
+// Custom bodies (body.hpp): imported models and added parts
+// ---------------------------------------------------------------------------
+struct ImportedModel {
+    Mesh mesh[BONE_COUNT]{};
+    bool has[BONE_COUNT]{};
+    float faceX = 0.15f, faceY = 0.97f, faceH = 0.25f;  // the front of the head, for emote faces
+};
+
+namespace {
+std::map<std::string, std::unique_ptr<ImportedModel>> gModels;  // "hash/turn" -> model (nullptr: broken or not here)
+std::vector<std::string> gMissing;
+
+// Where each bone's joint is when the astronaut stands at rest (feet at 0, facing +X, right +Z).
+Vector3 restJoint(int b) {
+    float s = (b - BONE_ARM_L) % 2 == 0 ? -1.0f : 1.0f;
+    switch (b) {
+        case BONE_HEAD: return {0, 0.901f, 0};
+        case BONE_ARM_L: case BONE_ARM_R: return {0, 0.751f, 0.2f * s};
+        case BONE_FORE_L: case BONE_FORE_R: return {0, 0.541f, 0.2f * s};
+        case BONE_LEG_L: case BONE_LEG_R: return {0, 0.481f, 0.095f * s};
+        case BONE_SHIN_L: case BONE_SHIN_R: return {0, 0.251f, 0.095f * s};
+        case BONE_FOOT_L: case BONE_FOOT_R: return {0, 0.081f, 0.095f * s};
+        default: return {0, 0.481f, 0};
+    }
+}
+
+void drawImported(const ImportedModel& m, const Matrix* bone, Matrix base, Color c, float faceK, const FaceDots* face, Color faceColor) {
+    (void)base;
+    for (int b = 0; b < BONE_COUNT; ++b) {
+        if (!m.has[b]) continue;
+        Vector3 j = restJoint(b);
+        gfx.draw(m.mesh[b], MatrixMultiply(MatrixTranslate(-j.x, -j.y, -j.z), bone[b]), c, 0, 0.3f);
+    }
+    if (face && faceK > 0.01f) {  // an emote's face, lit just in front of the model's head
+        Vector3 j = restJoint(BONE_HEAD);
+        Rig head{MatrixMultiply(MatrixTranslate(m.faceX + 0.01f - j.x, m.faceY - j.y, -j.z), bone[BONE_HEAD])};
+        float k = m.faceH / 0.25f;
+        faceGrid(*face, faceColor, [&](float u, float v, float d, Color col) {
+            head.ball({0, v * k, u * k}, {d * 0.4f * k, d * faceK * k, d * faceK * k}, col, {0, 0, 0}, 1.0f, 0.1f);
+        });
+    }
+}
+
+void drawParts(const CustomBody& B, const Rig& head, const Rig& hip, const AstroPose& p, float t) {
+    for (int i = 0; i < PART_COUNT; ++i) {
+        const BodyPart& part = B.parts[i];
+        if (!part.on) continue;
+        Color c{part.color[0], part.color[1], part.color[2], 255};
+        float z = part.size, hk = B.head;
+        switch (i) {
+            case PART_HORNS:
+                for (int s = -1; s <= 1; s += 2)
+                    head.bell({-0.01f, 0.15f * hk, 0.085f * s * hk}, {0.055f * z, 0.15f * z, 0.055f * z}, c, {0.45f * s, 0, 0.3f}, 0.4f);
+                break;
+            case PART_ANTENNAE:
+                for (int s = -1; s <= 1; s += 2) {
+                    float wob = 0.08f * std::sin(t * 3 + s);
+                    Rig a = head.child({0.0f, 0.15f * hk, 0.06f * s * hk}, {0.3f * s + wob, 0, 0.15f});
+                    a.cyl({0, 0.09f * z, 0}, {0.012f, 0.18f * z, 0.012f}, {70, 72, 78, 255});
+                    a.ballHi({0, 0.19f * z, 0}, {0.045f * z, 0.045f * z, 0.045f * z}, c, 0.6f);
+                }
+                break;
+            case PART_EARS:
+                for (int s = -1; s <= 1; s += 2)
+                    head.bell({-0.02f, 0.15f * hk, 0.075f * s * hk}, {0.11f * z, 0.11f * z, 0.035f * z}, c, {0.35f * s, 0, 0.1f}, 0.3f);
+                break;
+            case PART_WINGS: {
+                float flap = 0.12f * std::sin(t * (p.air > 0.5f ? 9.0f : 1.6f));
+                for (int s = -1; s <= 1; s += 2) {
+                    Rig w = hip.child({-0.27f, 0.25f, 0.08f * s}, {(0.55f + flap) * s, 0, -0.25f});
+                    w.soft({0, 0.16f * z, 0.18f * z * s}, {0.02f, 0.34f * z, 0.42f * z}, c, {0, 0, 0}, 0, 0.4f);
+                    w.soft({0, 0.0f, 0.36f * z * s}, {0.018f, 0.22f * z, 0.18f * z}, c, {-0.6f * s, 0, 0}, 0, 0.4f);
+                }
+                break;
+            }
+            case PART_TAIL: {
+                Rig r = hip.child({-0.2f, 0.0f, 0}, {0, 0, -0.9f});
+                float sw = 0.35f * std::sin(t * 2.2f + p.gait);
+                for (int k = 0; k < 5; ++k) {
+                    r = r.child({0, -0.07f * z, 0}, {sw * 0.25f, 0, -0.18f});
+                    float w = (0.075f - k * 0.01f) * z;
+                    r.ball({0, 0, 0}, {w, 0.09f * z, w}, c);
+                }
+                break;
+            }
+            case PART_BACKPACK:
+                hip.soft({-0.34f * std::max(1.0f, z * 0.9f), 0.17f, 0}, {0.16f * z, 0.3f * z, 0.3f * z}, c, {0, 0, 0}, 0, 0.35f);
+                hip.ring({-0.34f, 0.3f * z, 0}, {0.2f * z, 0.02f, 0.2f * z}, {60, 60, 66, 255}, {0, 0, 0}, 0, 0.5f);
+                break;
+            case PART_HALO:
+                head.ring({0, (0.27f + 0.01f * std::sin(t * 2)) * hk * (B.helmet == HELMET_TALL ? 1.3f : 1.0f), 0}, {0.22f * z, 0.02f, 0.22f * z}, c,
+                          {0, 0, 0}, 1.0f, 0.4f);
+                break;
+        }
+    }
+}
+
+std::unique_ptr<ImportedModel> buildImported(const std::string& hash, int turn) {
+    std::string ext, bytes, err;
+    if (!readModel(hash, ext, bytes)) return nullptr;
+    ModelGeo g;
+    if (!parseModel(bytes, ext, turn, 1, g, err)) {
+        TraceLog(LOG_WARNING, "model %s: %s", hash.c_str(), err.c_str());
+        return nullptr;
+    }
+    auto m = std::make_unique<ImportedModel>();
+    for (int b = 0; b < BONE_COUNT; ++b) {
+        size_t n = g.pos[b].size() / 3;
+        if (n < 3) continue;
+        Mesh mesh{};
+        mesh.vertexCount = int(n);
+        mesh.triangleCount = int(n / 3);
+        mesh.vertices = (float*)MemAlloc(unsigned(n * 3 * sizeof(float)));
+        mesh.normals = (float*)MemAlloc(unsigned(n * 3 * sizeof(float)));
+        mesh.texcoords = (float*)MemAlloc(unsigned(n * 2 * sizeof(float)));
+        mesh.colors = (unsigned char*)MemAlloc(unsigned(n * 4));
+        std::memcpy(mesh.vertices, g.pos[b].data(), n * 12);
+        std::memcpy(mesh.normals, g.nrm[b].data(), n * 12);
+        std::memcpy(mesh.colors, g.col[b].data(), n * 4);
+        UploadMesh(&mesh, false);
+        m->mesh[b] = mesh;
+        m->has[b] = true;
+    }
+    // the front of the head, for faces
+    const auto& hp = g.pos[BONE_HEAD].empty() ? g.pos[BONE_BODY] : g.pos[BONE_HEAD];
+    if (!hp.empty()) {
+        float lo = 1e9f, hi = -1e9f, fx = -1e9f;
+        for (size_t i = 0; i + 2 < hp.size(); i += 3) lo = std::min(lo, hp[i + 1]), hi = std::max(hi, hp[i + 1]), fx = std::max(fx, hp[i]);
+        if (g.pos[BONE_HEAD].empty()) lo = std::max(lo, hi - 0.25f);
+        m->faceX = fx, m->faceY = (lo + hi) / 2, m->faceH = std::clamp(hi - lo, 0.08f, 0.5f);
+    }
+    return m;
+}
+}  // namespace
+
+const ImportedModel* importedModel(const std::string& hash, int turn) {
+    std::string key = hash + "/" + std::to_string(turn);
+    auto it = gModels.find(key);
+    if (it != gModels.end()) return it->second.get();
+    if (modelPath(hash).empty()) {  // not here: the game asks for it (and we look again later)
+        if (std::find(gMissing.begin(), gMissing.end(), hash) == gMissing.end() && gMissing.size() < 16) gMissing.push_back(hash);
+        return nullptr;
+    }
+    auto m = buildImported(hash, turn);
+    const ImportedModel* r = m.get();
+    gModels[key] = std::move(m);
+    return r;
+}
+
+std::vector<std::string> missingModels() {
+    std::vector<std::string> out;
+    out.swap(gMissing);
+    return out;
+}
+
+void forgetImportedModel(const std::string& hash) {
+    for (auto it = gModels.begin(); it != gModels.end();) {
+        if (it->first.compare(0, hash.size(), hash) == 0) {
+            if (it->second)
+                for (int b = 0; b < BONE_COUNT; ++b) if (it->second->has[b]) UnloadMesh(it->second->mesh[b]);
+            it = gModels.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
     AstroPose p = pose;
+    static const CustomBody kPlain;
+    const CustomBody& B = p.body ? *p.body : kPlain;
+    const ImportedModel* model = p.body && !B.model.empty() ? importedModel(B.model, B.modelTurn) : nullptr;
+    Matrix base = B.height != 1 ? MatrixMultiply(MatrixScale(B.height, B.height, B.height), baseIn) : baseIn;
+    Matrix bone[BONE_COUNT];  // where each part of the body is, for an imported model
+    for (auto& m : bone) m = base;
+    struct HideSuit {  // an imported model takes the suit's place
+        explicit HideSuit(bool on) { gHideSuit = on; }
+        ~HideSuit() { gHideSuit = false; }
+    } hideSuit(model != nullptr);
     float drop = 0;  // beaming in: down from above, landing with a squash
     if (p.spawn >= 0 && p.dead < 0) {
         float a = p.spawn, f = 1 - sstep(0.0f, 0.5f, a);
@@ -579,7 +773,7 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
 
     // ---- legs first: the hip sits where the lower foot touches the ground ----
     LegAngles leg[2] = {legPose(p, -1), legPose(p, 1)};
-    float hipY = std::max(legReach(leg[0].h, leg[0].k, leg[0].a), legReach(leg[1].h, leg[1].k, leg[1].a));
+    float hipY = std::max(legReach(leg[0].h, leg[0].k, leg[0].a), legReach(leg[1].h, leg[1].k, leg[1].a)) * B.legs;
     float mv = p.moving;
     hipY += p.run * mv * 0.08f * std::max(0.0f, -std::cos(2 * p.gait));  // bounding flight on a run, in low gravity
     hipY += 0.004f * std::sin(t * 1.7f) * (1 - mv);                       // breathing
@@ -602,64 +796,73 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         const LegAngles& L = leg[s > 0 ? 1 : 0];
         Rig thigh = hip.child({0, 0, 0.095f * s}, {0, -p.legYaw * (p.gliding || p.seated ? 0.0f : 1.0f), 0})
                         .child({0, 0, 0}, {-(L.abd + roll * 0.0f) * s, 0, L.h + lean});
+        if (B.legs != 1) thigh = Rig{MatrixMultiply(MatrixScale(1, B.legs, 1), thigh.base)};
+        const int side = s > 0 ? 1 : 0;
+        bone[BONE_LEG_L + side] = thigh.base;
         thigh.mesh(K.thigh[s > 0 ? 1 : 0], tint, shine);
         if (fine && on(64)) thigh.soft({0.0f, -0.074f, 0.081f * s}, {0.07f, 0.01f, 0.008f}, p.team);  // pocket trim
         if (style == STYLE_SCOUT) thigh.soft({0.0f, -kThigh * 0.5f, 0.088f * s}, {0.024f, kThigh * 0.85f, 0.006f}, acc, {0, 0, 0}, 0, 0.5f);  // racing stripe
         Rig shin = thigh.child({0, -kThigh, 0}, {0, 0, L.k});
+        bone[BONE_SHIN_L + side] = shin.base;
         shin.mesh(K.shin, acc, shine);
         if (style == STYLE_ARMOR) shin.soft({0.052f, -kShin * 0.45f, 0}, {0.022f, kShin * 0.62f, 0.075f}, tint, {0, 0, 0}, 0, 0.6f);  // shin guard
         if (style == STYLE_HEAVY) shin.ballHi({0.045f, -0.01f, 0}, {0.07f, 0.075f, 0.085f}, acc, 0, 0.5f);                          // knee pad
         Rig boot = shin.child({0, -kShin, 0}, {0, 0, L.a});
+        bone[BONE_FOOT_L + side] = boot.base;
         boot.mesh(K.boot, acc, shine);
         if (on(64)) boot.ring({0.02f, -0.008f, 0}, {0.2f, 0.012f, 0.15f}, p.team, {0, 0, 0}, 0, 0.4f);  // boot strap
         if (fine && on(128)) boot.soft({0.0f, -0.008f, 0.074f * s}, {0.03f, 0.02f, 0.006f}, CHROME, {0, 0, 0}, 0, 0.92f);  // buckle
     }
 
     // ---- torso and backpack: one sculpted piece ----
-    hip.mesh(K.torso, tint, shine);
-    if (on(128)) hip.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);  // belt buckle
-    hip.ring({0, 0.312f, 0}, {0.2f, 0.035f, 0.2f}, CHROME, {0, 0, 0}, 0, 0.9f);                 // helmet ring
-    if (on(4)) hip.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);  // chest display
-    hip.soft({-0.237f, 0.2f, 0}, {0.012f, 0.15f, 0.15f}, p.team);                             // backpack panel
+    bone[BONE_BODY] = hip.base;
+    const Rig torso{B.build != 1 ? MatrixMultiply(MatrixScale(B.build, 1, B.build), hip.base) : hip.base};
+    torso.mesh(K.torso, tint, shine);
+    if (on(128)) torso.soft({0.11f, -0.004f, 0}, {0.012f, 0.04f, 0.058f}, CHROME, {0, 0, 0}, 0, 0.92f);  // belt buckle
+    torso.ring({0, 0.312f, 0}, {0.2f, 0.035f, 0.2f}, CHROME, {0, 0, 0}, 0, 0.9f);                 // helmet ring
+    if (on(4)) torso.box({0.156f, 0.165f, 0.0f}, {0.004f, 0.042f, 0.09f}, SCREEN, {0, 0, -0.12f}, 0.7f);  // chest display
+    torso.soft({-0.237f, 0.2f, 0}, {0.012f, 0.15f, 0.15f}, p.team);                             // backpack panel
     // ---- design pieces ----
     if (style == STYLE_ARMOR) {
-        hip.soft({0.158f, 0.215f, 0}, {0.045f, 0.13f, 0.27f}, acc, {0, 0, -0.1f}, 0, 0.6f);   // chest plate
-        hip.soft({0.135f, 0.07f, 0}, {0.04f, 0.07f, 0.2f}, acc, {0, 0, 0.05f}, 0, 0.6f);      // belly plate
-        hip.soft({0.02f, 0.0f, 0}, {0.27f, 0.035f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);           // armoured belt
+        torso.soft({0.158f, 0.215f, 0}, {0.045f, 0.13f, 0.27f}, acc, {0, 0, -0.1f}, 0, 0.6f);   // chest plate
+        torso.soft({0.135f, 0.07f, 0}, {0.04f, 0.07f, 0.2f}, acc, {0, 0, 0.05f}, 0, 0.6f);      // belly plate
+        torso.soft({0.02f, 0.0f, 0}, {0.27f, 0.035f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);           // armoured belt
     } else if (style == STYLE_SCOUT) {
         for (int s = -1; s <= 1; s += 2)
-            hip.soft({0.155f, 0.13f, 0.055f * s}, {0.008f, 0.3f, 0.026f}, acc, {0, 0, -0.06f}, 0, 0.5f);  // racing stripes
+            torso.soft({0.155f, 0.13f, 0.055f * s}, {0.008f, 0.3f, 0.026f}, acc, {0, 0, -0.06f}, 0, 0.5f);  // racing stripes
     } else if (style == STYLE_HEAVY) {
-        hip.cyl({-0.29f, 0.17f, 0}, {0.13f, 0.3f, 0.13f}, acc, {0, 0, 0}, 0, 0.6f);          // big centre tank
-        hip.ring({-0.29f, 0.3f, 0}, {0.14f, 0.02f, 0.14f}, CHROME, {0, 0, 0}, 0, 0.9f);
-        hip.ring({0, 0.29f, 0}, {0.3f, 0.05f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);               // armoured collar
+        torso.cyl({-0.29f, 0.17f, 0}, {0.13f, 0.3f, 0.13f}, acc, {0, 0, 0}, 0, 0.6f);          // big centre tank
+        torso.ring({-0.29f, 0.3f, 0}, {0.14f, 0.02f, 0.14f}, CHROME, {0, 0, 0}, 0, 0.9f);
+        torso.ring({0, 0.29f, 0}, {0.3f, 0.05f, 0.3f}, acc, {0, 0, 0}, 0, 0.5f);               // armoured collar
     } else if (style == STYLE_COMMANDER) {
         float flap = -(0.1f + 0.35f * p.moving * (0.4f + p.run) + 0.45f * p.air + 0.04f * std::sin(t * 1.3f));
         if (p.gliding || p.seated) flap = -0.05f;
-        hip.child({-0.3f, 0.29f, 0}, {0, 0, flap}).soft({0, -0.37f, 0}, {0.014f, 0.74f, 0.44f}, acc, {0, 0, 0}, 0, 0.15f);  // cape
-        hip.soft({0.152f, 0.2f, 0}, {0.012f, 0.03f, 0.24f}, p.visor, {0, 0, -0.1f}, 0, 0.9f);  // gold sash
+        torso.child({-0.3f, 0.29f, 0}, {0, 0, flap}).soft({0, -0.37f, 0}, {0.014f, 0.74f, 0.44f}, acc, {0, 0, 0}, 0, 0.15f);  // cape
+        torso.soft({0.152f, 0.2f, 0}, {0.012f, 0.03f, 0.24f}, p.visor, {0, 0, -0.1f}, 0, 0.9f);  // gold sash
     }
     if (fine && on(4)) {
-        hip.cyl({0.158f, 0.122f, -0.05f}, {0.026f, 0.012f, 0.026f}, {210, 70, 55, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);  // dials
-        hip.cyl({0.158f, 0.122f, 0.0f}, {0.022f, 0.012f, 0.022f}, CHROME, {0, 0, PI / 2 - 0.12f}, 0, 0.85f);
-        hip.cyl({0.158f, 0.122f, 0.05f}, {0.026f, 0.012f, 0.026f}, {240, 190, 60, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);
-        hip.box({0.118f, 0.245f, -0.06f}, {0.006f, 0.016f, 0.016f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
-        hip.box({0.118f, 0.245f, -0.035f}, {0.006f, 0.016f, 0.016f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
-        for (int s = -1; s <= 1; s += 2) hip.mesh(hose(s), {58, 60, 66, 255}, 0.35f);
+        torso.cyl({0.158f, 0.122f, -0.05f}, {0.026f, 0.012f, 0.026f}, {210, 70, 55, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);  // dials
+        torso.cyl({0.158f, 0.122f, 0.0f}, {0.022f, 0.012f, 0.022f}, CHROME, {0, 0, PI / 2 - 0.12f}, 0, 0.85f);
+        torso.cyl({0.158f, 0.122f, 0.05f}, {0.026f, 0.012f, 0.026f}, {240, 190, 60, 255}, {0, 0, PI / 2 - 0.12f}, 0.2f, 0.6f);
+        torso.box({0.118f, 0.245f, -0.06f}, {0.006f, 0.016f, 0.016f}, {90, 220, 120, 255}, {0, 0, 0}, 1);  // status lights
+        torso.box({0.118f, 0.245f, -0.035f}, {0.006f, 0.016f, 0.016f}, {255, 90, 60, 255}, {0, 0, 0}, 1);
+        for (int s = -1; s <= 1; s += 2) torso.mesh(hose(s), {58, 60, 66, 255}, 0.35f);
     }
-    if (fine && on(128)) hip.ballHi({0.105f, 0.21f, 0.085f}, {0.012f, 0.05f, 0.05f}, p.team, 0, 0.3f);  // mission patch
+    if (fine && on(128)) torso.ballHi({0.105f, 0.21f, 0.085f}, {0.012f, 0.05f, 0.05f}, p.team, 0, 0.3f);  // mission patch
     for (int s = -1; s <= 1; s += 2) {
         if (fine && on(64)) {
-            hip.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);  // tank bands
-            hip.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
+            torso.ring({-0.19f, 0.25f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);  // tank bands
+            torso.ring({-0.19f, 0.09f, 0.15f * s}, {0.08f, 0.012f, 0.08f}, p.team, {0, 0, 0}, 0, 0.4f);
         }
         if (on(2)) {
-            hip.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
-            hip.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
+            torso.cyl({-0.2f, 0.035f, 0.08f * s}, {0.05f, 0.04f, 0.05f}, {70, 70, 75, 255}, {0, 0, 0}, 0, 0.5f);
+            torso.bell({-0.2f, -0.02f, 0.08f * s}, {0.085f, 0.08f, 0.085f}, {95, 92, 96, 255});
         }
         if (p.thrusting) {
-            hip.ball({-0.2f, -0.05f, 0.08f * s}, {0.06f, 0.02f, 0.06f}, {255, 210, 140, 255}, {0, 0, 0}, 1);  // glowing throat
-            flame(hip, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
+            torso.ball({-0.2f, -0.05f, 0.08f * s}, {0.06f, 0.02f, 0.06f}, {255, 210, 140, 255}, {0, 0, 0}, 1);  // glowing throat
+            gHideSuit = false;  // the jetpack's flames show on any body
+            flame(torso, {-0.2f, -0.06f, 0.08f * s}, 0.38f, t + s);
+            gHideSuit = model != nullptr;
         }
     }
 
@@ -699,18 +902,22 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
                                      MatrixMultiply(MatrixRotateZ(aimP), MatrixTranslate(chest.x, chest.y, chest.z)));
         Vector3 fist[2] = {Vector3Transform({0.115f, 0.012f, -0.03f}, gunM), Vector3Transform({0, 0, 0}, gunM)};
         for (int s = -1; s <= 1; s += 2) {
-            Vector3 S = Vector3Transform({0, 0.27f, 0.2f * s}, hipL.base);
+            Vector3 S = Vector3Transform({0, 0.27f, 0.2f * s * B.build}, hipL.base);
             Matrix um, fm;
             armIK(S, fist[s > 0 ? 1 : 0], Vector3Normalize({-0.25f, -1.0f, 0.6f * s}), um, fm);
             Rig upper{MatrixMultiply(um, root.base)};
+            bone[BONE_ARM_L + (s > 0 ? 1 : 0)] = upper.base;
             upper.mesh(K.upper, tint, shine);
             shoulderPad(upper, s);
             Rig lower{MatrixMultiply(fm, root.base)};
+            bone[BONE_FORE_L + (s > 0 ? 1 : 0)] = lower.base;
             lower.mesh(K.fore[s > 0 ? 1 : 0], acc, shine);
             if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0.5f * s, 0}), p.team, fine, false);
         }
+        gHideSuit = false;
         drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.55f, 0.55f, 0.55f), MatrixMultiply(gunM, root.base)), t, 0, p.gunSkin);
+        gHideSuit = model != nullptr;
     } else {
         for (int s = -1; s <= 1; s += 2) {
             // arms swing against the legs: the right arm goes forward with the left leg
@@ -744,15 +951,18 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
             }
             Vector3 rot = {-abd * s, 0, flex + lean};
             if (p.gliding) rot = {-1.45f * s, 0, 0.1f + 0.04f * std::sin(t * 6 + s)};  // spread wide to hold the wing
-            Rig upper = hip.child({0, 0.27f, 0.2f * s}, rot);
+            Rig upper = hip.child({0, 0.27f, 0.2f * s * B.build}, rot);
+            if (B.arms != 1) upper = Rig{MatrixMultiply(MatrixScale(1, B.arms, 1), upper.base)};
             Rig lower = upper.child({0, -0.21f, 0}, {0, 0, p.gliding ? 0.0f : elbow});
+            bone[BONE_ARM_L + (s > 0 ? 1 : 0)] = upper.base;
+            bone[BONE_FORE_L + (s > 0 ? 1 : 0)] = lower.base;
             upper.mesh(K.upper, tint, shine);
             shoulderPad(upper, s);
             lower.mesh(K.fore[s > 0 ? 1 : 0], acc, shine);
             if (fine && s < 0 && on(4)) lower.box({0.0f, -0.11f, -0.0605f}, {0.05f, 0.04f, 0.003f}, SCREEN, {0, 0, 0}, 0.75f);  // wrist screen
             glove(lower.child({0, -0.165f, 0}, {0, 0, 0}), p.team, fine, openHand);
         }
-        if (emote && p.showGun && !p.gliding)  // the gun slung on the back
+        if (emote && p.showGun && !p.gliding && !model)  // the gun slung on the back
             drawGunModel(p.gun, MatrixMultiply(MatrixScale(0.5f, 0.5f, 0.5f), hip.child({-0.27f, 0.2f, 0}, {0.9f, PI / 2, 0}).base), t, 0, p.gunSkin);
     }
 
@@ -767,7 +977,21 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         headRoll = ep.tilt * ek;
     }
     Rig head = hip.child({0.0f, 0.42f, 0}, {headRoll, headYaw, look});
-    head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
+    bone[BONE_HEAD] = head.base;
+    const Rig headPlain = head;  // for parts: the size of the helmet, not its shape
+    {
+        Vector3 hs{B.head, B.head, B.head};
+        if (B.helmet == HELMET_TALL) hs.y *= 1.3f;
+        else if (B.helmet == HELMET_WIDE) hs.x *= 1.12f, hs.y *= 0.9f, hs.z *= 1.28f;
+        if (hs.x != 1 || hs.y != 1 || hs.z != 1) head = Rig{MatrixMultiply(MatrixScale(hs.x, hs.y, hs.z), head.base)};
+    }
+    if (B.helmet == HELMET_ROBOT) {  // a box head: the visor shows as a screen at the front
+        head.soft({-0.025f, 0.07f, 0}, {0.25f, 0.27f, 0.29f}, tint, {0, 0, 0}, 0, 0.55f);
+        head.soft({0.1f, 0.07f, 0}, {0.012f, 0.17f, 0.22f}, {20, 24, 32, 255}, {0, 0, 0}, 0, 0.9f);
+        for (int s = -1; s <= 1; s += 2) head.cyl({-0.02f, 0.08f, 0.15f * s}, {0.07f, 0.02f, 0.07f}, acc, {PI / 2, 0, 0}, 0, 0.6f);  // bolts
+    } else {
+        head.mesh(K.helmet, tint, 0.62f);                                  // glossy shell
+    }
     float faceK = p.face ? std::clamp(p.faceK, 0.0f, 1.0f) : 0.0f;
     if (!fine) faceK = 0;
     auto screen = [&](Color c) {  // a lit face darkens the glass behind it, like a screen
@@ -775,9 +999,17 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         float m = faceK * 0.75f;
         return Color{(unsigned char)(c.r + (dark.r - c.r) * m), (unsigned char)(c.g + (dark.g - c.g) * m), (unsigned char)(c.b + (dark.b - c.b) * m), 255};
     };
-    if (on(1)) head.mesh(K.visor, screen(p.visor.r == 214 && p.visor.g == 160 ? VISOR_GOLD : p.visor), 1.0f);  // visor (mirror)
-    else head.mesh(K.visor, screen({26, 32, 44, 255}), 0.95f);                 // clear glass
-    drawFace(head, p.face, p.faceColor, faceK);
+    if (B.helmet == HELMET_ROBOT) {
+        // the face on the screen, flat
+        if (p.face && faceK > 0.01f)
+            faceGrid(*p.face, p.faceColor, [&](float u, float v, float d, Color col) {
+                head.ball({0.108f, v * 0.85f + 0.07f, u * 0.95f}, {d * 0.4f, d * faceK, d * faceK}, col, {0, 0, 0}, 1.0f, 0.1f);
+            });
+    } else {
+        if (on(1)) head.mesh(K.visor, screen(p.visor.r == 214 && p.visor.g == 160 ? VISOR_GOLD : p.visor), 1.0f);  // visor (mirror)
+        else head.mesh(K.visor, screen({26, 32, 44, 255}), 0.95f);                 // clear glass
+        drawFace(head, p.face, p.faceColor, faceK);
+    }
     if (on(32))
         for (int s = -1; s <= 1; s += 2)
             head.ball({0.1045f, 0.092f, 0.062f * s}, {0.005f, 0.019f, 0.019f}, LAMP, {0, 0, -0.35f}, 1);  // lamp lenses
@@ -794,6 +1026,9 @@ void drawAstronaut(const AstroPose& pose, Matrix base) {
         if (on(64))
             for (int s = -1; s <= 1; s += 2) head.ring({-0.01f, -0.01f, 0.147f * s}, {0.06f, 0.008f, 0.06f}, p.team, {PI / 2, 0, 0}, 0, 0.4f);  // ear rings
     }
+    gHideSuit = false;
+    if (model) drawImported(*model, bone, base, dye(WHITE), p.dead >= 0 ? 0 : faceK, p.face, p.faceColor);
+    if (p.body) drawParts(B, headPlain, hip, p, t);
     if (p.shield > 0) {
         Color sh{120, 200, 255, 255};
         root.ball({0, 0.55f, 0}, {0.03f, 0.03f, 0.03f}, sh, {0, 0, 0}, 1);

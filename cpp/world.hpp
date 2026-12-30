@@ -175,7 +175,8 @@ struct Player {
     int emote = 0;         // the slot of the emote playing (1 to kMaxEmotes), while emoteT > 0
     float emoteT = 0;      // seconds of it left
     float emoteLen = 0;    // how long it plays in all
-    std::string emoteNow;  // its recipe (emotes.hpp), for drawing it
+    std::string emoteNow;
+    std::string body;      // custom body recipe (body.hpp), "" the plain astronaut  // its recipe (emotes.hpp), for drawing it
     std::string emotes[kMaxEmotes];  // the emotes this person made (recipes; "" = an empty slot)
     float oil = 0;         // Survival: oil carried
     int up = 0;            // Survival: weapon upgrade level
@@ -377,6 +378,7 @@ public:
     void setCustom(int id, const std::string& gun, const std::string& suit, const std::string& skin);
     // The emotes a player made (recipes, slot 1 first; broken ones are left out).
     void setEmotes(int id, const std::vector<std::string>& recipes);
+    void setBody(int id, const std::string& recipe);
 
     // Players joining / leaving a hosted game take over / give back a bot slot.
     int humanJoin(const std::string& name);

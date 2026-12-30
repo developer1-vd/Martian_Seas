@@ -224,6 +224,9 @@ local function check(old, new, bank, t)
   out.owned = list_of(owned)
   out.spent = spent
 
+  -- the body they made: one short recipe
+  if type(new.body) == "string" and #new.body <= 200 then out.body = new.body else out.body = old.body end
+
   -- the emotes they made: eight short recipes at most
   if type(new.emotes) == "table" then
     local e = {}

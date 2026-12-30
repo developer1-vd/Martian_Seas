@@ -13,7 +13,7 @@ endif()
 # It is built with the game, or on its own (on a server, see server/README.md):
 #   cmake -B build -DMARTIAN_SEAS_SERVER_ONLY=ON && cmake --build build
 option(MARTIAN_SEAS_SERVER_ONLY "Build only martian_seas_server" OFF)
-set(SERVER_SOURCES addons space world vehicles helpers i18n accounts json censor net emotes)
+set(SERVER_SOURCES addons space world vehicles helpers i18n accounts json censor net emotes body)
 list(TRANSFORM SERVER_SOURCES PREPEND ${CMAKE_SOURCE_DIR}/cpp/)
 list(TRANSFORM SERVER_SOURCES APPEND .cpp)
 function(martian_seas_server)

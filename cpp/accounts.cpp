@@ -234,6 +234,7 @@ void mergeStatsMax(Stats& into, const Stats& from) {
     if (into.shields < 0) into.shields = from.shields;
     if (into.flags < 0) into.flags = from.flags;
     if (into.emotes.empty()) into.emotes = from.emotes;
+    if (into.body.empty()) into.body = from.body;
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +266,7 @@ std::string writeAccountFile(const AccountFile& f) {
            a.stats.gunskin + "\t" + std::to_string(a.stats.dailyDay) + "\t" + std::to_string(a.stats.dailyStreak) + "\t" +
            std::to_string(a.stats.shields) + "\t" + std::to_string(a.stats.flags) + "\n";
     out += "rentals\t" + joinSet(a.stats.rentals) + "\n";
+    if (!a.stats.body.empty()) out += "body\t" + a.stats.body + "\n";
     if (!a.stats.emotes.empty()) {
         out += "emotes";
         for (auto& e : a.stats.emotes) out += "\t" + (e.empty() ? std::string("-") : e);
@@ -314,6 +316,7 @@ bool readAccountFile(const std::string& text, AccountFile& out, std::string& err
             a.stats.hidden = f[5].empty() ? -1 : std::atol(f[5].c_str());
         } else if (f[0] == "owned") a.stats.owned = splitSet(f[1]);
         else if (f[0] == "rentals") a.stats.rentals = splitSet(f[1]);
+        else if (f[0] == "body") a.stats.body = f[1].size() <= 200 ? f[1] : "";
         else if (f[0] == "emotes") {
             a.stats.emotes.clear();
             for (size_t i = 1; i < f.size() && i <= 8; ++i) a.stats.emotes.push_back(f[i].empty() ? "-" : f[i]);
@@ -364,7 +367,7 @@ Account* AccountStore::find(const std::string& name) {
 // name salt hash kills deaths matches wins playSeconds landmarks planets
 //   coins spent owned skin weapon hidden   (the shop: older files end before these)
 //   gems gemsSpent rentals secondary gunskin dailyDay dailyStreak shields flags
-//   emotes (space separated, "-" an empty slot)
+//   emotes (space separated, "-" an empty slot) body
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -377,7 +380,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(26);
+        f.resize(27);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -410,6 +413,7 @@ bool AccountStore::load(std::string& err) {
             std::string e;
             while (es >> e && a.stats.emotes.size() < 8) a.stats.emotes.push_back(e);
         }
+        a.stats.body = f[26].size() <= 200 ? f[26] : "";
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -433,7 +437,7 @@ bool AccountStore::save(std::string& err) const {
                 << joinSet(a.stats.rentals) << '\t' << a.stats.secondary << '\t' << a.stats.gunskin << '\t' << a.stats.dailyDay << '\t'
                 << a.stats.dailyStreak << '\t' << a.stats.shields << '\t' << a.stats.flags << '\t';
             for (size_t i = 0; i < a.stats.emotes.size(); ++i) out << (i ? " " : "") << (a.stats.emotes[i].empty() ? "-" : a.stats.emotes[i]);
-            out << '\n';
+            out << '\t' << a.stats.body << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -524,6 +528,7 @@ bool AccountStore::addStats(const std::string& name, const Stats& d, std::string
     if (!d.secondary.empty()) a->stats.secondary = d.secondary;
     if (!d.gunskin.empty()) a->stats.gunskin = d.gunskin;
     if (!d.emotes.empty()) a->stats.emotes = d.emotes;
+    if (!d.body.empty()) a->stats.body = d.body;
     if (d.dailyDay >= 0) a->stats.dailyDay = d.dailyDay;
     if (d.dailyStreak >= 0) a->stats.dailyStreak = d.dailyStreak;
     if (d.shields >= 0) a->stats.shields = d.shields;

@@ -1,5 +1,6 @@
 #pragma once
 #include "emotes.hpp"
+#include "body.hpp"
 #include <functional>
 // Every model in the game, built in code from cubes, cylinders and spheres.
 // Models face +X with +Y up; pass a base transform to place them.
@@ -52,11 +53,18 @@ struct AstroPose {
     const FaceDots* face = nullptr;  // face lit on the visor (emotes.hpp)
     Color faceColor{140, 235, 255, 255};
     float faceK = 0;       // 0..1: how bright
+    const CustomBody* body = nullptr;  // a custom body (body.hpp); nullptr: the plain astronaut
     bool fine = true;      // small details (off far away and in the shadow pass)
     int lod = 0;           // body mesh: 0 dense (near), 1 light (far)
 };
 
 void drawAstronaut(const AstroPose& pose, Matrix base);
+// An imported model's meshes, ready to draw (nullptr: not here, or broken).
+// Asking for one that isn't here notes it in missingModels() for the game to fetch.
+struct ImportedModel;
+const ImportedModel* importedModel(const std::string& hash, int turn);
+std::vector<std::string> missingModels();  // and forgets them
+void forgetImportedModel(const std::string& hash);  // after it arrives: load it again
 // A visor face (emotes.hpp) as round dots: (u, v) across and up in metres on the
 // glass (+u is the wearer's right), d the dot's width.
 void faceDots(const FaceDots& f, Color c, const std::function<void(float u, float v, float d, Color c)>& dot);

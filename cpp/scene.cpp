@@ -858,6 +858,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
         pose.hurt = p.hurt;
         pose.shield = p.shield;
         pose.showGun = w.mode != Mode::Explore;
+        pose.body = bodyFor(p.body);
         if (p.alive && p.emote > 0 && p.emoteT > 0)
             if (const CustomEmote* e = emoteFor(p.emoteNow)) {
                 float age = std::max(0.0f, p.emoteLen - p.emoteT);

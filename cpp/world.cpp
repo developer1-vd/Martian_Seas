@@ -1,5 +1,6 @@
 #include "i18n.hpp"
 #include "world.hpp"
+#include "body.hpp"
 
 #include "addons.hpp"
 #include "shop.hpp"
@@ -763,6 +764,11 @@ void World::armPlayer(Player& p) {
     }
     if (p.kitGun == GUN_OWNER) p.ammo[GUN_OWNER] = -1;
     if (p.owner) { p.ammo[GUN_OWNER] = -1; p.gun = GUN_OWNER; }
+}
+
+void World::setBody(int id, const std::string& recipe) {
+    if (id < 0 || size_t(id) >= players.size()) return;
+    players[size_t(id)].body = bodyFor(recipe) ? recipe : "";
 }
 
 void World::setEmotes(int id, const std::vector<std::string>& recipes) {
@@ -1927,6 +1933,7 @@ int World::humanJoin(const std::string& name) {
         p.hidden = 0;
         p.snapScore = p.snapWindow = 0;
         for (auto& e : p.emotes) e.clear();  // theirs come in an EMOTES line
+        p.body.clear();                       // and a BODY line
         p.emote = 0;
         p.emoteT = 0;
         addFeed(trf("{0} joined", {name}));
@@ -2033,6 +2040,9 @@ std::string World::snapshot() const {
             std::snprintf(buf, sizeof buf, "U %d %d %d\n", p.id, p.suit, p.hidden);
             s += buf;
         }
+    if (snapN_ % 20 == 0 || snapN_ < 30)  // bodies too (and often at first, for whoever just joined)
+        for (auto& p : players)
+            if (!p.body.empty()) s += "B " + std::to_string(p.id) + " " + p.body + "\n";
     if (snapN_++ % 20 == 0)  // custom items now and then: they are long, and they hardly ever change
         for (auto& p : players)
             if (!p.custom[0].empty() || !p.custom[1].empty() || !p.custom[2].empty()) {
@@ -2211,6 +2221,13 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 int id = -1, suit = 0;
                 in >> id >> suit;
                 if (!in.fail() && id >= 0 && size_t(id) < players.size()) players[size_t(id)].suit = std::clamp(suit, 0, kSuitNumbers);
+                break;
+            }
+            case 'B': {  // a custom body
+                int id = -1;
+                std::string r;
+                in >> id >> r;
+                if (!in.fail() && id >= 0 && size_t(id) < players.size() && players[size_t(id)].body != r) setBody(id, r);
                 break;
             }
             case 'Y': {  // custom items (addons.hpp): gun, suit and skin recipes, "-" for none

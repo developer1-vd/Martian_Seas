@@ -481,6 +481,50 @@ The emotes the shop used to sell are gone. If you bought any, the MarsCoin you
 spent on them are paid back once, the next time you log in (the online server
 checks it).
 
+### Your body and your own 3D models
+
+The shop's **Body** tab opens the **Body maker**. It is free, and it changes
+only how you look: everyone keeps the same hitbox, so a small body is no
+harder to hit.
+
+- **Shape**: height, build (shoulders and chest), head size, arm and leg
+  length.
+- **Helmet**: Round, Tall, Wide or Robot (a box head with a screen for a face).
+- **Parts**: horns, antennae, ears, wings, a tail, a big backpack and a halo,
+  each with its own colour and size.
+- **Your own model**: made in Blender, 3ds Max or anything that exports
+  **.glb** (glTF Binary) or **.obj**. Drag the file onto the game window, or
+  pick **Import a model** and type where it is. It must be under 512 KB and
+  60,000 triangles. Textures are not used: colours come from each material's
+  base colour (.glb) or vertex colours. If it faces the wrong way, change
+  **Model faces**. Importing is in the desktop game, not the browser demo
+  (which still shows other players' models).
+
+An imported model moves with your walk, your aim and your emotes when its
+pieces are named in Blender's outliner (an object, or a parent it sits under):
+
+| Name | Moves with |
+| --- | --- |
+| `head` | the head (emote faces light up on its front) |
+| `body` (or `torso`, `chest`, `hips`) | the body |
+| `arm_l`, `arm_r` | the upper arms |
+| `forearm_l`, `forearm_r` (or `hand_l`...) | the forearms |
+| `leg_l`, `leg_r` | the thighs |
+| `shin_l`, `shin_r` | the shins |
+| `foot_l`, `foot_r` | the feet |
+
+`.L`/`.R`, `Left`/`Right` and `l_`/`r_` work too. Model it standing straight
+with the arms down, facing Blender's front view (−Y). A model with no
+such names is cut up by height and side on its own (head at the top, arms out
+to the sides, legs at the bottom), which works well for simple figures.
+
+Models are kept in the `models` folder of your data folder, named after their
+contents. When you join a game the host gets your model, and passes it on to
+everyone who doesn't have it yet. The official match servers do the same. A model only
+lives on the computer you imported it on: on another computer you look like the
+plain astronaut until you import it there too. Report anyone wearing
+something nasty (Esc > Players > Report).
+
 ### Spawning and going down
 
 You beam in: a column of light in your team colour, a drop from above,

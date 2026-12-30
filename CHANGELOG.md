@@ -5,6 +5,13 @@ says so when you try to join.
 
 ## Unreleased
 
+**Custom player models.** The shop's new Body tab: change your height, build,
+head, arm and leg length and helmet, add horns, antennae, ears, wings, a tail,
+a backpack or a halo, or import your own model from Blender or 3ds Max (.glb
+or .obj). Named pieces (head, arm_l, leg_r...) move with the walk and emotes.
+Everyone in your games sees it: the host passes models on to anyone who
+doesn't have them. Only looks change; hitboxes stay the same.
+
 **Make your own emotes.** The shop's emotes are gone: the Emotes tab now opens
 an Emote maker with eight slots. Pose the body (up to four poses it moves
 through in a loop), add a spin and dancing feet, draw a face dot by dot on the

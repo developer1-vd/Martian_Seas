@@ -34,6 +34,7 @@
 #endif
 
 #include "accounts.hpp"
+#include "body.hpp"
 #include "censor.hpp"
 #include "emotes.hpp"
 #include "net.hpp"
@@ -123,6 +124,7 @@ struct Remote {
     double lastSaidAt = 0, closeAt = 0;
     double budget = 800, voxBudget = 50, budgetAt = 0, dropSince = 0;
     int dropped = 0;
+    int modelsSent = 0;
 };
 
 const char* kReasons[] = {"Cheating", "Abusive chat", "Abusive voice", "Offensive name", "Spam"};
@@ -186,6 +188,7 @@ int main(int argc, char** argv) {
         for (auto& r : remotes)
             if (r.conn.playerId >= 0 && r.conn.playerId != except && r.closeAt == 0) r.conn.out += line;
     };
+    ModelInbox modelInbox;  // custom models players send (kept in the data folder's models)
     auto nameOf = [&](int id) { return id >= 0 && size_t(id) < w.players.size() ? w.players[size_t(id)].name : std::string("?"); };
     auto notice = [&](const std::string& code, const std::string& who) { broadcast("SYS " + code + " " + who + "\n", -1); };
     auto cheatKick = [&](Remote& r, const std::string& why) {
@@ -289,6 +292,16 @@ int main(int argc, char** argv) {
                     std::vector<std::string> list;
                     for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
                     w.setEmotes(r.conn.playerId, list);
+                } else if (line.rfind("BODY ", 0) == 0 && r.conn.playerId >= 0) {  // their custom body; fetch its model once
+                    w.setBody(r.conn.playerId, line.substr(5));
+                    const CustomBody* b = bodyFor(line.substr(5));
+                    if (b && !b->model.empty() && modelPath(b->model).empty()) r.conn.out += "MGET " + b->model + "\n";
+                } else if (line.rfind("MFILE ", 0) == 0 && r.conn.playerId >= 0) {
+                    std::string done;
+                    if (modelInbox.add(line, done)) logLine("got model " + done + " from " + nameOf(r.conn.playerId));
+                } else if (line.rfind("MGET ", 0) == 0 && r.conn.playerId >= 0) {  // pass a model on
+                    if (r.modelsSent++ < 24)
+                        for (auto& c : modelChunks(line.substr(5))) r.conn.out += c + "\n";
                 } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                     std::string text = cleanChat(line.substr(4));
                     while (!r.said.empty() && t - r.said.front() > 10) r.said.pop_front();

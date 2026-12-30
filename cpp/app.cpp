@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <functional>
 #include <set>
 #include <cctype>
@@ -558,6 +559,15 @@ struct Profile {
         std::vector<std::string> out(kMaxEmotes);
         for (size_t i = 0; i < src.size() && i < out.size(); ++i) out[i] = src[i] == "-" ? "" : src[i];
         return out;
+    }
+    // The custom body ("" the plain astronaut).
+    std::string body() const {
+        const std::string& b = !pending.body.empty() ? pending.body : wallet.body;
+        return b == "-" ? std::string() : b;
+    }
+    void setBody(const std::string& recipe) {
+        pending.body = recipe.empty() ? "-" : recipe;
+        save();
     }
     void setEmote(int slot, const std::string& recipe) {
         auto all = emotes();
@@ -1988,6 +1998,7 @@ struct Remote {
     // Anti-cheat: how many messages they may still send (refilled every second)
     // and how many were thrown away for coming too fast.
     double budget = 800, voxBudget = 50, budgetAt = 0, dropSince = 0;
+    int modelsSent = 0;  // models sent to them (a few per game)
     int dropped = 0;
 };
 
@@ -2107,12 +2118,17 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
         w.setCustom(0, prof.customGun(), prof.customSuit(), prof.customSkin());
         w.setKit(0, prof.kitSuit(), battle ? prof.kitGun() : -1, prof.hidden(), battle ? prof.kitSecondary() : -1, prof.kitSkin());
         w.setEmotes(0, prof.emotes());
+        w.setBody(0, prof.body());
     }
     if (const char* r = std::getenv("MARTIAN_SEAS_EMOTE_RECIPE")) w.setEmotes(0, {r});  // for screenshots: slot 1
+    if (const char* r = std::getenv("MARTIAN_SEAS_BODY_RECIPE")) w.setBody(0, r);  // for screenshots
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
     std::vector<Remote> remotes;
+    ModelInbox modelInbox;  // custom models sent to us
+    double modelAskAt = 0;
+    std::map<std::string, int> modelAsked;
     std::string netInfo;
     if (port > 0) {
         std::string err;
@@ -2209,6 +2225,16 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     r.addr = addr;
                     remotes.push_back(r);
                 }
+                if (GetTime() - modelAskAt > 4) {  // models we saw but don't have: ask whoever wears them
+                    modelAskAt = GetTime();
+                    for (auto& h : missingModels())
+                        if (++modelAsked[h] <= 5)
+                            for (auto& r : remotes) {
+                                const Player* q = r.conn.playerId >= 0 ? findPlayer(w, r.conn.playerId) : nullptr;
+                                const CustomBody* b = q ? bodyFor(q->body) : nullptr;
+                                if (b && b->model == h) { r.conn.out += "MGET " + h + "\n"; break; }
+                            }
+                }
                 for (auto& r : remotes) {
                     netPump(r.conn);
                     if (r.closeAt > 0) {  // kicked: say nothing more, close soon
@@ -2289,6 +2315,17 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             std::vector<std::string> list;
                             for (std::string e; list.size() < size_t(kMaxEmotes) && is >> e;) list.push_back(e == "-" ? "" : e);
                             w.setEmotes(r.conn.playerId, list);
+                        } else if (line.rfind("BODY ", 0) == 0 && r.conn.playerId >= 0) {  // their custom body
+                            w.setBody(r.conn.playerId, line.substr(5));
+                            const CustomBody* b = bodyFor(line.substr(5));
+                            if (b && !b->model.empty() && modelPath(b->model).empty()) r.conn.out += "MGET " + b->model + "\n";
+                        } else if (line.rfind("MFILE ", 0) == 0 && r.conn.playerId >= 0) {  // a model we asked for
+                            std::string done;
+                            if (modelInbox.add(line, done)) forgetImportedModel(done);
+                        } else if (line.rfind("MGET ", 0) == 0 && r.conn.playerId >= 0) {  // someone wants a model we have
+                            if (r.modelsSent < 24)
+                                for (auto& c : modelChunks(line.substr(5))) r.conn.out += c + "\n";
+                            ++r.modelsSent;
                         } else if (line.rfind("SAY ", 0) == 0 && r.conn.playerId >= 0) {
                             std::string text = cleanChat(line.substr(4));
                             double now = GetTime();
@@ -2532,6 +2569,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         conn.out += "\nEMOTES";
         for (const std::string& e : prof.emotes()) conn.out += " " + (e.empty() ? std::string("-") : e);
         conn.out += "\n";
+        if (!prof.body().empty()) conn.out += "BODY " + prof.body() + "\n";
     }
 
     int myId = -1;
@@ -2583,6 +2621,9 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
     DisableCursor();
     std::vector<std::string> pending;
     std::string lost;
+    ModelInbox modelInbox;  // custom models coming in
+    double modelAskAt = 0;
+    std::map<std::string, int> modelAsked;
     MatchTracker tracker;
     float time = 0;
     bool haveSnap = false;
@@ -2611,7 +2652,18 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             } else if (line == "KICK") { lost = tr("The host removed you from the game."); return false; }
             else if (line == "CHEAT") { lost = tr("Anti-cheat removed you from the game."); return false; }
             else if (line == "BANNED") { lost = tr("The host banned you from their games."); return false; }
+            else if (line.rfind("MGET ", 0) == 0) {  // the host wants a model (ours)
+                for (auto& c : modelChunks(line.substr(5))) conn.out += c + "\n";
+            } else if (line.rfind("MFILE ", 0) == 0) {  // someone's model, passed on by the host
+                std::string done;
+                if (modelInbox.add(line, done)) forgetImportedModel(done);
+            }
             else pending.push_back(line);
+        }
+        if (GetTime() - modelAskAt > 4) {  // models we saw but don't have
+            modelAskAt = GetTime();
+            for (auto& h : missingModels())
+                if (++modelAsked[h] <= 5) conn.out += "MGET " + h + "\n";
         }
         if (conn.closed) { lost = tr("Lost connection to the host."); return false; }
         if (voice::running()) {
@@ -3419,8 +3471,8 @@ std::string workshopMaker(Profile& prof, int kind) {
 // face drawn dot by dot on the visor, and what it says. Saved in a slot on your
 // account. Free: making emotes is the point.
 // A 3D astronaut doing the emote, drawn in `box` (1080p UI units).
-static void emotePreview(const CustomEmote& em, float age, float viewYaw, Rectangle box, const Profile& prof) {
-    const float d = 6.6f, fovy = 32;
+static void emotePreview(const CustomEmote* em, float age, float viewYaw, Rectangle box, const Profile& prof, const CustomBody* body = nullptr) {
+    const float fovy = 32, d = 6.6f * std::clamp(440 / box.height, 0.5f, 1.0f) * (box.height > 600 ? 1.25f : 1.0f);
     float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
     // keep the astronaut in the middle of the box: the camera looks beside it
     float cx = (box.x + box.width / 2) / RW() * 2 - 1, cy = 1 - (box.y + box.height / 2) / 1080 * 2;
@@ -3445,7 +3497,7 @@ static void emotePreview(const CustomEmote& em, float age, float viewYaw, Rectan
     BeginMode3D(cam);
     gfx.applyLight(L, cam.position);
     gfx.drawSky(cam.position, L);
-    gfx.draw(gfx.cylinder, MatrixMultiply(MatrixScale(1.1f, 0.05f, 1.1f), MatrixTranslate(0, -0.05f, 0)), {150, 84, 58, 255}, 0, 0.1f);
+    gfx.draw(gfx.cylinder, MatrixMultiply(MatrixScale(0.7f, 0.05f, 0.7f), MatrixTranslate(0, -0.05f, 0)), {150, 84, 58, 255}, 0, 0.1f);
     AstroPose pose;
     pose.time = float(GetTime());
     pose.showGun = false;
@@ -3460,12 +3512,17 @@ static void emotePreview(const CustomEmote& em, float age, float viewYaw, Rectan
         pose.visor = {suit->vr, suit->vg, suit->vb, 255};
         pose.hidden = prof.hidden();
     }
-    pose.emote = &em;
-    pose.emoteAge = age;
-    pose.emoteK = 1;
-    pose.face = &em.face[emoteFaceAt(em, age)];
-    pose.faceColor = {em.color[0], em.color[1], em.color[2], 255};
-    pose.faceK = 1;
+    pose.body = body ? body : bodyFor(prof.body());
+    if (em) {
+        pose.emote = em;
+        pose.emoteAge = age;
+        pose.emoteK = 1;
+        pose.face = &em->face[emoteFaceAt(*em, age)];
+        pose.faceColor = {em->color[0], em->color[1], em->color[2], 255};
+        pose.faceK = 1;
+    } else {
+        pose.idle = 1;
+    }
     drawAstronaut(pose, place(0, 0, 0, a));  // facing the camera
     EndMode3D();
     gfx.endScene();
@@ -3564,7 +3621,7 @@ void emoteMaker(Profile& prof, int slot) {
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 440};
         float age = float(std::fmod(GetTime() - t0, double(em.length)));
-        emotePreview(em, age, viewYaw, prevBox, prof);
+        emotePreview(&em, age, viewYaw, prevBox, prof);
         BeginDrawing();
         ClearBackground(BLACK);
         gfx.present();
@@ -3739,6 +3796,216 @@ void emoteMaker(Profile& prof, int slot) {
     }
 }
 
+// The Body maker (Shop > Body): the astronaut's shape, parts to add, and a
+// model of your own from Blender or 3ds Max. Free; it changes only how you look.
+void bodyMaker(Profile& prof) {
+    CustomBody b;
+    if (const CustomBody* now = bodyFor(prof.body())) b = *now;
+    int sel = 0;
+    float viewYaw = -0.5f;
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    struct Row { const char* name; float lo, hi; float CustomBody::*f; const char* left; const char* right; };
+    static const Row kShape[] = {
+        {"Height", 0.8f, 1.2f, &CustomBody::height, "short", "tall"},
+        {"Build", 0.8f, 1.35f, &CustomBody::build, "slim", "broad"},
+        {"Head size", 0.8f, 1.5f, &CustomBody::head, "small", "big"},
+        {"Arm length", 0.85f, 1.2f, &CustomBody::arms, "short", "long"},
+        {"Leg length", 0.85f, 1.2f, &CustomBody::legs, "short", "long"},
+    };
+    const int kShapeN = 5;
+    static const char* kMain[] = {"Helmet", "Import a model", "Model faces", "Remove the model", "Save", "Back to the astronaut"};
+    const int kMainN = 6, kA = kShapeN + kMainN, total = kA + PART_COUNT;
+    int colorIdx[PART_COUNT];
+    for (int& c : colorIdx) c = -1;
+    auto importFrom = [&](const std::string& path) {
+        std::string hash, err;
+        if (importModel(path, hash, err)) {
+            forgetImportedModel(hash);
+            b.model = hash;
+            b.modelTurn = 0;
+            ModelGeo g;
+            std::string ext, bytes;
+            readModel(hash, ext, bytes);
+            parseModel(bytes, ext, 0, 1, g, err);
+            tell(g.named ? tr("Imported! Its named pieces move with the body.") : tr("Imported! It had no named pieces, so it was cut up by height."));
+        } else {
+            tell(trf("Could not import it: {0}", {err}));
+        }
+    };
+    const Color kGreen{120, 220, 120, 255};
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        int dir = (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) - (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A));
+        bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE);
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return;
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = std::min(total - 1, sel + 1);
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = std::max(0, sel - 1);
+        if (IsKeyDown(KEY_Q)) viewYaw -= GetFrameTime() * 1.5f;
+        if (IsKeyDown(KEY_E)) viewYaw += GetFrameTime() * 1.5f;
+        if (IsFileDropped()) {  // a file dragged onto the window
+            FilePathList l = LoadDroppedFiles();
+            if (l.count > 0) importFrom(l.paths[0]);
+            UnloadDroppedFiles(l);
+        }
+        auto partColor = [&](int i, int step) {
+            colorIdx[i] = ((colorIdx[i] + step) % kPaletteSize + kPaletteSize) % kPaletteSize;
+            b.parts[i].color[0] = kPalette[colorIdx[i]].c.r, b.parts[i].color[1] = kPalette[colorIdx[i]].c.g, b.parts[i].color[2] = kPalette[colorIdx[i]].c.b;
+        };
+        if (dir) {
+            if (sel < kShapeN) {
+                const Row& r = kShape[sel];
+                b.*(r.f) = std::clamp(b.*(r.f) + dir * (r.hi - r.lo) * 0.1f, r.lo, r.hi);
+            } else if (sel < kA) {
+                std::string r = kMain[sel - kShapeN];
+                if (r == "Helmet") b.helmet = ((b.helmet + dir) % HELMET_COUNT + HELMET_COUNT) % HELMET_COUNT;
+                else if (r == "Model faces") b.modelTurn = ((b.modelTurn + dir) % 4 + 4) % 4;
+            } else {
+                BodyPart& pt = b.parts[sel - kA];
+                if (!pt.on) pt.on = true;
+                else pt.size = std::clamp(pt.size + dir * 0.1f, 0.5f, 1.6f);
+            }
+        }
+
+        const float colA = 60, colB = 620, wA = 520, wB = 560, top = 200, rh = 56;
+        const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
+        Rectangle prevBox{pxL, top - 30, pw, 820};
+        emotePreview(nullptr, 0, viewYaw, prevBox, prof, &b);
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        rect(0, 0, pxL - 10, 1080, {5, 3, 8, 215});
+        rect(pxL - 10, 0, RW(), prevBox.y - 10, {5, 3, 8, 215});
+        rect(pxL - 10, prevBox.y + prevBox.height + 10, RW(), 1080, {5, 3, 8, 215});
+        gfx.text(tr("BODY MAKER"), colA, 70, 50, kGold, true);
+        gfx.text(tr("Only how you look changes: everyone keeps the same hitbox."), colA, 132, 22, kDim);
+        frame(prevBox.x, prevBox.y, prevBox.width, prevBox.height, {70, 60, 70, 255}, 1.5f);
+        gfx.text(tr("Q and E: turn it"), prevBox.x + 16, prevBox.y + prevBox.height - 32, 18, kDim);
+        if (!b.model.empty() && !modelPath(b.model).empty())
+            gfx.text(tr("Your model"), prevBox.x + 16, prevBox.y + 14, 22, kGold, true);
+        bool down = IsMouseButtonDown(MOUSE_BUTTON_LEFT), pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        gfx.text(tr("Parts"), colB, top - 34, 22, kGold, true);
+        for (int i = 0; i < total; ++i) {
+            Rectangle bx = i < kA ? Rectangle{colA, top + i * (rh + 6), wA, rh} : Rectangle{colB, top + (i - kA) * (rh + 6), wB, rh};
+            bool on = i == sel, hover = mouseIn(bx.x, bx.y, bx.width, bx.height);
+            if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
+            if (hover && pressed) { sel = i; act = true; }
+            rect(bx.x, bx.y, bx.width, bx.height, on ? Color{40, 30, 26, 235} : Color{14, 11, 16, 215});
+            frame(bx.x, bx.y, bx.width, bx.height, on ? kGold : Color{70, 60, 70, 255}, on ? 2.5f : 1.2f);
+            float fs = 21, ty = bx.y + (bx.height - fs) / 2 - 2;
+            Rectangle br{bx.x + bx.width * 0.5f, bx.y + bx.height / 2 - 3, bx.width * 0.44f, 6};
+            auto bar = [&](float v, float lo, float hi, const char* l, const char* r) {
+                if (hover && down && m.x >= br.x - 14) v = lo + std::clamp((m.x - br.x) / br.width, 0.0f, 1.0f) * (hi - lo);
+                rect(br.x, br.y, br.width, br.height, {255, 255, 255, 40});
+                DrawCircleV({(br.x + br.width * (v - lo) / (hi - lo)) * K(), (br.y + 3) * K()}, 9 * K(), on ? kGold : kText);
+                if (l[0]) gfx.text(tr(l), br.x, br.y + 9, 13, kDim);
+                if (r[0]) gfx.text(tr(r), br.x + br.width - gfx.textWidth(tr(r), 13), br.y + 9, 13, kDim);
+                return v;
+            };
+            if (i < kShapeN) {
+                const Row& r = kShape[i];
+                gfx.text(tr(r.name), bx.x + 18, ty, fs, kDim, true);
+                b.*(r.f) = bar(b.*(r.f), r.lo, r.hi, r.left, r.right);
+                char buf[16];
+                std::snprintf(buf, sizeof buf, "%d%%", int(std::lround(b.*(r.f) * 100)));
+                gfx.text(buf, bx.x + bx.width * 0.33f, ty, fs, kText, true);
+                continue;
+            }
+            if (i < kA) {
+                std::string r = kMain[i - kShapeN];
+                bool haveModel = !b.model.empty();
+                bool off = (r == "Model faces" || r == "Remove the model") && !haveModel;
+#if defined(__EMSCRIPTEN__)
+                if (r == "Import a model") off = true;
+#endif
+                if (r == "Helmet") {
+                    gfx.text(tr("Helmet"), bx.x + 18, ty, fs, kDim, true);
+                    gfx.text(tr(kHelmetNames[b.helmet]), br.x, ty, fs, kText, true);
+                    gfx.text("<   >", bx.x + bx.width - 90, ty, fs, on ? kGold : kDim, true);
+                } else if (r == "Model faces") {
+                    gfx.text(tr("Model faces"), bx.x + 18, ty, fs, off ? fade(kDim, 0.5f) : kDim, true);
+                    if (!off) {
+                        static const char* kTurn[] = {"forward", "left", "back", "right"};
+                        gfx.text(tr(kTurn[b.modelTurn]), br.x, ty, fs, kText, true);
+                        gfx.text("<   >", bx.x + bx.width - 90, ty, fs, on ? kGold : kDim, true);
+                    }
+                } else {
+                    Color lc = r == "Save" ? kGreen : r == "Back to the astronaut" ? Color{230, 120, 100, 255} : kText;
+                    gfx.textCentered(tr(r.c_str()), bx.x + bx.width / 2, ty, fs, off ? fade(kDim, 0.5f) : on ? kGold : lc, true);
+                }
+                continue;
+            }
+            int pi = i - kA;
+            BodyPart& pt = b.parts[pi];
+            gfx.text(tr(kBodyPartNames[pi]), bx.x + 16, ty, fs, kDim, true);
+            float sx = bx.x + 150, sy = bx.y + bx.height / 2 - 14;
+            if (mouseIn(sx, sy, 60, 28) && pressed) { pt.on = !pt.on; act = false; }
+            DrawRectangleRounded({sx * K(), sy * K(), 60 * K(), 28 * K()}, 1, 12, pt.on ? Color{70, 160, 80, 255} : Color{60, 56, 64, 255});
+            DrawCircleV({(sx + (pt.on ? 46 : 14)) * K(), (sy + 14) * K()}, 11 * K(), {240, 240, 240, 255});
+            if (!pt.on) continue;
+            float cx = bx.x + 226;
+            if (mouseIn(cx, bx.y + 12, bx.height - 24, bx.height - 24) && pressed) { partColor(pi, 1); act = false; }
+            rect(cx, bx.y + 12, bx.height - 24, bx.height - 24, {pt.color[0], pt.color[1], pt.color[2], 255});
+            frame(cx, bx.y + 12, bx.height - 24, bx.height - 24, {255, 255, 255, 120}, 1.5f);
+            Rectangle sb{bx.x + 290, bx.y + bx.height / 2 - 3, bx.width - 320, 6};
+            if (hover && down && m.x >= sb.x - 10) { pt.size = std::clamp(0.5f + (m.x - sb.x) / sb.width * 1.1f, 0.5f, 1.6f); act = false; }
+            rect(sb.x, sb.y, sb.width, sb.height, {255, 255, 255, 40});
+            DrawCircleV({(sb.x + sb.width * (pt.size - 0.5f) / 1.1f) * K(), (sb.y + 3) * K()}, 9 * K(), on ? kGold : kText);
+            gfx.text(tr("size"), sb.x, sb.y + 9, 13, kDim);
+        }
+        gfx.text(tr("Parts: click the switch, then the colour; drag the bar to size it"), colB, top + PART_COUNT * (rh + 6) + 8, 17, kDim);
+        {  // how to import
+            float y = top + kA * (rh + 6) + 14;
+#if defined(__EMSCRIPTEN__)
+            gfx.text(tr("Importing models is in the desktop game."), colA, y, 18, kDim);
+#else
+            gfx.text(tr("Import: drag a .glb or .obj file onto this window,"), colA, y, 18, kDim);
+            gfx.text(tr("or press Enter on Import and type where it is (under 512 KB)."), colA, y + 24, 18, kDim);
+            gfx.text(tr("In Blender, name the pieces head, body, arm_l, leg_r..."), colA, y + 48, 18, kDim);
+            gfx.text(tr("so they move; see the README for the full list."), colA, y + 72, 18, kDim);
+#endif
+        }
+        gfx.text(tr("Up and down to choose, left and right to change, Esc to leave"), colA, 1080 - 54, 20, kDim);
+        if (GetTime() - noteAt < 4) {
+            float w = gfx.textWidth(note, 26, true) + 60;
+            rect(RW() / 2 - w / 2, 1080 - 150, w, 58, {0, 0, 0, 220});
+            gfx.textCentered(note, RW() / 2, 1080 - 136, 26, kGold, true);
+        }
+        EndDrawing();
+        if (!act) continue;
+        if (sel >= kA) {
+            BodyPart& pt = b.parts[sel - kA];
+            if (!pt.on) pt.on = true;
+            else partColor(sel - kA, 1);
+            continue;
+        }
+        if (sel < kShapeN) continue;
+        std::string r = kMain[sel - kShapeN];
+        if (r == "Helmet") b.helmet = (b.helmet + 1) % HELMET_COUNT;
+        else if (r == "Model faces" && !b.model.empty()) b.modelTurn = (b.modelTurn + 1) % 4;
+        else if (r == "Remove the model") b.model.clear();
+        else if (r == "Import a model") {
+#if !defined(__EMSCRIPTEN__)
+            std::string path;
+            if (Menu::ask(tr("Where is the .glb or .obj file?"), path, false, 400) && !path.empty()) importFrom(path);
+            EnableCursor();
+            freshFrame();
+#endif
+        } else if (r == "Save") {
+            if (prof.guest) { tell(tr("Log in to keep your body.")); continue; }
+            prof.setBody(encodeBody(b));
+            return;
+        } else if (r == "Back to the astronaut") {
+            b = CustomBody();
+            tell(tr("Back to the plain astronaut. Save to keep it."));
+        }
+    }
+}
+
 void shopMenu(Profile& prof) {
     if (prof.guest) { Menu::tell(tr("Log in to use the shop: guests keep nothing.")); return; }
     if (!prof.walletReady()) {
@@ -3746,8 +4013,8 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
-    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, SHOP_MAP, -1, -1, -1};
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_BODY, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, -1, SHOP_MAP, -1, -1, -1};
     // A card's item: kShop[i], or add-on item i - kAddonBase.
     const int kAddonBase = 100000;
     auto itemAt = [&](int i) -> const ShopItem* {
@@ -3766,6 +4033,7 @@ void shopMenu(Profile& prof) {
     freshFrame();
     gBack->start = true;  // no big logo behind the shop
     struct Restore { ~Restore() { gBack->start = false; } } restore;
+    if (std::getenv("MARTIAN_SEAS_BODY_MAKER")) bodyMaker(prof);  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
         int k = std::atoi(m);
@@ -3787,6 +4055,8 @@ void shopMenu(Profile& prof) {
             items.push_back(0);  // the streak shield
         } else if (tab == TAB_EMOTES) {
             for (int i = 0; i < kMaxEmotes; ++i) items.push_back(i);  // your emote slots
+        } else if (tab == TAB_BODY) {
+            items.push_back(0);  // the Body maker
         } else if (tab == TAB_WORKSHOP) {
             for (int i = 0; i < 4; ++i) items.push_back(i);  // make a gun, a suit, a skin; the add-on packs
             for (size_t i = 0; i < addonItems().size(); ++i)
@@ -3798,7 +4068,7 @@ void shopMenu(Profile& prof) {
                 if (addonItems()[i]->item.kind == kindOf[tab]) items.push_back(kAddonBase + int(i));
         }
         int n = int(items.size());
-        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP ? 3 : 6;
+        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP || tab == TAB_BODY ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
@@ -3825,7 +4095,7 @@ void shopMenu(Profile& prof) {
             gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
         }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Maps", "Parts", "Extras", "Workshop"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Body", "Maps", "Parts", "Extras", "Workshop"};
         const int tabWas = tab;
         float tx = 90;
         for (int t = 0; t < TABS; ++t) {
@@ -3957,6 +4227,24 @@ void shopMenu(Profile& prof) {
                             prof.save();
                             tell(tr("Bought a streak shield!"));
                         }
+                    }
+                }
+                continue;
+            }
+            if (tab == TAB_BODY) {  // the Body maker
+                frame(x, y, cwd, ch, onSel ? kGold : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                gfx.text(tr("Make your body"), x + 22, y + 18, 28, kText, true);
+                gfx.text(tr("shape, helmet, parts, or your own 3D model"), x + 22, y + 58, fitSize(tr("shape, helmet, parts, or your own 3D model"), 18, cwd - 44), kDim);
+                const CustomBody* now = bodyFor(prof.body());
+                gfx.text(now ? (now->model.empty() ? tr("You have a custom body") : tr("You wear your own model")) : tr("The plain astronaut"), x + 22, y + 100,
+                         20, now ? kGreen : kDim, true);
+                if (onSel) {
+                    hint = tr("Enter: open the Body maker");
+                    if (act) {
+                        bodyMaker(prof);
+                        EnableCursor();
+                        freshFrame();
+                        gBack->start = true;
                     }
                 }
                 continue;
@@ -4160,6 +4448,7 @@ void shopMenu(Profile& prof) {
         }
         gfx.text(tab == TAB_PARTS ? tr("Switch parts of your suit off and on: free, and everyone sees it")
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
+                 : tab == TAB_BODY ? tr("Change your shape, add parts, or wear a model you made in Blender. Everyone in your games sees it.")
                  : tab == TAB_EMOTES ? tr("Make your own emotes: poses, a face you draw, and what it says. Everyone in your games sees them.")
                  : tab == TAB_WORKSHOP ? tr("Make your own, or put add-on packs in the addons folder. Friends in your games see them too.")
                                      : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),
