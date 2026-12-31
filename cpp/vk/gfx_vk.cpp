@@ -231,7 +231,7 @@ void Gfx::present() {
     pp.p0[0] = (postFx && bloomLevels > 0) ? 0.075f : 0.0f;
     pp.p0[1] = exposure;
     pp.p0[2] = float(GetTime());
-    pp.p0[3] = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+    pp.p0[3] = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight())) + (fancy && vivid ? 1000.0f : 0.0f);  // + the Vivid look
     pp.p1[0] = sunUV_.x;
     pp.p1[1] = sunUV_.y;
     pp.p1[2] = fx ? sunOn_ : 0.0f;

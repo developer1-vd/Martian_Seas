@@ -9,7 +9,8 @@ layout(set = 2, binding = 1) uniform sampler2D depthTex;
 #define bloomStrength P.p0.x
 #define exposure P.p0.y
 #define time P.p0.z
-#define aspect P.p0.w
+#define aspect mod(P.p0.w, 1000.0)
+#define vivid step(999.0, P.p0.w)
 #define sunUV P.p1.xy
 #define sunOn P.p1.z
 #define aoOn P.p1.w
@@ -35,7 +36,14 @@ vec3 viewAt(vec2 p) { float d = linDepth(p); return vec3(vec2(p.x * 2.0 - 1.0, 1
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
-    vec3 c = texture(texture0, uv).rgb;
+    // Vivid: hot air shimmers over the distant ground in daylight
+    vec2 uvS = uv;
+    if (vivid > 0.5) {
+        float dz = texture(depthTex, uv).r;
+        float far = smoothstep(30.0, 110.0, linDepth(uv)) * (1.0 - step(0.99999, dz));
+        uvS += vec2(sin(uv.y * 260.0 + time * 5.0 + sin(uv.x * 37.0 + time * 1.7) * 2.0), 0.4 * cos(uv.x * 190.0 - time * 3.6)) * 0.0007 * far;
+    }
+    vec3 c = texture(texture0, uvS).rgb;
     if (cine > 0.5) {  // a hint of lens fringing toward the corners
         vec2 ca = (uv - 0.5) * dot(uv - 0.5, uv - 0.5) * 0.012;
         c.r = texture(texture0, uv + ca).r;
@@ -46,7 +54,7 @@ void main() {
     vec3 n3 = texture(texture0, uv + vec2(0.0, px.y)).rgb, n4 = texture(texture0, uv - vec2(0.0, px.y)).rgb;
     vec3 lo = min(c, min(min(n1, n2), min(n3, n4))), hi = max(c, max(max(n1, n2), max(n3, n4)));
     // crisp edges and fine detail, kept within the neighbours so edges get no halos
-    c = clamp(c + (c - (n1 + n2 + n3 + n4) * 0.25) * 0.35, lo, hi);
+    c = clamp(c + (c - (n1 + n2 + n3 + n4) * 0.25) * (vivid > 0.5 ? 0.55 : 0.35), lo, hi);
     // Ambient occlusion and light shafts from the depth buffer (as in the OpenGL version)
     if (aoOn > 0.5) {
         float d0 = texture(depthTex, uv).r;
@@ -145,6 +153,14 @@ void main() {
         fl += texture(bloomTex, fract(uv + hv)).rgb * hw * vec3(0.8, 0.9, 1.0);
         c += fl * bloomStrength * 0.35;
     }
+    if (vivid > 0.5) {  // sun streaks: bright lights smear sideways, as through a wide lens
+        vec3 st = vec3(0.0);
+        for (int i = 1; i <= 6; ++i) {
+            float o = float(i) * 0.03, w = 1.0 - float(i) / 7.0;
+            st += max(texture(bloomTex, uv + vec2(o, 0.0)).rgb + texture(bloomTex, uv - vec2(o, 0.0)).rgb - 1.2, 0.0) * w * w;  // only the brightest lights
+        }
+        c += st * vec3(0.6, 0.78, 1.0) * bloomStrength * 0.35;
+    }
     c = aces(c * exposure);
     c = pow(c, vec3(1.0 / 2.2));
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -156,8 +172,16 @@ void main() {
         c *= mix(vec3(1.0), vec3(1.04, 1.01, 0.96), smoothstep(0.55, 1.0, l));
         c += (hash12(gl_FragCoord.xy * 1.37 + fract(time * 24.0) * 311.0) - 0.5) * 0.022 * (1.0 - l * 0.7);
     }
+    if (vivid > 0.5) {  // Vivid: rich colour, punchy contrast, teal shadows and golden sunlit highlights
+        float lv = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(lv), c, 1.18);
+        c = mix(c, c * c * (3.0 - 2.0 * c), 0.2);
+        c *= mix(vec3(0.9, 1.0, 1.07), vec3(1.0), smoothstep(0.02, 0.45, lv));
+        c *= mix(vec3(1.0), vec3(1.07, 1.01, 0.92), smoothstep(0.45, 1.0, lv));
+        c = clamp(c, 0.0, 1.0);
+    }
     vec2 d = uv - 0.5;
-    c *= 1.0 - 0.42 * dot(d, d);                                   // vignette
+    c *= 1.0 - (vivid > 0.5 ? 0.26 : 0.42) * dot(d, d);            // vignette
     c += (hash12(gl_FragCoord.xy + fract(time) * 517.0) - 0.5) / 255.0;  // dither: no banding
     finalColor = vec4(c, 1.0);
 }

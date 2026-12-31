@@ -190,6 +190,8 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
 - **Procedural planets:** every launch into space makes a new solar system with
   5-7 randomly generated worlds: gas giants with storms and rings, rocky,
   icy, lava and ocean planets, each with its own name.
+- The Vivid look (Settings > Colour style): rich sun-drenched colour, punchy
+  contrast, heat shimmer in the distance and sun streaks. Classic is the old look.
 - Day and night on Mars, blue Martian sunsets, a golden hour after sunrise and
   before sunset (long shadows and gold light), and stars and the nebula at night.
 

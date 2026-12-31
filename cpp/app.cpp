@@ -1580,7 +1580,7 @@ bool gChatAsked = false;  // "Chat" was chosen in the Esc menu: open the chat bo
 bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
     EnableCursor();
     int sel = 0;
-    enum { RESUME, SAY, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, TOUCH, LANGUAGE, PLAYERS, CHAT, LEAVE };
+    enum { RESUME, SAY, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, VIVID, TOUCH, LANGUAGE, PLAYERS, CHAT, LEAVE };
     for (;;) {
         if (closing()) return true;
         std::vector<std::string> items;
@@ -1591,6 +1591,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
         if (players) add(PLAYERS, tr("Players: mute, report, kick"));
         add(CAMERA, opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)));
         add(GRAPHICS, opt("Graphics", qualityName()));
+        add(VIVID, opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic")));
         add(MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))));
         add(INVERT, opt("Invert mouse", onOff(settings.invertY)));
         add(FULLSCREEN, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))));
@@ -1619,6 +1620,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
             case INVERT: settings.invertY = !settings.invertY; break;
             case FULLSCREEN: ToggleBorderlessWindowed(); break;
             case FPS: settings.showFps = !settings.showFps; break;
+            case VIVID: gfx.vivid = !gfx.vivid; break;
             case LANGUAGE: languageMenu(); break;
             case PLAYERS: players(); break;
             case CHAT: chatAndVoiceMenu(); break;
@@ -8738,13 +8740,15 @@ void settingsMenu() {
                 return o.on() ? o.label() : std::string(tr("off"));
             }()),
             tr("Controller"),
+            opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic")),
             tr("Back"),
         };
         if (kWebDemo) items.erase(items.begin() + 12, items.begin() + 14);  // no multiplayer in the browser demo
         int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 12 ? sel - 2 : sel);
         if (kWebDemo && c >= 12) c += 2;
-        if (c < 0 || c == 15) return;
+        if (c < 0 || c == 16) return;
         if (c == 14) { controllerScreen(); sel = c; continue; }
+        if (c == 15) { gfx.vivid = !gfx.vivid; sel = c; continue; }
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;
@@ -8892,6 +8896,7 @@ Start startScreen(const Profile& prof, int& sel) {
 int runGame(const std::string& ownerAccount) {
     loadLanguage();
     installCrashHandler();
+    if (std::getenv("MARTIAN_SEAS_CLASSIC")) gfx.vivid = false;  // for screenshots
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1280, 720, "Martian Seas");

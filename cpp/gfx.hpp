@@ -34,7 +34,7 @@ struct Gfx {
     int litSkyTop, litSkyHorizon, litSpace, litLightVP, litShadowOn, litShadowTexel, litBump, litContactAO;
     int skyViewPos, skyTop, skyHorizon, skySunDir, skyNight, skySpace;
     int plSunDir, plViewPos, plAtmo, plAtmoColor, plEmissive;
-    int downTexel, downPrefilter, upTexel, upStrength, postBloom, postBloomStrength, postExposure, postTime;
+    int downTexel, downPrefilter, upTexel, upStrength, postBloom, postBloomStrength, postExposure, postTime, postVivid = -1;
 
     // textures
     Texture2D mars{}, nebula{}, sand{}, ice{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
@@ -61,6 +61,7 @@ struct Gfx {
     // ray-marched reflections, which give much of the look of ray tracing.
     bool fancy = true;
     bool cinematic = true;  // depth of field, dust, lens flares, grain (a setting)
+    bool vivid = true;      // the Vivid colour style: rich colour, heat shimmer, sun streaks (a setting)
     // Before present(): the camera and sun of the frame (toSun: unit vector toward the sun).
     // dust: 0..1, how much sunlit dust drifts in the air (also turns on depth of field and lens flares).
     void setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao, float dust = 0);

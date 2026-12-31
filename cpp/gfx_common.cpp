@@ -413,6 +413,10 @@ void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, floa
     camRot_ = Matrix{right.x, up.x, -fwd.x, cam.position.x, right.y, up.y, -fwd.y, cam.position.y,
                      right.z, up.z, -fwd.z, cam.position.z, 0, 0, 0, 1};
     cine_ = fancy && cinematic ? 1.0f : 0.0f;
+    if (const char* f = std::getenv("MARTIAN_SEAS_VIVID_FLIP")) {  // for screenshots: switch the colour style once, after this many seconds
+        static bool done = false;
+        if (!done && GetTime() > std::atof(f)) vivid = !vivid, done = true;
+    }
     dust_ = std::clamp(dust, 0.0f, 0.99f);
     float facing = Vector3DotProduct(fwd, toSun);
     sunOn_ = 0;

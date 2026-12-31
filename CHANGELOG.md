@@ -5,6 +5,11 @@ says so when you try to join.
 
 ## v1.2.0
 
+**The Vivid look.** A new colour style, on by default: rich, sun-drenched
+colour with punchy contrast, teal shadows and golden highlights, hot air
+shimmering over the distance, sun streaks from bright lights, crisper detail
+and a lighter vignette. Settings > Colour style switches back to Classic.
+
 **Controllers.** Xbox and PlayStation controllers work everywhere: in games
 (the usual shooter layout) and in every menu, the shop and the makers. Button
 names follow your controller, and Settings > Controller shows the layout.
