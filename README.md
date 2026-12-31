@@ -624,6 +624,16 @@ a squash as you land and a ring of light on the ground. When you are
 knocked out the hit jolts you back a step, you twist as you topple, and
 after two seconds the body melts into motes of light.
 
+### When it crashes
+
+If the game crashes it starts again by itself and opens a report window: say
+what you were doing and send it (Enter), or don't (Esc). It goes with the
+game's version and where in the game it stopped, never your files. Signed in
+online, it is sent straight away; otherwise it waits on your computer until
+you next sign in online. The owner's game says "Sorry Boss!" instead, and
+calls the owner Boss on the menu, the daily reward, name tags and the
+scoreboard.
+
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a

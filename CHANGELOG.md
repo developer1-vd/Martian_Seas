@@ -5,6 +5,10 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Crash reports.** After a crash the game starts again and opens a report
+window to say what happened and send it; the owner gets "Sorry Boss!". The
+game now calls its owner Boss.
+
 **The Model editor.** A Blender-style modeller in the game for player
 bodies and gun looks: object and edit mode, move, turn and size with gizmos
 or G, R and S, extrude, inset, bevel, loop cut, knife, merge, fill,

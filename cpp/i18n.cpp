@@ -1378,6 +1378,23 @@ const Row kTable[] = {
     {"Plane", "Plano", "Plan", "Ebene", "Plano", "Плоскость"},
     {"Capsule", "Cápsula", "Capsule", "Kapsel", "Cápsula", "Капсула"},
     {"Wedge", "Cuña", "Coin", "Keil", "Cunha", "Клин"},
+    // --- Boss and crash reports
+    {"Boss", "Jefe", "Patron", "Boss", "Chefe", "Босс"},
+    {"Welcome back, Boss!", "¡Bienvenido de nuevo, jefe!", "Bon retour, patron !", "Willkommen zurück, Boss!", "Bem-vindo de volta, chefe!", "С возвращением, босс!"},
+    {"Sorry Boss!", "¡Lo siento, jefe!", "Désolé, patron !", "Sorry, Boss!", "Desculpe, chefe!", "Простите, босс!"},
+    {"Sorry, the game crashed.", "Lo sentimos, el juego se cerró.", "Désolé, le jeu a planté.", "Sorry, das Spiel ist abgestürzt.", "Desculpe, o jogo travou.", "Простите, игра вылетела."},
+    {"It started again. Tell us what you were doing, then send the report.", "Se ha vuelto a abrir. Cuéntanos qué hacías y envía el informe.", "Il a redémarré. Dites-nous ce que vous faisiez, puis envoyez le rapport.", "Es wurde neu gestartet. Erzähl, was du gemacht hast, und sende den Bericht.", "Ele abriu de novo. Conte o que você fazia e envie o relatório.", "Игра перезапущена. Расскажите, что вы делали, и отправьте отчёт."},
+    {"What were you doing when it crashed?", "¿Qué hacías cuando se cerró?", "Que faisiez-vous quand il a planté ?", "Was hast du gemacht, als es abstürzte?", "O que você fazia quando travou?", "Что вы делали, когда игра вылетела?"},
+    {"Sent with it:", "Se envía con él:", "Envoyé avec :", "Wird mitgesendet:", "Enviado junto:", "Отправится вместе с ним:"},
+    {"Send the report", "Enviar el informe", "Envoyer le rapport", "Bericht senden", "Enviar o relatório", "Отправить отчёт"},
+    {"Don't send", "No enviar", "Ne pas envoyer", "Nicht senden", "Não enviar", "Не отправлять"},
+    {"Enter sends    Esc doesn't", "Enter envía    Esc no", "Entrée envoie    Échap non", "Enter sendet    Esc nicht", "Enter envia    Esc não", "Enter — отправить    Esc — нет"},
+    {"Sending...", "Enviando...", "Envoi...", "Wird gesendet...", "Enviando...", "Отправка..."},
+    {"Sent. Thanks, Boss!", "Enviado. ¡Gracias, jefe!", "Envoyé. Merci, patron !", "Gesendet. Danke, Boss!", "Enviado. Obrigado, chefe!", "Отправлено. Спасибо, босс!"},
+    {"Sent. Thank you!", "Enviado. ¡Gracias!", "Envoyé. Merci !", "Gesendet. Danke!", "Enviado. Obrigado!", "Отправлено. Спасибо!"},
+    {"It goes to the people who make the game.", "Llega a quienes hacen el juego.", "Il va aux créateurs du jeu.", "Er geht an die Macher des Spiels.", "Ele vai para quem faz o jogo.", "Он уйдёт создателям игры."},
+    {"Saved. Thank you!", "Guardado. ¡Gracias!", "Enregistré. Merci !", "Gespeichert. Danke!", "Salvo. Obrigado!", "Сохранено. Спасибо!"},
+    {"It will be sent the next time you sign in online.", "Se enviará la próxima vez que inicies sesión en línea.", "Il sera envoyé à votre prochaine connexion en ligne.", "Er wird beim nächsten Online-Anmelden gesendet.", "Será enviado na próxima vez que você entrar online.", "Он отправится при следующем входе онлайн."},
 };
 
 const std::unordered_map<std::string_view, const Row*>& table() {

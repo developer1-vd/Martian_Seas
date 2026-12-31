@@ -588,6 +588,18 @@ bool Online::report(const std::string& target, const std::string& reason, const 
     return call("PUT", "/v2/storage", body, true, r, err) == OK;
 }
 
+bool Online::sendCrashReport(const std::string& json, std::string& err) {
+    if (!loggedIn()) return false;
+    static unsigned counter = 0;
+    std::string key = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) +
+                      "-" + std::to_string(++counter);
+    std::string body = "{\"objects\":[{\"collection\":\"crash_reports\",\"key\":" + jsonQuote(key) + ",\"value\":" + jsonQuote(json) +
+                       ",\"permission_read\":0,\"permission_write\":1}]}";
+    std::lock_guard<std::mutex> calls(callM_);
+    Reply r;
+    return call("PUT", "/v2/storage", body, true, r, err) == OK;
+}
+
 // ---------------------------------------------------------------------------
 // The background sender
 // ---------------------------------------------------------------------------

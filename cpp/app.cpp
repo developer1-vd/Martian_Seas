@@ -41,6 +41,9 @@ static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "sfx.hpp"
 #include "gunlook.hpp"
 #include "mesh.hpp"
+#include "crash.hpp"
+#include "json.hpp"
+#include <csignal>
 #include "rlgl.h"
 #include "touch.hpp"
 #include "scene.hpp"
@@ -362,6 +365,8 @@ EM_ASYNC_JS(void, webNextFrame, (), { await new Promise(function(r) { requestAni
 #endif
 
 bool closing() {
+    static const char* testCrash = std::getenv("MARTIAN_SEAS_TEST_CRASH");  // for testing the crash report
+    if (testCrash && !std::getenv("MARTIAN_SEAS_CRASHED") && GetTime() > std::atof(testCrash)) std::raise(SIGSEGV);
 #if defined(__EMSCRIPTEN__)
     webNextFrame();
 #else
@@ -944,6 +949,17 @@ Color teamCol(const World& w, const Player& p) {
 // ---------------------------------------------------------------------------
 // HUD
 // ---------------------------------------------------------------------------
+
+// The game calls its owner "Boss": on name tags, the scoreboard and the menu.
+std::string gOwnerName;
+bool isOwnerName(const std::string& n) {
+    if (gOwnerName.empty() || n.size() != gOwnerName.size()) return false;
+    for (size_t i = 0; i < n.size(); ++i)
+        if (std::tolower((unsigned char)n[i]) != std::tolower((unsigned char)gOwnerName[i])) return false;
+    return true;
+}
+std::string shownName(const std::string& n) { return isOwnerName(n) ? std::string(tr("Boss")) : n; }
+
 struct Hud {
     float camToast = 0;
     std::string toast;
@@ -1153,8 +1169,10 @@ struct Hud {
                 if (p.id == viewId) continue;  // your own name stays off
             }
             Color c = me && w.enemies(*me, p) ? kBad : teamCol(w, p);
-            float tw = gfx.textWidth(p.name, size, true);
-            gfx.text(p.name, s.x / K() - tw / 2, s.y / K() - size, size, c, true);
+            const std::string nm = shownName(p.name);
+            if (isOwnerName(p.name)) c = kGold;
+            float tw = gfx.textWidth(nm, size, true);
+            gfx.text(nm, s.x / K() - tw / 2, s.y / K() - size, size, c, true);
             if (w.mode != Mode::Explore) {
                 rect(s.x / K() - 30, s.y / K() + 4, 60, 6, {0, 0, 0, 160});
                 rect(s.x / K() - 30, s.y / K() + 4, 60 * std::clamp(p.hp / 100.0f, 0.0f, 1.0f), 6, c);
@@ -1435,7 +1453,7 @@ struct Hud {
             y += 60;
             for (auto* p : order) {
                 Color c = p->id == myId ? kGold : teamCol(w, *p);
-                gfx.text(p->name + (p->human ? std::string() : std::string("  ") + tr("(bot)")), x + 30, y, 28, c, p->id == myId);
+                gfx.text(shownName(p->name) + (p->human ? std::string() : std::string("  ") + tr("(bot)")), x + 30, y, 28, c, p->id == myId);
                 if (w.mode == Mode::TDM) gfx.text(p->team == 0 ? "Ares" : "Olympus", x + 330, y, 28, c);
                 gfx.text(std::to_string(p->kills), x + 520, y, 28, c);
                 gfx.text(std::to_string(p->deaths), x + 600, y, 28, c);
@@ -3186,6 +3204,116 @@ void suitIcon(float cx, float cy, float s, const ShopItem* it, int hidden = 0) {
 // MarsCoin each in the shop) or starts the streak over.
 long todayNumber() { return long(std::time(nullptr) / 86400); }
 
+// After a crash: the game started again, and asks what happened.
+void crashReportScreen(Profile& prof, const std::string& details) {
+    std::string note;
+    const bool boss = prof.isOwner();
+    double t0 = GetTime();
+    EnableCursor();
+    freshFrame();
+    auto wrap = [](const std::string& text, float size, float width) {
+        std::vector<std::string> lines;
+        std::string line, word;
+        auto flush = [&] {
+            std::string tryL = line.empty() ? word : line + " " + word;
+            if (!line.empty() && gfx.textWidth(tryL, size) > width) lines.push_back(line), line = word;
+            else line = tryL;
+            word.clear();
+        };
+        for (char c : text) {
+            if (c == ' ') flush();
+            else if (c == '\n') { flush(); lines.push_back(line); line.clear(); }
+            else word += c;
+        }
+        flush();
+        if (!line.empty()) lines.push_back(line);
+        return lines;
+    };
+    int choice = -1;  // 0 send, 1 don't
+    while (!closing() && choice < 0) {
+        for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
+            if (ch >= 32 && ch < 127 && note.size() < 600) note += char(ch);
+        if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !note.empty()) note.pop_back();
+        int k = touch::keyboard(note, 600, false);
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) choice = 0;
+        if (IsKeyPressed(KEY_ESCAPE) || k < 0) choice = 1;
+        float t = float(GetTime() - t0);
+        gBack->draw();
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {0, 0, 0, 140});
+        float W = 1180, X = RW() / 2 - W / 2, Y = 150 + std::max(0.0f, 1 - t * 3) * 40;
+        Hud::slant(X, Y, W, 760, {14, 12, 20, 240}, 18);
+        Hud::slantEdge(X, Y, W, 760, fade(kBad, 0.8f), 18, 2);
+        gfx.text(boss ? tr("Sorry Boss!") : tr("Sorry, the game crashed."), X + 50, Y + 34, 52, boss ? kGold : kText, true);
+        gfx.text(tr("It started again. Tell us what you were doing, then send the report."), X + 52, Y + 104, 24, kText);
+        // the box to write in
+        float bx = X + 50, by = Y + 150, bw = W - 100, bh = 260;
+        rect(bx, by, bw, bh, {0, 0, 0, 170});
+        frame(bx, by, bw, bh, kGold, 2);
+        std::string shown = note + (std::fmod(GetTime(), 1.0) < 0.5 ? "_" : " ");
+        auto lines = wrap(note.empty() ? std::string() : shown, 24, bw - 40);
+        if (note.empty()) gfx.text(std::string(tr("What were you doing when it crashed?")) + (std::fmod(GetTime(), 1.0) < 0.5 ? "_" : ""), bx + 20, by + 16, 24, kDim);
+        size_t first = lines.size() > 7 ? lines.size() - 7 : 0;
+        for (size_t i = first; i < lines.size(); ++i) gfx.text(lines[i], bx + 20, by + 16 + float(i - first) * 33, 24, kText);
+        // what the game knows, small
+        gfx.text(tr("Sent with it:"), bx, by + bh + 20, 18, kDim, true);
+        auto det = wrap(details, 16, bw);
+        for (size_t i = 0; i < det.size() && i < 6; ++i) gfx.text(det[i], bx, by + bh + 48 + float(i) * 22, 16, kDim);
+        // the buttons
+        auto btn = [&](const std::string& label, float x, float y, bool main) {
+            float w = gfx.textWidth(label, 26, true) + 50;
+            bool hot = mouseIn(x, y, w, 56);
+            rect(x, y, w, 56, main ? (hot ? Color{90, 70, 30, 255} : Color{60, 48, 20, 255}) : (hot ? Color{50, 46, 60, 255} : Color{32, 30, 40, 255}));
+            frame(x, y, w, 56, main ? kGold : Color{90, 86, 100, 255}, 2);
+            gfx.text(label, x + 25, y + 13, 26, main ? kGold : kText, true);
+            return hot && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        };
+        float yb = Y + 760 - 86;
+        if (btn(tr("Send the report"), X + 50, yb, true)) choice = 0;
+        if (btn(tr("Don't send"), X + 50 + gfx.textWidth(tr("Send the report"), 26, true) + 50 + 20, yb, false)) choice = 1;
+        gfx.text(tr("Enter sends    Esc doesn't"), X + W - 50 - gfx.textWidth(tr("Enter sends    Esc doesn't"), 20), yb + 18, 20, kDim);
+        if (touch::active()) touch::drawKeyboard();
+        EndDrawing();
+    }
+    if (choice != 0) return;
+    std::string os =
+#if defined(_WIN32)
+        "Windows";
+#elif defined(__APPLE__)
+        "macOS";
+#elif defined(__EMSCRIPTEN__)
+        "browser";
+#else
+        "Linux";
+#endif
+    std::string json = "{\"version\":" + jsonQuote(MARTIAN_SEAS_VERSION) + ",\"os\":" + jsonQuote(os) + ",\"who\":" +
+                       jsonQuote(prof.guest ? std::string("guest") : prof.name) + ",\"note\":" + jsonQuote(note) + ",\"crash\":" + jsonQuote(details) + "}";
+    std::string err;
+    if (prof.onlineAcct && prof.online.loggedIn()) {
+        Menu::busy(tr("Sending..."));
+        if (prof.online.sendCrashReport(json, err)) {
+            Menu::show({boss ? tr("Sent. Thanks, Boss!") : tr("Sent. Thank you!"), tr("It goes to the people who make the game.")});
+            return;
+        }
+    }
+    queueCrashReport(json);
+    Menu::show({tr("Saved. Thank you!"), tr("It will be sent the next time you sign in online.")});
+}
+
+// Crash reports saved earlier go when someone is signed in online.
+void sendQueuedCrashReports(Profile& prof) {
+    if (!prof.onlineAcct || !prof.online.loggedIn()) return;
+    std::string all = takeQueuedCrashReports(), left;
+    size_t at = 0;
+    while (at < all.size()) {
+        size_t nl = all.find('\n', at);
+        std::string line = all.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? all.size() : nl + 1;
+        std::string err;
+        if (!line.empty() && !prof.online.sendCrashReport(line, err)) left += line + "\n";
+    }
+    requeueCrashReports(left);
+}
+
 void dailyReward(Profile& prof) {
     if (prof.guest) return;
     struct Refund {  // after the reward: the old emotes paid back
@@ -3252,6 +3380,7 @@ void dailyReward(Profile& prof) {
         Hud::slant(X, Y, W, 640, {12, 14, 24, (unsigned char)(235 * in)}, 18);
         Hud::slantEdge(X, Y, W, 640, fade(kCoinC, 0.7f * in), 18, 2);
         gfx.text(tr("DAILY REWARD"), X + 50, Y + 34, 52, kGold, true);
+        if (prof.isOwner()) gfx.text(tr("Welcome back, Boss!"), X + 52, Y + 92, 24, kText, true);
         std::string day = trf("Day {0} of your streak", {std::to_string(streak)});
         gfx.text(day, X + W - 50 - gfx.textWidth(day, 28, true), Y + 50, 28, kText, true);
         // seven days
@@ -4168,7 +4297,6 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
             else for (int j : joints) for (int c : channelsOf(j)) cs.push_back(c);
             return cs;
         };
-        static int pressRow = -1;
         if (!graph) {
             tlScroll = std::min(tlScroll, std::max(0.0f, rows.size() * rowH - rowsH));
             for (size_t i = 0; i < rows.size(); ++i) {
@@ -4206,7 +4334,7 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
                         for (int c : chansOfRow(r)) if (clip.keyAt(c, hit / kClipFps) >= 0) already &= keySel.count({c, hit}) > 0;
                         if (!shift && !already) keySel.clear();
                         for (int c : chansOfRow(r)) if (clip.keyAt(c, hit / kClipFps) >= 0) keySel.insert({c, hit});
-                        if (pressed) push(), dragKeys = 1, dragFrame0 = hit, pressRow = int(i);
+                        if (pressed) push(), dragKeys = 1, dragFrame0 = hit;
                         if (rpressed) easeMenu = 0, easeAt = m;
                     } else if (pressed) {
                         if (!shift) keySel.clear();
@@ -4285,7 +4413,7 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
                     if ((pressed || rpressed) && Vector2Distance(m, p) < 9 && easeMenu < 0) {
                         if (!shift && !s) keySel.clear();
                         keySel.insert({c, f});
-                        if (pressed) push(), dragKeys = 2, dragFrame0 = f, dragVal0 = key.v, dragM0 = m, pressRow = c;
+                        if (pressed) push(), dragKeys = 2, dragFrame0 = f, dragVal0 = key.v, dragM0 = m;
                         if (rpressed) easeMenu = 0, easeAt = m;
                     }
                 }
@@ -8029,7 +8157,7 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("Shop"), prof.guest ? std::string(tr("suits and guns: log in first")) : std::string(tr("suits, guns and skins for MarsCoin")), Start::Shop,
            {240, 196, 70, 255}}}},
         {"",
-         {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.name}),
+         {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.isOwner() ? std::string(tr("Boss")) : prof.name}),
            Start::Account, {100, 225, 120, 255}},
           {tr("Settings"), tr("graphics, cameras, mouse"), Start::Settings, {170, 165, 175, 255}},
           {tr("Language"), langName(gLang), Start::Language, {240, 200, 90, 255}},
@@ -8100,7 +8228,7 @@ Start startScreen(const Profile& prof, int& sel) {
             y += tileH + gap + 6;
         }
         // footer
-        std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf(prof.onlineAcct ? "Signed in online as {0}" : "Signed in as {0}", {prof.name});
+        std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf(prof.onlineAcct ? "Signed in online as {0}" : "Signed in as {0}", {prof.isOwner() ? std::string(tr("Boss")) : prof.name});
         gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
         if (prof.testMode()) {  // everything free: say so, so nobody wonders where the coins came from
             float tx = 40 + gfx.textWidth(who, 22) + 16;
@@ -8124,6 +8252,7 @@ Start startScreen(const Profile& prof, int& sel) {
 
 int runGame(const std::string& ownerAccount) {
     loadLanguage();
+    installCrashHandler();
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
     SetTraceLogLevel(LOG_WARNING);
     InitWindow(1280, 720, "Martian Seas");
@@ -8160,8 +8289,14 @@ int runGame(const std::string& ownerAccount) {
         Online online;
         Profile prof(store, online);
         prof.ownerAccount = ownerAccount;
+        gOwnerName = ownerAccount;
         loadAddons(addonFolders());
         autoLogin(prof);  // "Stay logged in"
+        {
+            std::string crash;
+            if (takeCrashReport(crash)) crashReportScreen(prof, crash);
+            sendQueuedCrashReports(prof);
+        }
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
         const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS), modeName(Mode::GunGame),
@@ -8216,6 +8351,7 @@ int runGame(const std::string& ownerAccount) {
                 }
                 if (!prof.guest && dailyFor != prof.who()) {  // once per account per run of the game
                     dailyFor = prof.who();
+                    sendQueuedCrashReports(prof);
                     dailyReward(prof);
                 }
                 Start act = startScreen(prof, sel);
