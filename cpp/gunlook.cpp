@@ -248,6 +248,9 @@ const GunLook* gunLookFor(const std::string& recipe) {
 }
 
 std::string pickGunLook(const std::vector<std::string>& looks, int gun) {
+    if (isCustomGun(gun))  // a gun of its own wears the look with its name
+        for (const std::string& r : looks)
+            if (const GunLook* g = gunLookFor(r); g && g->name == gCustomGun[gun - GUN_COUNT].name) return r;
     gun = gunShape(gun);
     std::string any;
     for (const std::string& r : looks) {

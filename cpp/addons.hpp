@@ -28,7 +28,22 @@ struct CustomGun {
     float power = 0;  // -1 fast and light .. 1 slow and heavy
     float focus = 0;  // -1 wide, short, more ammo .. 1 tight, long, less ammo
     Rgb color{255, 200, 80};
+    // A gun with its own numbers (the Gun maker), made from no built-in gun.
+    // buildGun keeps it inside the fair budget (kGunBudget) on every machine.
+    bool own = false;
+    bool pistol = false, pierce = false, laser = false;
+    int damage = 18, pellets = 1, blastDamage = 0, ammo = 80;
+    float rate = 5;     // shots a second, 0.5 .. 14
+    float spread = 1.5f;  // degrees, 0 .. 15
+    float range = 70;   // metres, 8 .. 160
+    float blast = 0;    // blast radius, metres, 0 .. 4
 };
+// How strong a gun is: damage a second, weighted by reach and aim. A custom
+// gun of its own may be as strong as the strongest gun in the shop, no more.
+float gunStrength(const GunInfo& g);
+float gunBudget();
+// The built-in gun a gun of its own is drawn like (and whether it is a pistol).
+int ownGunShape(const CustomGun& g);
 struct CustomSuit {
     std::string name = "My suit";
     int style = STYLE_PLAIN;

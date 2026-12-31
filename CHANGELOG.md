@@ -5,6 +5,14 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Guns of their own.** Gun maker > Its own gun makes a real gun from no
+built-in gun: set damage, shots a second, pellets, spread, range, blast,
+whether it is a beam or pierces, and ammo. It may be as strong as the
+strongest gun in the shop and no stronger: every machine in a game works
+the numbers out the same way and softens anything past that limit, so a
+doctored recipe gains nothing. The screen shows what it really does
+(damage a second, time to take down a full health bar).
+
 **The Vivid look.** A new colour style, on by default: rich, sun-drenched
 colour with punchy contrast, teal shadows and golden highlights, hot air
 shimmering over the distance, sun streaks from bright lights, crisper detail

@@ -41,7 +41,65 @@ std::vector<int> customBases() {
     return v;
 }
 
+float gunStrength(const GunInfo& g) {
+    float shot = float(g.damage * std::max(1, g.pellets)) + float(g.blastDamage) * (g.blast > 0 ? 0.6f + 0.1f * std::min(g.blast, 4.0f) : 0.0f);
+    float dps = shot / std::max(0.04f, g.cooldown) * (g.pierce ? 1.25f : 1.0f);
+    float reach = 0.7f + 0.3f * std::min(g.range, 120.0f) / 120.0f;
+    float aim = g.pellets > 1 ? 1.0f : 1.0f - 0.25f * std::min(g.spread, 0.2f) / 0.2f;
+    return dps * reach * aim;
+}
+
+float gunBudget() {
+    static float best = 0;
+    if (best > 0) return best;
+    for (int g : customBases()) best = std::max(best, gunStrength(kGuns[g]));
+    return best = std::max(best, 60.0f);
+}
+
+int ownGunShape(const CustomGun& c) {
+    if (c.pistol) return c.laser ? GUN_SPARK : c.damage * c.pellets >= 40 ? GUN_HANDCANNON : GUN_SIDEARM;
+    if (c.blast > 0.5f) return GUN_ROCKET;
+    if (c.laser) return c.rate >= 6 ? GUN_PULSAR : GUN_SOL;
+    if (c.pellets >= 4) return GUN_SCATTER;
+    if (c.rate >= 9) return GUN_MINIGUN;
+    if (c.damage * c.pellets >= 60) return GUN_SNIPER;
+    return GUN_REGOLITH;
+}
+
+namespace {
+// A gun of its own: its numbers, kept in their ranges and inside the budget.
+GunInfo buildOwnGun(const CustomGun& c) {
+    GunInfo g = kGuns[ownGunShape(c)];
+    g.pellets = std::clamp(c.pellets, 1, 12);
+    g.damage = std::clamp(c.damage, 1, 100);
+    if (g.damage * g.pellets > 110) g.damage = std::max(1, 110 / g.pellets);  // no shot takes more than a full health bar
+    g.cooldown = 1.0f / std::clamp(c.rate, 0.5f, 14.0f);
+    g.spread = std::clamp(c.spread, 0.0f, 15.0f) * 0.01745329f;
+    g.range = std::clamp(c.range, 8.0f, 160.0f);
+    g.pierce = c.pierce;
+    g.laser = c.laser;
+    g.blast = std::clamp(c.blast, 0.0f, 4.0f);
+    g.blastDamage = g.blast > 0 ? std::clamp(c.blastDamage, 0, 80) : 0;
+    g.pull = 0;
+    // over the budget: every hit lands softer until it fits
+    float s = gunStrength(g), budget = gunBudget();
+    if (s > budget) {
+        float k = budget / s;
+        g.damage = std::max(1, int(std::floor(g.damage * k)));
+        g.blastDamage = int(std::floor(g.blastDamage * k));
+        while (gunStrength(g) > budget * 1.001f && g.cooldown < 2.0f) g.cooldown *= 1.05f;  // (1-damage guns: slower instead)
+    }
+    // a crate holds about the same damage whatever the gun
+    float shot = float(g.damage * g.pellets + g.blastDamage);
+    g.ammo = std::clamp(std::min(c.ammo, int(3000.0f / std::max(1.0f, shot))), 3, 300);
+    g.crateWeight = 0;
+    g.r = c.color.r, g.g = c.color.g, g.b = c.color.b;
+    return g;
+}
+}  // namespace
+
 GunInfo buildGun(const CustomGun& c) {
+    if (c.own) return buildOwnGun(c);
     int base = customBaseAllowed(c.base) ? c.base : GUN_BOB;
     GunInfo g = kGuns[base];
     float p = std::clamp(c.power, -1.0f, 1.0f), f = std::clamp(c.focus, -1.0f, 1.0f);
@@ -116,6 +174,11 @@ int pc(float f) { return int(std::round(f * 100)); }
 }  // namespace
 
 std::string encode(const CustomGun& g) {
+    if (g.own)  // x,name,pistol,damage,rate x10,pellets,spread x10,range,pierce,laser,blast x10,blast damage,ammo,r,g,b
+        return "x," + pct(g.name) + "," + (g.pistol ? "1" : "0") + "," + std::to_string(g.damage) + "," + std::to_string(int(std::lround(g.rate * 10))) + "," +
+               std::to_string(g.pellets) + "," + std::to_string(int(std::lround(g.spread * 10))) + "," + std::to_string(int(std::lround(g.range))) + "," +
+               (g.pierce ? "1" : "0") + "," + (g.laser ? "1" : "0") + "," + std::to_string(int(std::lround(g.blast * 10))) + "," +
+               std::to_string(g.blastDamage) + "," + std::to_string(g.ammo) + "," + rgb(g.color);
     return "g," + pct(g.name) + "," + std::to_string(g.base) + "," + std::to_string(pc(g.power)) + "," + std::to_string(pc(g.focus)) + "," + rgb(g.color);
 }
 std::string encode(const CustomSuit& s) {
@@ -126,6 +189,25 @@ std::string encode(const CustomSkin& s) { return "k," + pct(s.name) + "," + rgb(
 
 bool decode(const std::string& r, CustomGun& g) {
     auto v = split(r);
+    if (v.size() == 16 && v[0] == "x") {
+        g = CustomGun{};
+        g.own = true;
+        g.name = cleanName(unpct(v[1]), "Custom gun");
+        g.pistol = num(v[2]) != 0;
+        g.damage = std::clamp(num(v[3]), 1, 100);
+        g.rate = std::clamp(num(v[4]) / 10.0f, 0.5f, 14.0f);
+        g.pellets = std::clamp(num(v[5]), 1, 12);
+        g.spread = std::clamp(num(v[6]) / 10.0f, 0.0f, 15.0f);
+        g.range = float(std::clamp(num(v[7]), 8, 160));
+        g.pierce = num(v[8]) != 0;
+        g.laser = num(v[9]) != 0;
+        g.blast = std::clamp(num(v[10]) / 10.0f, 0.0f, 4.0f);
+        g.blastDamage = std::clamp(num(v[11]), 0, 80);
+        g.ammo = std::clamp(num(v[12]), 3, 300);
+        g.color = rgbAt(v, 13);
+        g.base = ownGunShape(g);
+        return true;
+    }
     if (v.size() != 8 || v[0] != "g") return false;
     g.name = cleanName(unpct(v[1]), "Custom gun");
     g.base = num(v[2]);

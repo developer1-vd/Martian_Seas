@@ -6994,6 +6994,174 @@ bool particleMaker(GunLook& look) {
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Gun maker > Its own gun: a real gun with its own numbers, made from no
+// built-in gun. What it really does is shown live: anything past the fair
+// budget is softened, the same way every machine in a game will soften it.
+// True when the gun was made (a Workshop gun, owned and in your hands).
+// ---------------------------------------------------------------------------
+bool ownGunMaker(Profile& prof, GunLook& look) {
+    CustomGun c;
+    c.own = true;
+    c.name = look.name;
+    c.color = {look.light[0], look.light[1], look.light[2]};
+    {   // start from the gun you already made with this name, if any
+        CustomGun was;
+        for (const std::string& id : {prof.weapon(), prof.secondary()})
+            if (const AddonItem* a = prof.addon(id))
+                if (decode(a->recipe, was) && was.own && was.name == look.name) c = was;
+    }
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    struct Slider { const char* name; float lo, hi; const char* l; const char* r; };
+    static const Slider kS[] = {
+        {"Damage a shot", 1, 100, "light", "heavy"},       {"Shots a second", 0.5f, 14, "slow", "fast"},
+        {"Pellets", 1, 12, "one", "a spray"},             {"Spread", 0, 15, "dead on", "wide"},
+        {"Range", 8, 160, "short", "far"},                {"Blast radius", 0, 4, "none", "big"},
+        {"Blast damage", 0, 80, "none", "heavy"},         {"Ammo in a crate", 3, 300, "few", "lots"},
+    };
+    auto valueOf = [&](int i) -> float {
+        switch (i) {
+            case 0: return float(c.damage); case 1: return c.rate; case 2: return float(c.pellets); case 3: return c.spread;
+            case 4: return c.range; case 5: return c.blast; case 6: return float(c.blastDamage); default: return float(c.ammo);
+        }
+    };
+    auto setValue = [&](int i, float v) {
+        switch (i) {
+            case 0: c.damage = int(std::lround(v)); break; case 1: c.rate = std::round(v * 10) / 10; break;
+            case 2: c.pellets = int(std::lround(v)); break; case 3: c.spread = std::round(v * 10) / 10; break;
+            case 4: c.range = std::round(v); break; case 5: c.blast = std::round(v * 10) / 10; break;
+            case 6: c.blastDamage = int(std::lround(v)); break; default: c.ammo = int(std::lround(v)); break;
+        }
+    };
+    int dragging = -1;
+    float viewYaw = -0.5f, flash = 0;
+    double lastShot = 0;
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        const float dt = GetFrameTime();
+        if (IsKeyPressed(KEY_ESCAPE)) return false;
+        const bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT), down = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        if (!down) dragging = -1;
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        const GunInfo g = buildGun(c);
+        // the preview fires at the gun's own rate
+        if (GetTime() - lastShot > std::max(0.08, double(g.cooldown))) flash = 1, lastShot = GetTime();
+        flash = std::max(0.0f, flash - dt * 8);
+        viewYaw += dt * 0.25f;
+        GunLook shown = look;
+        shown.gun = ownGunShape(c);
+        const float panelW = 760;
+        Rectangle box{panelW + 40, 150, RW() - panelW - 80, 430};
+        gunPreview(shown, nullptr, 0, viewYaw, box, flash);
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        rect(0, 0, panelW + 30, 1080, {8, 6, 12, 238});
+        rect(panelW + 30, 0, RW(), box.y - 6, {8, 6, 12, 238});
+        rect(panelW + 30, box.y + box.height + 6, RW(), 1080, {8, 6, 12, 238});
+        frame(box.x, box.y, box.width, box.height, {70, 60, 70, 255}, 1.5f);
+        gfx.text(tr("ITS OWN GUN"), 40, 40, 46, kGold, true);
+        gfx.text(tr("Set every number yourself. It is made from no other gun."), 44, 98, 21, kDim);
+        auto button = [&](const std::string& label, float x, float y, float w, bool on, float h = 44) {
+            bool hot = mouseIn(x, y, w, h);
+            rect(x, y, w, h, on ? Color{60, 46, 22, 255} : hot ? Color{40, 34, 46, 255} : Color{22, 18, 28, 255});
+            frame(x, y, w, h, on ? kGold : hot ? Color{140, 120, 90, 255} : Color{70, 60, 70, 255}, on ? 2 : 1.2f);
+            gfx.textCentered(label, x + w / 2, y + h / 2 - 11, fitSize(label, 20, w - 12, true), on ? kGold : kText, true);
+            return hot && pressed;
+        };
+        float y = 150;
+        if (button(tr("Main gun"), 40, y, 170, !c.pistol)) c.pistol = false;
+        if (button(tr("Pistol (secondary)"), 220, y, 250, c.pistol)) c.pistol = true;
+        if (button(c.laser ? tr("Beam: on") : tr("Beam: off"), 490, y, 120, c.laser)) c.laser = !c.laser;
+        if (button(c.pierce ? tr("Pierces: on") : tr("Pierces: off"), 620, y, 130, c.pierce)) c.pierce = !c.pierce;
+        y += 70;
+        for (int i = 0; i < 8; ++i) {
+            const Slider& sl = kS[i];
+            bool off = i == 6 && c.blast <= 0;
+            gfx.text(tr(sl.name), 40, y + 4, 21, off ? fade(kDim, 0.5f) : kDim, true);
+            float bx = 270, bw = panelW - 380;
+            rect(bx, y + 12, bw, 6, {255, 255, 255, 40});
+            if (mouseIn(bx - 10, y, bw + 20, 34) && pressed) dragging = i;
+            if (dragging == i) setValue(i, sl.lo + std::clamp((m.x - bx) / bw, 0.0f, 1.0f) * (sl.hi - sl.lo));
+            float v = valueOf(i);
+            DrawCircleV({(bx + bw * (v - sl.lo) / (sl.hi - sl.lo)) * K(), (y + 15) * K()}, 10 * K(), dragging == i ? kGold : kText);
+            gfx.text(tr(sl.l), bx, y + 24, 13, kDim);
+            gfx.text(tr(sl.r), bx + bw - gfx.textWidth(tr(sl.r), 13), y + 24, 13, kDim);
+            char buf[32];
+            if (i == 1 || i == 3 || i == 5) std::snprintf(buf, sizeof buf, "%.1f", v);
+            else std::snprintf(buf, sizeof buf, "%d", int(std::lround(v)));
+            std::string unit = i == 3 ? "\xC2\xB0" : i == 4 || i == 5 ? " m" : "";
+            gfx.text(buf + unit, bx + bw + 16, y + 4, 21, kText, true);
+            y += 56;
+        }
+        // what it really does
+        float shot = float(g.damage * g.pellets);
+        float perSec = (shot + g.blastDamage) / g.cooldown;
+        float strength = gunStrength(g) / gunBudget();
+        float ry = box.y + box.height + 24, rx = box.x;
+        gfx.text(tr("What it does in a game"), rx, ry, 24, kGold, true);
+        ry += 40;
+        auto line = [&](const std::string& a, const std::string& b, Color bc = kText) {
+            gfx.text(a, rx, ry, 21, kDim);
+            gfx.text(b, rx + 400, ry, 21, bc, true);
+            ry += 32;
+        };
+        char b1[64];
+        std::snprintf(b1, sizeof b1, "%d x %d", g.damage, g.pellets);
+        line(tr("Damage a shot"), g.pellets > 1 ? std::string(b1) : std::to_string(g.damage));
+        std::snprintf(b1, sizeof b1, "%.1f", 1.0f / g.cooldown);
+        line(tr("Shots a second"), b1);
+        line(tr("Damage a second"), std::to_string(int(std::lround(perSec))));
+        int shots = int(std::ceil(100.0f / std::max(1.0f, shot + g.blastDamage)));
+        std::snprintf(b1, sizeof b1, "%.2f s", (shots - 1) * g.cooldown);
+        line(tr("Takes down a full health bar"), trf("{0} shots, {1}", {std::to_string(shots), std::string(b1)}));
+        line(tr("Ammo in a crate"), std::to_string(g.ammo));
+        bool softened = g.damage < std::min(c.damage, 110 / std::max(1, c.pellets)) || g.ammo < c.ammo;
+        // the strength bar: the budget is the strongest gun in the shop
+        gfx.text(tr("Strength"), rx, ry + 4, 21, kDim);
+        float bw = 360;
+        rect(rx + 400, ry + 10, bw, 14, {255, 255, 255, 30});
+        rect(rx + 400, ry + 10, bw * std::min(1.0f, strength), 14, strength > 0.99f ? Color{255, 170, 60, 255} : Color{120, 220, 120, 255});
+        ry += 40;
+        if (softened)
+            gfx.text(tr("Past the fair limit: it was softened to fit (as strong as the strongest shop gun, no more)."), rx, ry,
+                     fitSize(tr("Past the fair limit: it was softened to fit (as strong as the strongest shop gun, no more)."), 19, box.width), Color{255, 170, 60, 255});
+        // make it
+        const int fee = 250;
+        std::string make = prof.unlimited() ? std::string(tr("Make it")) : trf("Make it ({0} MarsCoin)", {std::to_string(fee)});
+        if (button(make, 40, 1080 - 90, 330, true, 52)) {
+            if (prof.guest) { tell(tr("Log in to keep guns.")); }
+            else if (!prof.unlimited() && prof.coins() < fee) tell(trf("You need {0} more MarsCoin. Earn them by playing.", {std::to_string(fee - prof.coins())}));
+            else {
+                c.name = look.name;
+                c.base = ownGunShape(c);
+                std::string err, id = addWorkshopItem(c.pistol ? SHOP_SECONDARY : SHOP_WEAPON, encode(c), fee, err);
+                if (id.empty()) tell(err.empty() ? std::string(tr("Could not save it.")) : err);
+                else {
+                    if (!prof.unlimited()) prof.pending.spent += fee;
+                    prof.pending.owned.insert(id);
+                    (c.pistol ? prof.pending.secondary : prof.pending.weapon) = id;
+                    prof.save();
+                    look.gun = c.base;
+                    return true;
+                }
+            }
+        }
+        if (button(tr("Cancel"), 390, 1080 - 90, 200, false, 52)) return false;
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 24, true) + 50;
+            rect(RW() / 2 - w / 2, 1080 - 170, w, 50, {0, 0, 0, 225});
+            gfx.textCentered(note, RW() / 2, 1080 - 158, 24, kGold, true);
+        }
+        EndDrawing();
+    }
+    return false;
+}
+
 void controllerScreen();
 void gunMaker(Profile& prof, int slot) {
     GunLook g;
@@ -7009,10 +7177,10 @@ void gunMaker(Profile& prof, int slot) {
     double noteAt = -10;
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
     static const char* kA[] = {"Name", "For", "Import a model", "Make a model", "Model faces", "Remove the model", "Kitbash", "Sound", "Pitch",
-                               "Particles", "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
+                               "Its own gun", "Particles", "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
     static const char* kB[] = {"Body", "Barrel", "Stock", "Grip", "Sight", "Magazine", "Muzzle", "Extra",
                                "Body length", "Barrel length", "Size", "Glow", "Main colour", "Dark colour", "Light colour"};
-    const int nA = 16, nB = 15, total = nA + nB;
+    const int nA = 17, nB = 15, total = nA + nB;
     int sel = 0, colorIdx[3] = {-1, -1, -1};
     float viewYaw = -0.5f, playT = 0, flash = 0;
     int playing = -1;  // the animation shown in the preview
@@ -7135,7 +7303,7 @@ void gunMaker(Profile& prof, int slot) {
         }
         flash = std::max(0.0f, flash - dt * 8);
 
-        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 44, rhB = 44;
+        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 190, rhA = 42, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 560};
         gunPreview(g, clip, std::min(playT, clip ? clip->length : 0.0f), viewYaw, prevBox, flash);
@@ -7170,6 +7338,11 @@ void gunMaker(Profile& prof, int slot) {
             if (r == "Import a model") off = true;
 #endif
             int a = animOf(r);
+            if (r == "Its own gun") {
+                std::string label = tr("Make it a real gun (its own stats)");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 120, 110, 255}, true);
+                continue;
+            }
             if (r == "Kitbash") {
                 std::string label = tr("Kitbash: parts, pieces, other looks");
                 gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
@@ -7228,7 +7401,8 @@ void gunMaker(Profile& prof, int slot) {
         }
         // under the preview: what the selected row does
         {
-            std::string h = selName == "Kitbash" ? tr("Enter: add kit parts or pieces of your models, or take parts from your other looks.")
+            std::string h = selName == "Its own gun" ? tr("Enter: set its damage, fire rate, pellets, spread, range, blast and ammo yourself.")
+                          : selName == "Kitbash" ? tr("Enter: add kit parts or pieces of your models, or take parts from your other looks.")
                           : selName == "Particles" ? tr("Enter: muzzle, trail, hit and held particles, with a live firing range.")
                           : selName == "Import a model" ? tr("Drag a .glb or .obj file onto the window, or choose this to type where it is.")
                           : animOf(selName) >= 0 ? tr("Enter: keyframe it in the Animator. Move the gun, and the magazine out and in.")
@@ -7257,6 +7431,19 @@ void gunMaker(Profile& prof, int slot) {
             freshFrame();
         } else if (r == "Model faces" && !g.model.empty()) g.modelTurn = (g.modelTurn + 1) % 4;
         else if (r == "Remove the model") g.model.clear();
+        else if (r == "Its own gun") {
+            if (ownGunMaker(prof, g)) {
+                // keep the look too, so the new gun wears it
+                std::string recipe = encodeGunLook(g);
+                auto list = prof.gunLooks();
+                if (slot < int(list.size())) list[size_t(slot)] = recipe;
+                else if (int(list.size()) < kMaxGunLooks) list.push_back(recipe);
+                prof.setGunLooks(list);
+                tell(tr("Your gun is made and in your hands. It wears this look."));
+            }
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Kitbash") {
             int src = Menu::choose(tr("Kitbash"), {tr("Add a kit part to the model"), tr("Take from another gun look")});
             if (src == 0) {
@@ -7404,6 +7591,7 @@ void shopMenu(Profile& prof) {
         particleMaker(g);
     }
     if (const char* m = std::getenv("MARTIAN_SEAS_GUN_MAKER")) gunMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxGunLooks - 1));  // for screenshots
+    if (std::getenv("MARTIAN_SEAS_OWN_GUN")) { GunLook l; l.name = "Sun Breaker"; ownGunMaker(prof, l); }  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
         int k = std::atoi(m);
