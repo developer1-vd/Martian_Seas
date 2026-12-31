@@ -126,6 +126,17 @@ static constexpr bool BLACKHOLE = true;
 Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
 (as the downloads are) start the game either way.
 
+## Hacked copies (the tamper check)
+
+Every build fingerprints the game's code, and only versions the owner has
+signed run normally. Change the code (flipping `BLACKHOLE` doesn't count) and
+the game opens on a **HACKED COPY** screen. Only the owner, or an online
+account listed as a developer, tester or admin, can turn on **dev mode** from
+there, and even then a changed copy plays **bot matches only**, with nothing
+saved. GitHub Actions signs each push with the owner's key (the secret
+`MARTIAN_SEAS_SIGNING_KEY`). How it works, and what it can't stop:
+[cpp/protected/README.md](cpp/protected/README.md).
+
 ## Graphics
 
 - **Sharp at any size.** The 3D scene is drawn at up to twice the window's

@@ -31,6 +31,11 @@ jobs:
         with:
           version: 3.1.74
 
+      - name: Sign the code (the tamper check, cpp/protected/README.md)
+        env:
+          MARTIAN_SEAS_SIGNING_KEY: ${{ secrets.MARTIAN_SEAS_SIGNING_KEY }}
+        run: tools/sign-build.sh
+
       - name: Build the demo
         run: |
           emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release

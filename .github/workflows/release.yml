@@ -57,6 +57,12 @@ jobs:
           cache: true
           stripdown: true
 
+      - name: Sign the code (the tamper check, cpp/protected/README.md)
+        shell: bash
+        env:
+          MARTIAN_SEAS_SIGNING_KEY: ${{ secrets.MARTIAN_SEAS_SIGNING_KEY }}
+        run: tools/sign-build.sh
+
       - name: Configure
         shell: bash
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMARTIAN_SEAS_FORCE_GAME=ON ${{ matrix.cmake_args }}

@@ -71,3 +71,7 @@ Testing/
 cpp/martian_seas
 blackhole.gif
 build/
+
+# the owner's private signing key: never commit it
+SIGNING-KEY.pem
+*.pem

@@ -165,6 +165,21 @@ function(martian_seas_platform target display_name)
   endif()
 endfunction()
 
+# PROTECTED: the tamper check (cpp/protected/README.md). The code's fingerprint is
+# worked out again at every build, and the game is built with it.
+set(MS_GEN_DIR ${CMAKE_BINARY_DIR}/gen)
+add_custom_target(ms_fingerprint ALL
+  COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR} -DOUT=${MS_GEN_DIR}/ms_fingerprint.hpp -P ${CMAKE_SOURCE_DIR}/cmake/fingerprint.cmake
+  BYPRODUCTS ${MS_GEN_DIR}/ms_fingerprint.hpp
+  COMMENT "Fingerprint of the code"
+  VERBATIM)
+function(martian_seas_protect target)
+  target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/cpp/protected/integrity.cpp ${CMAKE_SOURCE_DIR}/cpp/protected/tweetnacl.c)
+  set_source_files_properties(${CMAKE_SOURCE_DIR}/cpp/protected/tweetnacl.c PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+  target_include_directories(${target} PRIVATE ${MS_GEN_DIR})
+  add_dependencies(${target} ms_fingerprint)
+endfunction()
+
 # The game code is shared; each renderer adds its own files.
 file(GLOB GAME_SOURCES ${CMAKE_SOURCE_DIR}/cpp/*.cpp)
 file(GLOB GL_SOURCES ${CMAKE_SOURCE_DIR}/cpp/gl/*.cpp)
@@ -190,6 +205,7 @@ else()
 endif()
 target_compile_definitions(martian_seas PRIVATE MARTIAN_SEAS_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
 martian_seas_platform(martian_seas "Martian Seas")
+martian_seas_protect(martian_seas)
 if(MSVC)
   target_compile_options(martian_seas PRIVATE /W3)
 else()
@@ -267,6 +283,7 @@ if(MARTIAN_SEAS_VULKAN)
     target_compile_definitions(martian_seas_vk PRIVATE MARTIAN_SEAS_VULKAN MARTIAN_SEAS_SOURCE_ASSETS="${CMAKE_SOURCE_DIR}/assets")
     target_link_libraries(martian_seas_vk PRIVATE Vulkan::Vulkan glfw)
     martian_seas_platform(martian_seas_vk "Martian Seas (Vulkan)")
+    martian_seas_protect(martian_seas_vk)
     if(MSVC)
       target_compile_options(martian_seas_vk PRIVATE /W3)
     else()

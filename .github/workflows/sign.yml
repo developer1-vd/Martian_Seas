@@ -1,0 +1,42 @@
+# PROTECTED - part of the game's tamper check (see cpp/protected/README.md).
+#
+# Signs the fingerprint of every pushed version of the code with the owner's key
+# (the secret MARTIAN_SEAS_SIGNING_KEY) and commits it to
+# cpp/protected/signatures.txt, so the code in the repository runs as genuine.
+# Without the secret (in a fork, say) nothing is signed.
+name: Sign the code
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign this code's fingerprint
+        env:
+          MARTIAN_SEAS_SIGNING_KEY: ${{ secrets.MARTIAN_SEAS_SIGNING_KEY }}
+        run: tools/sign-build.sh
+
+      - name: Keep the signature
+        run: |
+          if git diff --quiet -- cpp/protected/signatures.txt; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cpp/protected/signatures.txt
+          git commit -m "Sign the code's fingerprint"
+          for i in 1 2 3 4; do
+            git pull --rebase origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep $((i * 5))
+          done
+          exit 1

@@ -51,6 +51,7 @@ static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "world.hpp"
 #include "shop.hpp"
 #include "pad.hpp"
+#include "protected/integrity.hpp"
 
 // Every screen reads keys through these, so a controller works them too (pad.hpp).
 #define IsKeyPressed msKeyPressed
@@ -366,6 +367,12 @@ constexpr bool kWebDemo = true;  // the browser demo on the GitHub Pages site
 #else
 constexpr bool kWebDemo = false;
 #endif
+
+// The tamper check (cpp/protected): a modified copy of the game runs only in dev
+// mode, turned on by the owner, a developer, a tester or an admin, and then plays
+// bot matches only, with nothing saved.
+bool gModified = false;
+bool gDevMode = false;
 
 #if defined(__EMSCRIPTEN__)
 // In a browser the game hands control back once a frame, so the page can show it.
@@ -828,7 +835,7 @@ struct Profile {
     int hidden() const { return int(std::max(0L, pending.hidden >= 0 ? pending.hidden : wallet.hidden)) & kAllSuitParts; }
 
     void save() {
-        if (guest) { pending = Stats(); return; }
+        if (guest || gModified) { pending = Stats(); return; }  // a modified copy keeps nothing
         if (onlineAcct) {  // sent in the background
             if (walletReady()) addStatsTo(wallet, pending);
             online.queueStats(pending);
@@ -2221,6 +2228,14 @@ void paradoxScreen(const World& w, int myId, const Camera3D& cam, float time) {
     }
 }
 
+// The corner tag of a modified copy, on every frame of a match.
+void modifiedTag() {
+    std::string s = tr("MODIFIED COPY - DEV MODE - BOTS ONLY");
+    float w = gfx.textFaceWidth(Gfx::FACE_COND_BOLD, s, 18, 0.08f) + 24;
+    rect(RW() / 2 - w / 2, 1080 - 34, w, 28, {10, 8, 10, 200});
+    gfx.textFace(Gfx::FACE_COND_BOLD, s, RW() / 2 - w / 2 + 12, 1080 - 30, 18, {236, 92, 46, 255}, 0.08f);
+}
+
 // ---------------------------------------------------------------------------
 // Drawing a frame of the surface game
 // ---------------------------------------------------------------------------
@@ -2249,6 +2264,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     static bool photo = std::getenv("MARTIAN_SEAS_NOHUD") != nullptr;  // photo mode: F2 hides the HUD
     if (!gSocial.typing && IsKeyPressed(KEY_F2)) photo = !photo;
     if (photo) {
+        if (gModified) modifiedTag();
         EndDrawing();
         return;
     }
@@ -2276,6 +2292,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     hud.fullMap(w, sv, viewId, yaw);
     fpsCorner();
     if (me.hurt > 0) rect(0, 0, RW(), 1080, {200, 0, 0, (unsigned char)(me.hurt * 200)});
+    if (gModified) modifiedTag();
     EndDrawing();
 }
 
@@ -2419,6 +2436,7 @@ bool pickWhere(Where& out, const Profile& prof) {
 
 Rules gNextRules;  // the next battle's custom mode (the Mode maker), used once
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
+    if (gModified && (port >= 0 || mode == Mode::Explore)) return Next::Menu;  // a modified copy: bot matches only
     gWheel.prof = &prof;
     loadingFrame(mode != Mode::Explore ? tr("Building the arena...") : where.globe.mars() ? tr("Landing on Mars...")
                                                                                   : trf("Landing on {0}...", {where.globe.name}));
@@ -2903,6 +2921,7 @@ Next joinMenu(Profile& prof, std::string& host, std::string& portStr) {
 }
 
 Next runJoin(const std::string& host, int port, Profile& prof) {
+    if (gModified) return Next::Menu;  // a modified copy: bot matches only
     gWheel.prof = &prof;
     loadingFrame(trf("Connecting to {0} ...", {host + ":" + std::to_string(port)}));
     std::string err;
@@ -3111,6 +3130,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
 // Explore Space
 // ---------------------------------------------------------------------------
 Next runSpace(Profile& prof, bool fresh = false) {
+    if (gModified) return Next::Menu;  // a modified copy: bot matches only
     loadingFrame(tr("Generating the solar system..."));
     if (fresh || gTrip.seed == 0) {
         gTrip = Trip{};
@@ -3571,7 +3591,7 @@ void sendQueuedCrashReports(Profile& prof) {
 }
 
 void dailyReward(Profile& prof) {
-    if (prof.guest) return;
+    if (prof.guest || gModified) return;
     struct Refund {  // after the reward: the old emotes paid back
         Profile& p;
         ~Refund() {
@@ -9302,6 +9322,75 @@ bool customModesMenu(Rules& out, bool& host) {
     return false;
 }
 
+// PROTECTED: shown when the code doesn't match any version the owner signed.
+// Returns true once dev mode is on, false to quit.
+bool modifiedScreen(Profile& prof) {
+    EnableCursor();
+    freshFrame();
+    gBack->start = true;  // the backdrop without its logo
+    struct Restore { ~Restore() { gBack->start = false; } } restore;
+    const double t0 = GetTime();
+    std::string note;
+    double noteAt = -10;
+    auto role = [&] { return prof.onlineAcct && !prof.guest ? integrity::devRole(prof.online.username(), prof.ownerAccount) : std::string(); };
+    while (!closing()) {
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_Q) || pad::pressed(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)) return false;
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || pad::pressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN) ||
+            (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && mouseIn(112, 836, 560, 60))) {
+            if (role().empty()) {  // log in (again) with an account that may
+                if (!prof.guest) prof.becomeGuest();
+                welcome(prof);
+                freshFrame();
+            }
+            if (!role().empty()) {
+                gDevMode = true;
+                return true;
+            }
+            note = prof.guest ? tr("Dev mode needs an online account.")
+                              : prof.onlineAcct ? trf("{0} can't turn on dev mode.", {prof.online.username()})
+                                                : tr("Dev mode needs an online account: a local account can be made by anyone.");
+            noteAt = GetTime();
+        }
+        float t = float(GetTime() - t0), a = ui::ease(t / 0.5f);
+        gBack->draw();
+        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), {6, 4, 6, 228});
+        float W = RW();
+        const Color bone{241, 236, 226, 255}, rust{236, 92, 46, 255}, ash{146, 140, 146, 255};
+        // hazard stripes along the top
+        for (float x = -60 + std::fmod(t * 30, 60.0f); x < W + 60; x += 60) {  // slanted bars, two triangles each
+            Vector2 p0{x * K(), 0}, p1{(x + 26) * K(), 0}, p2{(x - 26) * K(), 26 * K()}, p3{x * K(), 26 * K()};
+            DrawTriangle(p0, p2, p3, fade(rust, a));
+            DrawTriangle(p0, p3, p1, fade(rust, a));
+        }
+        const float L = 112;
+        gfx.textFace(Gfx::FACE_COND_BOLD, tr("TAMPER CHECK FAILED"), L + 4, 150, 26, fade(rust, a), 0.16f);
+        gfx.textFace(Gfx::FACE_DISPLAY, tr("HACKED COPY"), L, 190 - (1 - a) * 20, 190, fade(bone, a), 0.01f);
+        float y = 450;
+        for (const char* line : {"This copy of Martian Seas has been changed. Its code doesn't match any version",
+                                 "the owner signed, so it won't run.",
+                                 "",
+                                 "The owner, developers, testers and admins can turn on dev mode to test it.",
+                                 "Even then a changed copy plays bot matches only, and nothing is saved."}) {
+            if (*line) gfx.textFace(Gfx::FACE_COND, tr(line), L, y, 34, fade(bone, a * 0.92f));
+            y += 46;
+        }
+        gfx.text(trf("Fingerprint {0}", {integrity::shortFingerprint()}), L, y + 16, 20, fade(ash, a));
+        // the two choices
+        bool hover = mouseIn(L, 836, 560, 60);
+        rect(L, 836, 560, 60, fade(hover ? Color{255, 255, 255, 255} : bone, a));
+        rect(L, 836, 6, 60, fade(rust, a));
+        gfx.textFace(Gfx::FACE_COND_BOLD, pad::active() ? pad::name(GAMEPAD_BUTTON_RIGHT_FACE_DOWN) : std::string("ENTER"), L + 26, 850, 28,
+                     fade(rust, a), 0.06f);
+        gfx.textFace(Gfx::FACE_COND_BOLD, tr("Turn on dev mode"), L + 130, 848, 32, fade(Color{14, 12, 16, 255}, a));
+        gfx.textFace(Gfx::FACE_COND_BOLD, pad::active() ? pad::name(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT) : std::string("ESC"), L + 600, 850, 28,
+                     fade(bone, a), 0.06f);
+        gfx.textFace(Gfx::FACE_COND, tr("Quit"), L + 680, 848, 32, fade(ash, a));
+        if (GetTime() - noteAt < 5) gfx.textFace(Gfx::FACE_COND, note, L, 920, 28, rust);
+        EndDrawing();
+    }
+    return false;
+}
+
 Start startScreen(const Profile& prof, int& sel) {
     std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
         {tr("BATTLE THE BOTS"),
@@ -9330,6 +9419,13 @@ Start startScreen(const Profile& prof, int& sel) {
     if (kWebDemo) {  // the browser demo: no multiplayer, and the tab is closed instead of quitting
         rows.erase(rows.begin() + 1);
         rows.back().second.pop_back();
+    }
+    if (gModified) {  // a modified copy in dev mode: bot matches, and nothing online
+        for (auto& row : rows)
+            row.second.erase(std::remove_if(row.second.begin(), row.second.end(), [](const StartTile& t) {
+                return t.act == Start::Host || t.act == Start::Join || t.act == Start::Mars || t.act == Start::Space || t.act == Start::Shop;
+            }), row.second.end());
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const auto& row) { return row.second.empty(); }), rows.end());
     }
     // flatten for selection
     std::vector<std::pair<int, int>> idx;
@@ -9461,7 +9557,9 @@ Start startScreen(const Profile& prof, int& sel) {
 #else
         std::string ver = std::string("v") + kGameVersion;
 #endif
-        gfx.textFace(Gfx::FACE_COND, ver, W - 112 - gfx.textFaceWidth(Gfx::FACE_COND, ver, 22, 0.06f), 1080 - 60, 22, {130, 124, 130, 255}, 0.06f);
+        if (gModified) ver = tr("MODIFIED COPY - DEV MODE - BOTS ONLY");
+        gfx.textFace(Gfx::FACE_COND, ver, W - 112 - gfx.textFaceWidth(Gfx::FACE_COND, ver, 22, 0.06f), 1080 - 60, 22,
+                     gModified ? Color{236, 92, 46, 255} : Color{130, 124, 130, 255}, 0.06f);
         EndDrawing();
         if (clicked) return clickedAct;
     }
@@ -9516,6 +9614,8 @@ int runGame(const std::string& ownerAccount) {
             if (takeCrashReport(crash)) crashReportScreen(prof, crash);
             sendQueuedCrashReports(prof);
         }
+        gModified = !integrity::genuine();
+        if (gModified && !modifiedScreen(prof)) gQuit = true;
         std::string host = "127.0.0.1";
         std::string portStr = std::to_string(kDefaultPort);
         const std::vector<std::string> modes = {modeName(Mode::FFA), modeName(Mode::TDM), modeName(Mode::LMS), modeName(Mode::GunGame),
@@ -9530,7 +9630,7 @@ int runGame(const std::string& ownerAccount) {
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
             // For testing: MARTIAN_SEAS_START=mars|space|ffa|host|moon|rocky|ice|lava|ocean jumps straight in.
-            if (const char* st = std::getenv("MARTIAN_SEAS_START")) {
+            if (const char* st = std::getenv("MARTIAN_SEAS_START"); st && !gQuit) {
                 std::string a = st;
                 Where wh = randomWhere();
                 if (std::getenv("MARTIAN_SEAS_SEED")) wh = Where{};  // Jezero, for repeatable screenshots
@@ -9596,6 +9696,7 @@ int runGame(const std::string& ownerAccount) {
                         Rules r;
                         bool host = false;
                         if (!customModesMenu(r, host)) break;
+                        if (gModified) host = false;  // a modified copy: bot matches only
                         if (host && prof.guest) {
                             std::string n = prof.name;
                             if (!Menu::ask(tr("Your name in this game"), n)) break;

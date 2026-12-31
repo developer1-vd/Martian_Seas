@@ -1,0 +1,6 @@
+# The tamper check: every change needs the owner's review (with branch protection on).
+/cpp/protected/ @developer1-vd
+/cmake/fingerprint.cmake @developer1-vd
+/tools/sign-build.sh @developer1-vd
+/.github/workflows/sign.yml @developer1-vd
+/.github/CODEOWNERS @developer1-vd
