@@ -586,10 +586,67 @@ void World::setupPlayers(const std::string& humanName, bool ownerHere) {
     newMatch();
 }
 
+bool rulesGunAllowed(int gun) { return gun >= 0 && gun < GUN_COUNT && gun != GUN_OWNER; }
+
+std::string encodeRules(const Rules& r) {
+    std::string n;
+    for (char ch : r.name) n += ch == ',' || ch == '\n' || ch == '\r' ? ' ' : ch;
+    return "M1," + n + "," + std::to_string(r.base) + "," + std::to_string(r.target) + "," + std::to_string(r.lives) + "," +
+           std::to_string(r.minutes) + "," + std::to_string(r.gravity) + "," + std::to_string(r.damage) + "," + std::to_string(r.weapons) + "," +
+           std::to_string(r.gun) + "," + (r.grenades ? "1" : "0") + "," + (r.regen ? "1" : "0") + "," + std::to_string(r.paradox) + "," +
+           std::to_string(r.doom);
+}
+
+bool decodeRules(const std::string& s, Rules& r) {
+    r = Rules{};
+    std::vector<std::string> v;
+    std::string cur;
+    for (char ch : s) { if (ch == ',') v.push_back(cur), cur.clear(); else cur += ch; }
+    v.push_back(cur);
+    if (v.size() != 14 || v[0] != "M1") return false;
+    auto num = [&](size_t i, int lo, int hi) { return std::clamp(std::atoi(v[i].c_str()), lo, hi); };
+    Rules o;
+    o.name = v[1].substr(0, 32);
+    for (char& ch : o.name) if (static_cast<unsigned char>(ch) < 32) ch = ' ';
+    if (o.name.empty()) return false;
+    o.base = num(2, 0, int(Mode::Hill));
+    if (o.base == int(Mode::Explore)) o.base = int(Mode::FFA);
+    o.target = num(3, 0, 300);
+    o.lives = num(4, 0, 20);
+    o.minutes = num(5, 0, 30);
+    o.gravity = num(6, 20, 250);
+    o.damage = num(7, 25, 400);
+    o.weapons = num(8, 0, WEAPONS_COUNT - 1);
+    o.gun = num(9, 0, GUN_COUNT - 1);
+    if (!rulesGunAllowed(o.gun)) o.gun = GUN_REGOLITH;
+    o.grenades = v[10] != "0";
+    o.regen = v[11] != "0";
+    o.paradox = num(12, -1, 2);
+    o.doom = num(13, -1, 2);
+    r = o;
+    return true;
+}
+
+int World::target(int i) const {
+    if (rules.on()) {
+        if (i == 2 && rules.lives > 0) return rules.lives;
+        if (i < 2 && rules.target > 0) return rules.target;
+    }
+    return kTarget[std::clamp(i, 0, 2)];
+}
+
+void World::applyRules() {
+    if (!rules.on()) return;
+    gravity = globe.gravity() * rules.gravity / 100.0f;
+    jump = kJump * std::pow(gravity / kGravity, 0.35f);
+    if (rules.doom >= 0) doomRate = rules.doom;
+    if (rules.paradox >= 0) paradoxRate = rules.paradox;
+}
+
 void World::newMatch() {
     rng_ = Rng(uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ seed);
     teamScore[0] = teamScore[1] = 0;
-    timeLeft = mode == Mode::LMS ? 360 : 300;
+    timeLeft = rules.on() && rules.minutes > 0 ? rules.minutes * 60.0f : mode == Mode::LMS ? 360 : 300;
     overTimer = 0;
     winner.clear();
     winnerId = winnerTeam = -1;
@@ -611,7 +668,7 @@ void World::newMatch() {
         p.hillTime = 0;
         p.streak = p.bobStreak = 0;
         p.kills = p.deaths = 0;
-        p.lives = kTarget[2];
+        p.lives = target(2);
         p.alive = false;
         p.killedBy = -1;
         spawn(p);
@@ -696,7 +753,7 @@ void World::spawn(Player& p) {
     p.respawn = 0;
     p.hurt = p.flash = 0;
     p.shield = 1.5f;  // a moment of spawn protection
-    p.grenades = kStartGrenades;
+    p.grenades = rules.on() && !rules.grenades ? 0 : kStartGrenades;
     p.meleeT = p.meleeCool = p.throwCool = 0;
     p.emote = 0;
     p.emoteT = 0;
@@ -755,6 +812,13 @@ void World::armPlayer(Player& p) {
     for (int g = 0; g < GUN_SLOTS; ++g) p.ammo[g] = 0;
     if (mode == Mode::GunGame) {  // only the gun your place on the ladder gives you, and it never runs out
         int g = kGunLadder[std::clamp(p.level, 0, kGunLadderSize - 1)];
+        p.ammo[g] = -1;
+        p.gun = g;
+        return;
+    }
+    if (rules.on() && rules.weapons != WEAPONS_CRATES) {  // a custom mode: everyone has the same
+        if (rules.weapons == WEAPONS_FISTS) { p.gun = GUN_BOB; return; }  // no gun: fists and grenades
+        int g = rules.weapons == WEAPONS_ONE && rulesGunAllowed(rules.gun) ? rules.gun : GUN_BOB;
         p.ammo[g] = -1;
         p.gun = g;
         return;
@@ -873,6 +937,7 @@ void World::damage(Player& v, int amount, Player& p, int gun) {
     if (!v.alive || !enemies(p, v)) return;
     p.hitMark = 0.15f;
     if (v.shield > 0) return;
+    if (rules.on() && rules.damage != 100) amount = std::max(1, int(std::lround(amount * rules.damage / 100.0f)));
     v.hp -= amount;
     v.hurt = 0.35f;
     if (!v.human && v.enemy < 0) { v.enemy = p.id; v.think = 0; v.react = 0.25f; }
@@ -1229,7 +1294,7 @@ void World::checkWin() {
     if (mode == Mode::Explore || mode == Mode::Survival || over()) return;
     bool done = false;
     if (mode == Mode::FFA) {
-        for (auto& p : players) if (p.kills >= kTarget[0]) done = true;
+        for (auto& p : players) if (p.kills >= target(0)) done = true;
         if (done || timeLeft <= 0) {
             const Player* best = &players[0];
             for (auto& p : players) if (p.kills > best->kills) best = &p;
@@ -1238,7 +1303,7 @@ void World::checkWin() {
             done = true;
         }
     } else if (mode == Mode::TDM) {
-        if (teamScore[0] >= kTarget[1] || teamScore[1] >= kTarget[1] || timeLeft <= 0) {
+        if (teamScore[0] >= target(1) || teamScore[1] >= target(1) || timeLeft <= 0) {
             done = true;
             if (teamScore[0] == teamScore[1]) winner = tr("It's a draw!");
             else {
@@ -1257,7 +1322,7 @@ void World::checkWin() {
     } else if (mode == Mode::Hill) {
         const Player* best = &players[0];
         for (auto& p : players) if (p.hillTime > best->hillTime) best = &p;
-        if (best->hillTime >= kHillTarget || timeLeft <= 0) {
+        if (best->hillTime >= hillTarget() || timeLeft <= 0) {
             done = true;
             winner = trf("{0} is King of the Hill!", {best->name});
             winnerId = best->id;
@@ -1688,7 +1753,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
         }
         if (in.inspect && !in.fire && p.vehicle < 0) p.gunAnim = GA_INSPECT, p.gunAnimT = 0;
         if (p.gunAnim >= 0 && (p.gunAnimT += dt) > 10) p.gunAnim = -1;
-        if (p.hp < 100 && p.hp > 0) {  // health comes back slowly
+        if (p.hp < 100 && p.hp > 0 && !(rules.on() && !rules.regen)) {  // health comes back slowly
             p.regenT += dt;
             while (p.regenT >= kRegenEvery && p.hp < 100) { p.regenT -= kRegenEvery; p.hp++; }
         } else {
@@ -1733,7 +1798,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
         }
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
         if (in.melee && p.meleeCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) melee(p);
-        if (in.grenade && p.grenades > 0 && p.throwCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) throwGrenade(p);
+        if (in.grenade && p.grenades > 0 && p.throwCool <= 0 && p.vehicle < 0 && mode != Mode::Explore && !(rules.on() && !rules.grenades)) throwGrenade(p);
 
         for (auto& pk : pickups) {
             if (pk.timer > 0 || std::hypot(pk.x - p.x, pk.y - p.y) > 0.7f || p.z > terrain(pk.x, pk.y) + 0.9f) continue;
@@ -1744,6 +1809,7 @@ void World::step(float dt, std::vector<Input>& inputs) {
                 pk.timer = 15;
             } else {
                 if (mode == Mode::GunGame) continue;  // only the ladder's guns
+                if (rules.on() && rules.weapons != WEAPONS_CRATES) continue;  // a custom mode's weapons only
                 bool fresh = !p.has(pk.gun);
                 p.ammo[pk.gun] = std::max(0, p.ammo[pk.gun]) + kGuns[pk.gun].ammo;
                 p.gunAnim = GA_RELOAD, p.gunAnimT = 0;

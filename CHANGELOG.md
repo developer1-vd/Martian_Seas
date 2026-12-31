@@ -5,6 +5,14 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Custom modes.** A new Custom modes tile on the start screen. The Mode
+maker builds a mode from rules: what it is based on (teams, lives, Gun
+Game, King of the Hill or free for all), the score to win, lives, the time
+limit, gravity, damage, weapons (crates, one gun for everyone, Bob Gun
+only, or fists and grenades), grenades, health coming back, time paradoxes
+and the doomsday rocket. Modes are named and saved on this computer; play
+one against bots or host it, and everyone who joins plays by its rules.
+
 **Guns of their own.** Gun maker > Its own gun makes a real gun from no
 built-in gun: set damage, shots a second, pellets, spread, range, blast,
 whether it is a beam or pierces, and ammo. It may be as strong as the

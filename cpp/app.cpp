@@ -1359,10 +1359,10 @@ struct Hud {
         if (w.mode == Mode::FFA) {
             const Player* lead = &w.players[0];
             for (auto& p : w.players) if (p.kills > lead->kills) lead = &p;
-            s = trf("Leader {0}  {1}/{2}", {lead->name, std::to_string(lead->kills), std::to_string(World::kTarget[0])});
+            s = trf("Leader {0}  {1}/{2}", {lead->name, std::to_string(lead->kills), std::to_string(w.target(0))});
         } else if (w.mode == Mode::TDM) {
             s = trf("Ares {0} - {1} Olympus   (to {2}, you are {3})", {std::to_string(w.teamScore[0]), std::to_string(w.teamScore[1]),
-                                                                       std::to_string(World::kTarget[1]), me.team == 0 ? "Ares" : "Olympus"});
+                                                                       std::to_string(w.target(1)), me.team == 0 ? "Ares" : "Olympus"});
         } else if (w.mode == Mode::GunGame) {
             const Player* lead = &w.players[0];
             for (auto& p : w.players) if (p.level > lead->level) lead = &p;
@@ -1372,7 +1372,7 @@ struct Hud {
             const Player* lead = &w.players[0];
             for (auto& p : w.players) if (p.hillTime > lead->hillTime) lead = &p;
             s = trf("Hill: you {0}s   Leader {1} {2}s / {3}s", {std::to_string(int(me.hillTime)), lead->name, std::to_string(int(lead->hillTime)),
-                                                                std::to_string(int(World::kHillTarget))});
+                                                                std::to_string(int(w.hillTarget()))});
         } else if (w.mode == Mode::Survival) {
             const Invader& iv = w.invader();
             std::string wv = trf("Wave {0}/{1}", {std::to_string(w.wave + 1), std::to_string(kWaves)});
@@ -1389,7 +1389,7 @@ struct Hud {
             for (auto& p : w.players) standing += (p.alive || p.lives > 0);
             s = trf("Standing {0}", {std::to_string(standing)});
         }
-        std::string head = std::string(modeName(w.mode)) + (w.globe.mars() ? "" : " - " + w.globe.name) + "   |   " + s;
+        std::string head = (w.rules.on() ? w.rules.name : std::string(modeName(w.mode))) + (w.globe.mars() ? "" : " - " + w.globe.name) + "   |   " + s;
         float tw = gfx.textWidth(head, 22, true);
         slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
         gfx.textCentered(head, RW() / 2, 89, 22, kText, true);
@@ -2236,6 +2236,7 @@ bool pickWhere(Where& out, const Profile& prof) {
     }
 }
 
+Rules gNextRules;  // the next battle's custom mode (the Mode maker), used once
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
     gWheel.prof = &prof;
     loadingFrame(mode != Mode::Explore ? tr("Building the arena...") : where.globe.mars() ? tr("Landing on Mars...")
@@ -2251,6 +2252,12 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     }
     w.doomRate = settings.doom;
     w.paradoxRate = settings.paradox;
+    if (mode != Mode::Explore && mode != Mode::Survival && gNextRules.on()) {  // a custom mode
+        w.rules = gNextRules;
+        w.applyRules();
+        w.addFeed(trf("Custom mode: {0}", {w.rules.name}), 8);
+    }
+    gNextRules = Rules{};
     w.setupPlayers(prof.name, (prof.isOwner() || prof.testMode()) && mode != Mode::Explore);
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
@@ -2426,6 +2433,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             r.conn.out += "HELLO " + std::to_string(id) + " " + std::to_string(w.seed) + " " + std::to_string(int(w.mode)) + " " +
                                           std::to_string(w.site) + " " + std::to_string(w.lat) + " " + std::to_string(w.lon) + " " +
                                           std::to_string(w.globe.style) + " " + std::to_string(w.globe.seed) + " " + w.globe.name + "\n";
+                            if (w.rules.on()) r.conn.out += "RULES " + encodeRules(w.rules) + "\n";  // a custom mode
                         } else if (line.rfind("IN ", 0) == 0) {
                             std::istringstream is(line.substr(3));
                             int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0, upg = 0;
@@ -2800,6 +2808,14 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         std::string line;
         while (netLine(conn, line)) {
             if (line == "E") { w.applySnapshot(pending); pending.clear(); haveSnap = true; }
+            else if (line.rfind("RULES ", 0) == 0) {  // the host's custom mode
+                Rules r;
+                if (decodeRules(line.substr(6), r) && int(w.mode) == r.base) {
+                    w.rules = r;
+                    w.applyRules();
+                    w.addFeed(trf("Custom mode: {0}", {r.name}), 8);
+                }
+            }
             else if (line.rfind("CHAT ", 0) == 0 || line.rfind("VOX ", 0) == 0) {
                 bool isChat = line[0] == 'C';
                 size_t a = isChat ? 5 : 4, b = line.find(' ', a);
@@ -8962,13 +8978,142 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, GunGame, Hill, Survival, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
+enum class Start { FFA, TDM, LMS, GunGame, Hill, Survival, Custom, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
 
 struct StartTile {
     std::string title, sub;
     Start act;
     Color accent;
 };
+
+// ---------------------------------------------------------------------------
+// Custom modes: the Mode maker. A mode is a built-in battle mode with its
+// rules changed, named and kept on this computer (modes.txt in the data folder).
+// ---------------------------------------------------------------------------
+std::string modesFile() { return dataDir() + "/modes.txt"; }
+std::vector<Rules> loadModes() {
+    std::vector<Rules> v;
+    std::ifstream f(modesFile());
+    std::string line;
+    while (std::getline(f, line) && v.size() < 40) {
+        Rules r;
+        if (decodeRules(line, r)) v.push_back(r);
+    }
+    return v;
+}
+void saveModes(const std::vector<Rules>& v) {
+    std::ofstream f(modesFile(), std::ios::trunc);
+    for (const Rules& r : v) f << encodeRules(r) << "\n";
+}
+
+// Edits r; true when saved.
+bool modeMaker(Rules& r) {
+    Rules e = r;
+    if (e.name.empty()) e.name = tr("My mode");
+    const Mode bases[] = {Mode::FFA, Mode::TDM, Mode::LMS, Mode::GunGame, Mode::Hill};
+    static const int targets[] = {0, 5, 10, 15, 20, 30, 50, 75, 100};
+    static const int hillSecs[] = {0, 20, 30, 45, 60, 90, 120, 180};
+    static const int livesV[] = {0, 1, 2, 3, 5, 10};
+    static const int minutesV[] = {0, 2, 3, 5, 8, 10, 15, 20, 30};
+    static const int pcts[] = {25, 50, 75, 100, 150, 200};
+    static const int grav[] = {20, 40, 60, 80, 100, 130, 160, 200};
+    auto nextIn = [](int v, const int* list, int n) {
+        for (int i = 0; i < n; ++i) if (list[i] > v) return list[i];
+        return list[0];
+    };
+    std::vector<int> guns;
+    for (int g = 0; g < GUN_COUNT; ++g) if (rulesGunAllowed(g)) guns.push_back(g);
+    const char* weaponNames[] = {"crates as usual", "everyone has one gun", "Bob Gun only", "fists and grenades"};
+    const char* rate[] = {"never", "sometimes", "often"};
+    int sel = 0;
+    while (!closing()) {
+        Mode m = Mode(e.base);
+        bool hill = m == Mode::Hill, lms = m == Mode::LMS, gg = m == Mode::GunGame;
+        std::string tgt = e.target == 0 ? std::string(tr("the mode's own")) : hill ? std::to_string(e.target) + " s" : std::to_string(e.target);
+        std::vector<std::string> items = {
+            opt("Name", e.name),
+            opt("Based on", modeName(m)),
+            opt(hill ? "Seconds on the hill to win" : m == Mode::TDM ? "Team knockouts to win" : "Knockouts to win", gg ? std::string(tr("every gun")) : tgt),
+            opt("Lives", !lms ? std::string(tr("only in Last Man Standing")) : e.lives == 0 ? std::string("3") : std::to_string(e.lives)),
+            opt("Time limit", e.minutes == 0 ? std::string(tr("the mode's own")) : trf("{0} min", {std::to_string(e.minutes)})),
+            opt("Gravity", std::to_string(e.gravity) + "%"),
+            opt("Damage", std::to_string(e.damage) + "%"),
+            opt("Weapons", gg ? std::string(tr("the gun ladder")) : std::string(tr(weaponNames[e.weapons]))),
+            opt("The gun", e.weapons == WEAPONS_ONE ? std::string(tr(kGuns[e.gun].name)) : std::string("-")),
+            opt("Grenades", onOff(e.grenades)),
+            opt("Health comes back", onOff(e.regen)),
+            opt("Time paradoxes", e.paradox < 0 ? std::string(tr("as in Settings")) : std::string(tr(rate[e.paradox]))),
+            opt("Doomsday rocket", e.doom < 0 ? std::string(tr("as in Settings")) : std::string(tr(rate[e.doom]))),
+            tr("Save"),
+            tr("Cancel"),
+        };
+        int c = Menu::choose(tr("Mode maker"), items, sel);
+        if (c < 0 || c == 14) return false;
+        sel = c;
+        switch (c) {
+            case 0: { std::string n = e.name; if (Menu::ask(tr("Name"), n, false, 32)) { n = sanitizeName(n); if (!n.empty() && nameAllowed(n)) e.name = n; } break; }
+            case 1: { int i = 0; while (i < 5 && int(bases[i]) != e.base) ++i; e.base = int(bases[(i + 1) % 5]); e.target = 0; break; }
+            case 2: e.target = hill ? nextIn(e.target, hillSecs, 8) : nextIn(e.target, targets, 9); break;
+            case 3: e.lives = nextIn(e.lives, livesV, 6); break;
+            case 4: e.minutes = nextIn(e.minutes, minutesV, 9); break;
+            case 5: e.gravity = nextIn(e.gravity, grav, 8); break;
+            case 6: e.damage = nextIn(e.damage, pcts, 6); break;
+            case 7: e.weapons = (e.weapons + 1) % WEAPONS_COUNT; break;
+            case 8: {
+                if (e.weapons != WEAPONS_ONE) e.weapons = WEAPONS_ONE;
+                std::vector<std::string> names;
+                int cur = 0;
+                for (size_t i = 0; i < guns.size(); ++i) { names.push_back(tr(kGuns[guns[i]].name)); if (guns[i] == e.gun) cur = int(i); }
+                int g = Menu::choose(tr("The gun everyone has"), names, cur);
+                if (g >= 0) e.gun = guns[size_t(g)];
+                break;
+            }
+            case 9: e.grenades = !e.grenades; break;
+            case 10: e.regen = !e.regen; break;
+            case 11: e.paradox = e.paradox >= 2 ? -1 : e.paradox + 1; break;
+            case 12: e.doom = e.doom >= 2 ? -1 : e.doom + 1; break;
+            case 13: r = e; return true;
+        }
+    }
+    return false;
+}
+
+// What the Custom modes tile does: pick a mode, then play it against bots or
+// host it. Returns the mode to start (rules in gNextRules) and whether to host.
+bool customModesMenu(Rules& out, bool& host) {
+    int sel = 0;
+    while (!closing()) {
+        std::vector<Rules> modes = loadModes();
+        std::vector<std::string> items, notes;
+        for (const Rules& r : modes) {
+            items.push_back(r.name);
+            notes.push_back(trf("based on {0}", {modeName(Mode(r.base))}));
+        }
+        items.push_back(tr("+ Make a new mode"));
+        notes.push_back(tr("teams, lives, score, time, weapons, gravity, paradoxes"));
+        items.push_back(tr("Back"));
+        notes.push_back("");
+        int c = Menu::choose(tr("Custom modes"), items, std::min(sel, int(items.size()) - 1), notes);
+        if (c < 0 || c == int(items.size()) - 1) return false;
+        sel = c;
+        if (c == int(modes.size())) {
+            Rules r;
+            if (modeMaker(r)) {
+                if (modes.size() >= 40) { Menu::tell(tr("You have 40 modes. Delete one first.")); continue; }
+                modes.push_back(r);
+                saveModes(modes);
+                sel = int(modes.size()) - 1;
+            }
+            continue;
+        }
+        Rules& r = modes[size_t(c)];
+        int a = Menu::choose(r.name, {tr("Play against bots"), tr("Host it (friends join)"), tr("Change it"), tr("Delete it"), tr("Back")});
+        if (a == 0 || a == 1) { out = r; host = a == 1; return true; }
+        if (a == 2 && modeMaker(r)) saveModes(modes);
+        if (a == 3) { modes.erase(modes.begin() + c); saveModes(modes); sel = 0; }
+    }
+    return false;
+}
 
 Start startScreen(const Profile& prof, int& sel) {
     std::vector<std::pair<std::string, std::vector<StartTile>>> rows = {
@@ -8980,6 +9125,7 @@ Start startScreen(const Profile& prof, int& sel) {
           {tr("King of the Hill"), tr("hold the hill for 45 s"), Start::Hill, {250, 200, 80, 255}}}},
         {tr("MULTIPLAYER"),
          {{tr("Survival"), tr("everyone vs. worlds crashing into Mars"), Start::Survival, {255, 170, 40, 255}},
+          {tr("Custom modes"), tr("make your own rules, play or host them"), Start::Custom, {255, 120, 180, 255}},
           {tr("Host a game"), tr("friends join, bots fill the rest"), Start::Host, {120, 190, 235, 255}},
           {tr("Join a game"), tr("connect to a host"), Start::Join, {90, 160, 230, 255}}}},
         {tr("EXPLORE"),
@@ -9166,6 +9312,14 @@ int runGame(const std::string& ownerAccount) {
                     }
                 }
                 else if (a == "gungame") next = runLocal(Mode::GunGame, prof, -1, "", wh);
+                else if (a == "modemaker") { Rules r; modeMaker(r); }  // for screenshots
+                else if (a == "custom") {  // MARTIAN_SEAS_RULES=<a mode's recipe>; without it, the Custom modes menu
+                    Rules r;
+                    bool host = false;
+                    if (const char* e = std::getenv("MARTIAN_SEAS_RULES")) decodeRules(e, r);
+                    else customModesMenu(r, host);
+                    if (r.on()) { gNextRules = r; next = runLocal(Mode(r.base), prof, -1, "", wh); }
+                }
                 else if (a == "hill") next = runLocal(Mode::Hill, prof, -1, "", wh);
                 else if (a == "survival") next = runLocal(Mode::Survival, prof, -1, "", wh);
                 else if (a == "mars") next = runLocal(Mode::Explore, prof, -1, "", wh);
@@ -9195,6 +9349,22 @@ int runGame(const std::string& ownerAccount) {
                                : act == Start::GunGame ? Mode::GunGame : act == Start::Hill ? Mode::Hill : Mode::Survival;
                         gTrip = Trip{};
                         if (pickWhere(wh, prof)) next = runLocal(m, prof, -1, "", wh);
+                        break;
+                    }
+                    case Start::Custom: {
+                        Rules r;
+                        bool host = false;
+                        if (!customModesMenu(r, host)) break;
+                        if (host && prof.guest) {
+                            std::string n = prof.name;
+                            if (!Menu::ask(tr("Your name in this game"), n)) break;
+                            prof.name = sanitizeName(n);
+                        }
+                        gTrip = Trip{};
+                        if (!pickWhere(wh, prof)) break;
+                        if (host && !Menu::ask(tr("Port"), portStr)) break;
+                        gNextRules = r;
+                        next = runLocal(Mode(r.base), prof, host ? std::atoi(portStr.c_str()) : -1, "", wh);
                         break;
                     }
                     case Start::Host: case Start::Join: {

@@ -262,6 +262,28 @@ enum LandmarkKind { LM_BEACON, LM_ROVER, LM_LANDER, LM_MONOLITH, LM_FLAG, LM_ICE
 
 // Asks (MGET lines into out) for every model and clip these recipes use that we don't have.
 void askAssets(std::string& out, const std::vector<std::string>& recipes);
+// A custom game mode (the Mode maker): a built-in battle mode with its rules
+// changed. The host sends it to everyone who joins; the host's world runs it.
+struct Rules {
+    std::string name;            // "" = the mode's own rules
+    int base = int(Mode::FFA);   // FFA, TDM, LMS, GunGame or Hill
+    int target = 0;              // kills / team kills / hill seconds to win (0: the mode's own)
+    int lives = 0;               // Last Man Standing lives (0: 3)
+    int minutes = 0;             // the time limit (0: the mode's own)
+    int gravity = 100;           // percent of the world's
+    int damage = 100;            // percent: how hard every hit lands
+    int weapons = 0;             // WEAPONS_*
+    int gun = GUN_REGOLITH;      // WEAPONS_ONE: the gun everyone has
+    bool grenades = true, regen = true;
+    int paradox = -1, doom = -1; // 0 never, 1 sometimes, 2 often; -1: the host's settings
+    bool on() const { return !name.empty(); }
+};
+enum { WEAPONS_CRATES, WEAPONS_ONE, WEAPONS_BOB, WEAPONS_FISTS, WEAPONS_COUNT };
+std::string encodeRules(const Rules& r);
+bool decodeRules(const std::string& s, Rules& r);  // false: broken (r is then the default)
+// Guns a mode may hand everyone (no owner gun, no custom gun slots).
+bool rulesGunAllowed(int gun);
+
 class World;
 // Looks up every clip the players' gun looks, emotes and walks use, so the
 // missing ones show in missingClips() before they are first played.
@@ -273,6 +295,10 @@ public:
     static constexpr int kTarget[3] = {15, 30, 3};  // FFA kills, TDM team kills, LMS lives
 
     Mode mode = Mode::FFA;
+    Rules rules;  // a custom mode's rules (rules.on()); set before setupPlayers, after generate
+    void applyRules();  // gravity and the like, once rules is set
+    int target(int i) const;  // what wins: kTarget, or the custom mode's
+    float hillTarget() const { return rules.on() && rules.target > 0 && mode == Mode::Hill ? float(rules.target) : kHillTarget; }
     uint32_t seed = 1;
     int W = 0, H = 0;
     std::vector<uint8_t> cells;
