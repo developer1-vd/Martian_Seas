@@ -557,6 +557,14 @@ dresses. You can keep 16 looks.
 Everyone in your games sees and hears your looks, and their animations travel
 with them like an imported model does.
 
+**Kitbash** in the Gun maker adds a kit part (a scope, a silencer, a drum
+magazine...) or a piece of one of your models to the look's model, or takes
+parts from your other gun looks: one part, the colours, the sizes, the model,
+the sound, the animations, the particles, or everything but the name. The
+Body maker's **Kitbash** adds horns, wings, a jetpack and the rest of the body
+kit, or a piece of another model, and the Emote maker's takes a pose, the
+face, its colour, the timing or the animation from your other emotes.
+
 #### Particles: the Particle maker
 
 **Particles** in the Gun maker opens the Particle maker, with a firing range
@@ -600,6 +608,9 @@ animation rows.
 - **Onion skin** (**O**) shows ghosts of the pose a few frames before (blue)
   and after (orange). **Ctrl+Z** undoes and **Ctrl+Y** (or Ctrl+Shift+Z) redoes.
 - The top bar sets the length (0.2 to 10 seconds) and whether it loops.
+- **Kit** (**Shift+K**) kitbashes from your other animations (emotes, your
+  walk, gun looks' animations): put one's pose at a moment at the playhead,
+  or paste all its keys, or only the selected joint's, from the playhead on.
 
 The left panel lists the joints and the selected joint's values as sliders.
 Clips are saved on your account (24 at most) and in the `models` folder.

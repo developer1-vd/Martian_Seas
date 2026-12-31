@@ -3728,6 +3728,40 @@ Color channelColor(int k) {
 }
 }  // namespace
 
+AnimClip clipFromPoses(const CustomEmote& em);
+
+// Kitbashing in the Animator: every animation of this account, by where it is
+// used, to borrow poses and keys from.
+std::vector<std::pair<std::string, AnimClip>> clipsToBorrow(const Profile& prof) {
+    std::vector<std::pair<std::string, AnimClip>> out;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& label, const std::string& hash) {
+        if (hash.empty() || !seen.insert(hash).second) return;
+        if (const AnimClip* c = clipFor(hash)) out.push_back({label, *c});
+    };
+    auto em = prof.emotes();
+    for (size_t i = 0; i < em.size(); ++i) {
+        CustomEmote e;
+        if (em[i].empty() || !decodeEmote(em[i], e)) continue;
+        if (!e.clip.empty()) add(trf("Emote: {0}", {e.text}), e.clip);
+        else out.push_back({trf("Emote: {0} (poses)", {e.text}), clipFromPoses(e)});
+    }
+    if (const CustomBody* b = bodyFor(prof.body())) add(tr("Your walk"), b->walkClip);
+    for (auto& r : prof.gunLooks())
+        if (const GunLook* g = gunLookFor(r))
+            for (int a = 0; a < GA_COUNT; ++a) add(g->name + ": " + tr(kGunAnimNames[a]), g->anim[a]);
+    int n = 0;
+    for (auto& text : prof.anims()) {  // and any the account keeps that nothing uses now
+        ++n;
+        AnimClip c;
+        std::string h = clipHash(text);
+        if (seen.count(h) || !parseClip(text, c)) continue;
+        seen.insert(h);
+        out.push_back({trf("Animation {0}", {std::to_string(n)}), c});
+    }
+    return out;
+}
+
 bool animator(const Profile& prof, AnimClip& clip, const std::string& title, const CustomBody* body, const GunLook* look) {
     const int kind = clip.kind;
     const std::vector<int> joints = jointsFor(kind);
@@ -3861,7 +3895,66 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
     };
     auto keyJoint = [&](int j, int fr) {
         for (int c : channelsOf(j)) clip.setKey(c, fr / kClipFps, clip.value(c, fr / kClipFps));
+    };    // kitbashing: borrow a pose, or keys, from another animation
+    auto kitbash = [&] {
+        auto src = clipsToBorrow(prof);
+        std::vector<std::string> names;
+        for (auto& x : src) names.push_back(x.first);
+        if (names.empty()) { tell(tr("You have no other animations yet.")); return; }
+        int pick = Menu::choose(tr("Kitbash: borrow from"), names);
+        freshFrame();
+        if (pick < 0) return;
+        const AnimClip S = src[size_t(pick)].second;
+        std::set<int> mine;  // the channels this kind of clip uses
+        for (int jn : joints)
+            for (int c : jointInfo(jn).ch) if (c >= 0) mine.insert(c);
+        int h = Menu::choose(trf("From {0}", {names[size_t(pick)]}),
+                             {tr("Its pose at a moment, here"), tr("All its keys, from here on"), trf("Only the {0}'s keys, from here on", {tr(jointInfo(sel).name)})});
+        freshFrame();
+        if (h < 0) return;
+        const float at = frameOf(t) / float(kClipFps);
+        int added = 0;
+        if (h == 0) {
+            std::set<int> frames{0};
+            for (int c : mine) for (auto& k : S.keys[size_t(c)]) frames.insert(int(std::lround(k.t * kClipFps)));
+            std::vector<float> times;
+            std::vector<std::string> labels;
+            for (int f : frames) {
+                if (times.size() >= 9) break;
+                times.push_back(f / float(kClipFps));
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "%.2f s", times.back());
+                labels.push_back(buf);
+            }
+            int m = Menu::choose(tr("Which moment?"), labels);
+            freshFrame();
+            if (m < 0) return;
+            push();
+            for (int c : mine)
+                if (S.has(c)) clip.setKey(c, at, S.value(c, times[size_t(m)])), ++added;
+        } else {
+            std::set<int> only;
+            if (h == 2) for (int c : jointInfo(sel).ch) if (c >= 0) only.insert(c);
+            push();
+            float end = clip.length;
+            for (int c : mine) {
+                if (h == 2 && !only.count(c)) continue;
+                for (auto& k : S.keys[size_t(c)]) {
+                    float nt = at + k.t;
+                    if (nt > 10.0f + 1e-4f) continue;
+                    clip.setKey(c, nt, k.v, k.ease);
+                    end = std::max(end, nt);
+                    ++added;
+                }
+            }
+            clip.length = std::min(10.0f, std::max(clip.length, end));
+        }
+        if (added == 0) { if (!undo.empty()) undo.pop_back(); tell(tr("It has nothing for these joints.")); return; }
+        changed = true;
+        keySel.clear();
+        tell(trf("Borrowed {0} keys.", {std::to_string(added)}));
     };
+
     auto deleteSelected = [&] {
         if (keySel.empty()) return;
         push();
@@ -3924,7 +4017,8 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
             if (std::fabs(best) < 1e8f) t = best, playing = false;
         }
         if (IsKeyPressed(KEY_I) && !ctrl) { push(); keyJoint(sel, fr); changed = true; tell(trf("Keyed {0}", {tr(jointInfo(sel).name)})); }
-        if (IsKeyPressed(KEY_K)) {
+        if (IsKeyPressed(KEY_K) && shift) kitbash();
+        else if (IsKeyPressed(KEY_K)) {
             push();
             for (int j : joints) keyJoint(j, fr);
             changed = true;
@@ -4211,6 +4305,7 @@ bool animator(const Profile& prof, AnimClip& clip, const std::string& title, con
         if (button("+")) { push(); clip.length = std::min(10.0f, clip.length + 0.1f); changed = true; }
         if (button(tr("Onion skin"), onion)) onion = !onion;
         if (button(graph ? tr("Graph") : tr("Dope sheet"), graph)) graph = !graph;
+        if (button(tr("Kit") + std::string(" (Shift+K)"))) kitbash();
         if (button(tr("Undo")) && !undo.empty()) { redo.push_back(clip); clip = undo.back(); undo.pop_back(); keySel.clear(); }
         if (button(tr("Redo")) && !redo.empty()) { undo.push_back(clip); clip = redo.back(); redo.pop_back(); keySel.clear(); }
         bx = RW() - 300;
@@ -4615,7 +4710,7 @@ void emoteMaker(Profile& prof, int slot) {
     };
     const int kPoseN = int(sizeof kPoseRows / sizeof kPoseRows[0]);
     static const char* kMain[] = {"Says", "Length", "Beat", "Spin", "Dancing feet", "Face colour", "Second face", "Pose", "Add a pose",
-                                  "Remove this pose", "Animate", "Save", "Delete"};
+                                  "Remove this pose", "Kitbash", "Animate", "Save", "Delete"};
     const int kMainN = int(sizeof kMain / sizeof kMain[0]), total = kMainN + kPoseN;
     auto poseValue = [&](EmotePose& p, int r) -> float* {
         const Slider& s = kPoseRows[r];
@@ -4666,7 +4761,7 @@ void emoteMaker(Profile& prof, int slot) {
         }
 
         // --- draw ---
-        const float colA = 60, colB = 610, wA = 520, wB = 560, top = 200, rhA = 52, rhB = 44;
+        const float colA = 60, colB = 610, wA = 520, wB = 560, top = 200, rhA = 48, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 440};
         float age = float(std::fmod(GetTime() - t0, double(em.length)));
@@ -4691,7 +4786,7 @@ void emoteMaker(Profile& prof, int slot) {
         Vector2 m = GetMousePosition();
         m = {m.x / K(), m.y / K()};
         for (int i = 0; i < total; ++i) {
-            Rectangle b = i < kMainN ? Rectangle{colA, top + i * (rhA + 8), wA, rhA} : Rectangle{colB, top + (i - kMainN) * (rhB + 6), wB, rhB};
+            Rectangle b = i < kMainN ? Rectangle{colA, top + i * (rhA + 6), wA, rhA} : Rectangle{colB, top + (i - kMainN) * (rhB + 6), wB, rhB};
             bool on = i == sel, hover = mouseIn(b.x, b.y, b.width, b.height);
             if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
             if (hover && pressed) { sel = i; act = true; }
@@ -4721,6 +4816,11 @@ void emoteMaker(Profile& prof, int slot) {
                 continue;
             }
             std::string r = kMain[i];
+            if (r == "Kitbash") {
+                std::string label = tr("Kitbash: take from another emote");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
+                continue;
+            }
             if (r == "Animate") {  // keyframe it in the Animator instead of poses
                 std::string label = em.clip.empty() ? tr("Animate (keyframes)") : tr("Edit the animation");
                 gfx.textCentered(label, b.x + b.width / 2, ty, fs, on ? kGold : Color{150, 200, 255, 255}, true);
@@ -4836,6 +4936,50 @@ void emoteMaker(Profile& prof, int slot) {
             }
         } else if (r == "Remove this pose") {
             if (em.poses.size() > 1) em.poses.erase(em.poses.begin() + pose);
+        } else if (r == "Kitbash") {
+            std::vector<CustomEmote> others;
+            std::vector<std::string> names;
+            auto all = prof.emotes();
+            for (size_t i = 0; i < all.size(); ++i) {
+                CustomEmote e;
+                if (int(i) == slot || all[i].empty() || !decodeEmote(all[i], e)) continue;
+                others.push_back(e);
+                names.push_back(trf("Slot {0}: {1}", {std::to_string(i + 1), e.text}));
+            }
+            if (others.empty()) { tell(tr("You have no other emotes yet.")); continue; }
+            int k = Menu::choose(tr("Kitbash: take from"), names);
+            if (k >= 0) {
+                const CustomEmote o = others[size_t(k)];
+                std::vector<std::string> what;
+                std::vector<std::function<void()>> acts;
+                for (size_t q = 0; q < o.poses.size(); ++q) {
+                    what.push_back(trf("Its pose {0}, after this one", {std::to_string(q + 1)}));
+                    acts.push_back([&, q, o] {
+                        if (int(em.poses.size()) >= kMaxPoses) { em.poses[size_t(pose)] = o.poses[q]; tell(tr("No room for more poses: it took this pose's place.")); return; }
+                        em.poses.insert(em.poses.begin() + pose + 1, o.poses[q]);
+                        ++pose;
+                    });
+                }
+                what.push_back(tr("All its poses (in place of these)"));
+                acts.push_back([&, o] { em.poses = o.poses, pose = 0; });
+                what.push_back(tr("Its face"));
+                acts.push_back([&, o] { em.face[0] = o.face[0], em.face[1] = o.face[1], em.twoFaces = o.twoFaces; });
+                what.push_back(tr("Its face colour"));
+                acts.push_back([&, o] { for (int c = 0; c < 3; ++c) em.color[c] = o.color[c]; });
+                what.push_back(tr("Its beat, spin, length and dancing feet"));
+                acts.push_back([&, o] { em.beat = o.beat, em.spin = o.spin, em.length = o.length, em.dance = o.dance; });
+                if (!o.clip.empty()) {
+                    what.push_back(tr("Its animation"));
+                    acts.push_back([&, o] { em.clip = o.clip, em.length = o.length; });
+                }
+                int w = Menu::choose(trf("From {0}", {o.text}), what);
+                if (w >= 0) {
+                    acts[size_t(w)]();
+                    if (GetTime() - noteAt > 0.1) tell(tr("Taken. Save the emote to keep it."));
+                }
+            }
+            EnableCursor();
+            freshFrame();
         } else if (r == "Animate") {
             int what = 0;
             if (!em.clip.empty()) what = Menu::choose(tr("The animation"), {tr("Edit it in the Animator"), tr("Stop using it (back to the poses)"), tr("Back")});
@@ -6136,6 +6280,53 @@ std::string editModelFor(const Profile& prof, int kind, const std::string& hash,
     return out;
 }
 
+// Kitbashing in the Body and Gun makers: adds a kit part, or a piece of another
+// model, to this model (the template's, if there is none yet). The new model's
+// hash, "" if nothing was added (err says why, if something went wrong).
+std::string kitbashModel(int kind, const std::string& hash, std::string& err, std::string& what) {
+    std::vector<std::string> items;
+    auto kit = kitParts(kind);
+    for (auto& kp : kit) items.push_back(tr(kp.label.c_str()));
+    items.push_back(std::string(tr("A piece of another model")) + " >");
+    int k = Menu::choose(tr("Kitbash: add to the model"), items);
+    std::vector<EditObject> add;
+    if (k < 0) return "";
+    if (k < int(kit.size())) add = kit[size_t(k)].objs, what = tr(kit[size_t(k)].label.c_str());
+    else {
+        std::vector<MadeModel> ms;
+        std::vector<std::string> names;
+        for (auto& mm : madeModels())
+            if (mm.hash != hash) ms.push_back(mm), names.push_back(mm.name + "  (" + std::string(mm.kind == EDIT_GUN ? tr("gun") : tr("body")) + ")");
+        if (ms.empty()) { err = tr("You have no other models yet."); return ""; }
+        int i = Menu::choose(tr("A piece of another model"), names);
+        if (i < 0) return "";
+        EditModel other;
+        if (!loadEditModel(ms[size_t(i)].hash, ms[size_t(i)].kind, other, err)) return "";
+        std::vector<std::string> pieces{tr("All of it")};
+        for (auto& o : other.objs) pieces.push_back(o.name);
+        int p = Menu::choose(ms[size_t(i)].name, pieces);
+        if (p < 0) return "";
+        if (p == 0) add = other.objs, what = ms[size_t(i)].name;
+        else add = {other.objs[size_t(p - 1)]}, what = other.objs[size_t(p - 1)].name;
+    }
+    EditModel m;
+    std::string name;
+    if (hash.empty()) m = templateModel(kind);
+    else {
+        if (!loadEditModel(hash, kind, m, err)) return "";
+        for (auto& mm : madeModels()) if (mm.hash == hash) name = mm.name;
+    }
+    for (auto& o : add) {
+        o.fixSel();
+        m.objs.push_back(o);
+    }
+    std::string h = saveEditModel(m, err);
+    if (h.empty()) return "";
+    if (name.empty()) name = kind == EDIT_GUN ? tr("My gun model") : tr("My model");
+    rememberMadeModel({h, name, kind}, hash);
+    return h;
+}
+
 void bodyMaker(Profile& prof) {
     CustomBody b;
     if (const CustomBody* now = bodyFor(prof.body())) b = *now;
@@ -6170,8 +6361,8 @@ void bodyMaker(Profile& prof) {
         {"Leg length", 0.85f, 1.2f, &CustomBody::legs, "short", "long"},
     };
     const int kShapeN = 5;
-    static const char* kMain[] = {"Helmet", "Import a model", "Make a model", "Model faces", "Remove the model", "Save", "Back to the astronaut"};
-    const int kMainN = 7, kA = kShapeN + kMainN, total = kA + PART_COUNT;
+    static const char* kMain[] = {"Helmet", "Import a model", "Make a model", "Model faces", "Remove the model", "Kitbash", "Save", "Back to the astronaut"};
+    const int kMainN = 8, kA = kShapeN + kMainN, total = kA + PART_COUNT;
     int colorIdx[PART_COUNT];
     for (int& c : colorIdx) c = -1;
     auto importFrom = [&](const std::string& path) {
@@ -6419,6 +6610,9 @@ void bodyMaker(Profile& prof) {
                 if (r == "Make a model") {
                     std::string label = haveModel ? tr("Edit the model (Model editor)") : tr("Make a model (Model editor)");
                     gfx.textCentered(label, bx.x + bx.width / 2, ty, fs, on ? kGold : Color{150, 200, 255, 255}, true);
+                } else if (r == "Kitbash") {
+                    std::string label = tr("Kitbash: add horns, wings, pieces...");
+                    gfx.textCentered(label, bx.x + bx.width / 2, ty, fitSize(label, fs, bx.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
                 } else if (r == "Helmet") {
                     gfx.text(tr("Helmet"), bx.x + 18, ty, fs, kDim, true);
                     gfx.text(tr(kHelmetNames[b.helmet]), br.x, ty, fs, kText, true);
@@ -6485,6 +6679,13 @@ void bodyMaker(Profile& prof) {
         if (r == "Helmet") b.helmet = (b.helmet + 1) % HELMET_COUNT;
         else if (r == "Model faces" && !b.model.empty()) b.modelTurn = (b.modelTurn + 1) % 4;
         else if (r == "Remove the model") b.model.clear();
+        else if (r == "Kitbash") {
+            std::string err, what, h = kitbashModel(EDIT_BODY, b.model, err, what);
+            if (!h.empty()) b.modelTurn = b.model.empty() ? 0 : b.modelTurn, b.model = h, tell(trf("Added {0}. Save to keep it.", {what}));
+            else if (!err.empty()) tell(err);
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Make a model") {
             std::string err, h = editModelFor(prof, EDIT_BODY, b.model, err);
             if (!h.empty()) b.model = h, b.modelTurn = 0, tell(tr("Your model is on. Save to keep it."));
@@ -6756,11 +6957,11 @@ void gunMaker(Profile& prof, int slot) {
     std::string note;
     double noteAt = -10;
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
-    static const char* kA[] = {"Name", "For", "Import a model", "Make a model", "Model faces", "Remove the model", "Sound", "Pitch",
+    static const char* kA[] = {"Name", "For", "Import a model", "Make a model", "Model faces", "Remove the model", "Kitbash", "Sound", "Pitch",
                                "Particles", "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
     static const char* kB[] = {"Body", "Barrel", "Stock", "Grip", "Sight", "Magazine", "Muzzle", "Extra",
                                "Body length", "Barrel length", "Size", "Glow", "Main colour", "Dark colour", "Light colour"};
-    const int nA = 15, nB = 15, total = nA + nB;
+    const int nA = 16, nB = 15, total = nA + nB;
     int sel = 0, colorIdx[3] = {-1, -1, -1};
     float viewYaw = -0.5f, playT = 0, flash = 0;
     int playing = -1;  // the animation shown in the preview
@@ -6883,7 +7084,7 @@ void gunMaker(Profile& prof, int slot) {
         }
         flash = std::max(0.0f, flash - dt * 8);
 
-        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 46, rhB = 44;
+        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 44, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 560};
         gunPreview(g, clip, std::min(playT, clip ? clip->length : 0.0f), viewYaw, prevBox, flash);
@@ -6903,7 +7104,7 @@ void gunMaker(Profile& prof, int slot) {
         Vector2 m = GetMousePosition();
         m = {m.x / K(), m.y / K()};
         for (int i = 0; i < total; ++i) {
-            Rectangle b = i < nA ? Rectangle{colA, top + i * (rhA + 5), wA, rhA} : Rectangle{colB, top + (i - nA) * (rhB + 6), wB, rhB};
+            Rectangle b = i < nA ? Rectangle{colA, top + i * (rhA + 4), wA, rhA} : Rectangle{colB, top + (i - nA) * (rhB + 6), wB, rhB};
             std::string r = i < nA ? kA[i] : kB[i - nA];
             bool on = i == sel, hover = mouseIn(b.x, b.y, b.width, b.height);
             if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
@@ -6918,6 +7119,11 @@ void gunMaker(Profile& prof, int slot) {
             if (r == "Import a model") off = true;
 #endif
             int a = animOf(r);
+            if (r == "Kitbash") {
+                std::string label = tr("Kitbash: parts, pieces, other looks");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
+                continue;
+            }
             if (r == "Particles") {
                 std::string label = g.fx.any() ? tr("Edit the particles (Particle maker)") : tr("Add particles (Particle maker)");
                 gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
@@ -6971,7 +7177,8 @@ void gunMaker(Profile& prof, int slot) {
         }
         // under the preview: what the selected row does
         {
-            std::string h = selName == "Particles" ? tr("Enter: muzzle, trail, hit and held particles, with a live firing range.")
+            std::string h = selName == "Kitbash" ? tr("Enter: add kit parts or pieces of your models, or take parts from your other looks.")
+                          : selName == "Particles" ? tr("Enter: muzzle, trail, hit and held particles, with a live firing range.")
                           : selName == "Import a model" ? tr("Drag a .glb or .obj file onto the window, or choose this to type where it is.")
                           : animOf(selName) >= 0 ? tr("Enter: keyframe it in the Animator. Move the gun, and the magazine out and in.")
                           : selName == "For" ? tr("Pick a gun, or \"Every gun\" for any gun without a look of its own.")
@@ -6999,6 +7206,53 @@ void gunMaker(Profile& prof, int slot) {
             freshFrame();
         } else if (r == "Model faces" && !g.model.empty()) g.modelTurn = (g.modelTurn + 1) % 4;
         else if (r == "Remove the model") g.model.clear();
+        else if (r == "Kitbash") {
+            int src = Menu::choose(tr("Kitbash"), {tr("Add a kit part to the model"), tr("Take from another gun look")});
+            if (src == 0) {
+                std::string err, what, h = kitbashModel(EDIT_GUN, g.model, err, what);
+                if (!h.empty()) g.modelTurn = g.model.empty() ? 0 : g.modelTurn, g.model = h, tell(trf("Added {0}. Save the look to keep it.", {what}));
+                else if (!err.empty()) tell(err);
+            } else if (src == 1) {
+                std::vector<GunLook> others;
+                std::vector<std::string> names;
+                auto list = prof.gunLooks();
+                for (size_t i = 0; i < list.size(); ++i)
+                    if (int(i) != slot)
+                        if (const GunLook* o = gunLookFor(list[i])) others.push_back(*o), names.push_back(o->name);
+                if (others.empty()) tell(tr("You have no other gun looks yet."));
+                else if (int k = Menu::choose(tr("Kitbash: take from"), names); k >= 0) {
+                    const GunLook o = others[size_t(k)];
+                    std::vector<std::string> what;
+                    std::vector<std::function<void()>> acts;
+                    auto part = [&](const char* label, int GunLook::*f) {
+                        what.push_back(trf("Its {0}", {tr(label)}));
+                        acts.push_back([&g, o, f] { g.*f = o.*f; });
+                    };
+                    part("Body", &GunLook::body), part("Barrel", &GunLook::barrel), part("Stock", &GunLook::stock), part("Grip", &GunLook::grip);
+                    part("Sight", &GunLook::sight), part("Magazine", &GunLook::mag), part("Muzzle", &GunLook::muzzle), part("Extra", &GunLook::extra);
+                    what.push_back(tr("Its colours"));
+                    acts.push_back([&g, o] { for (int c = 0; c < 3; ++c) g.main[c] = o.main[c], g.dark[c] = o.dark[c], g.light[c] = o.light[c]; });
+                    what.push_back(tr("Its sizes and glow"));
+                    acts.push_back([&g, o] { g.bodyLen = o.bodyLen, g.barrelLen = o.barrelLen, g.size = o.size, g.glow = o.glow; });
+                    what.push_back(tr("Its model"));
+                    acts.push_back([&g, o] { g.model = o.model, g.modelTurn = o.modelTurn; });
+                    what.push_back(tr("Its sound"));
+                    acts.push_back([&g, o] { g.sound = o.sound, g.pitch = o.pitch; });
+                    what.push_back(tr("Its animations"));
+                    acts.push_back([&g, o] { for (int a = 0; a < GA_COUNT; ++a) g.anim[a] = o.anim[a]; });
+                    what.push_back(tr("Its particles"));
+                    acts.push_back([&g, o] { g.fx = o.fx; });
+                    what.push_back(tr("Everything but the name and gun"));
+                    acts.push_back([&g, o] { std::string n = g.name; int gun = g.gun; g = o; g.name = n, g.gun = gun; });
+                    if (int w = Menu::choose(trf("From {0}", {o.name}), what); w >= 0) {
+                        acts[size_t(w)]();
+                        tell(tr("Taken. Save the look to keep it."));
+                    }
+                }
+            }
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Particles") {
             if (particleMaker(g)) tell(tr("Particles on. Save the look to keep them."));
             EnableCursor();

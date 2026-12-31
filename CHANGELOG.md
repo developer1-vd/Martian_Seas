@@ -5,6 +5,12 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Kitbashing everywhere.** The Gun, Body and Emote makers and the Animator
+can take pieces of your other work: kit parts and pieces of models in the Gun
+and Body makers, parts, colours, sounds, animations and particles of other gun
+looks, poses, faces and timing of other emotes, and poses and keys of other
+animations (Kit, Shift+K, in the Animator).
+
 **The Particle maker.** Gun looks get particles: a muzzle flash, a trail, a
 hit and an effect while held, each with its own shape, colours, speed,
 spread, size, life, gravity and glow, and ten presets to start from. A live
