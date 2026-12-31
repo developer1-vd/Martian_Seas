@@ -1211,6 +1211,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | U | Survival: upgrade your weapons with oil | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |
+| F2 | photo mode: hide the HUD | | |
 | Tab | scoreboard | scoreboard | |
 | M | full map | full map | |
 | U | launch at the lander (Explore Mars) | | |

@@ -5,6 +5,8 @@ says so when you try to join.
 
 ## v1.2.0
 
+- A new website and 404 page: a golden-hour Mars hero, glass panels in the game's gold and blue, a section for each new feature with pictures straight out of the game, a gallery, download cards, and keyboard and controller tables. The 404 page is a frosted "Signal lost" card with a radar sweep, a drifting astronaut, and Enter/H/Esc shortcuts.
+- Photo mode: F2 hides the whole HUD for clean screenshots.
 **A better UI.** Every menu is now a frosted glass panel: the highlight
 glides to the row you pick, settings show their value in a chip on the
 right, long lists scroll smoothly instead of shrinking their text, and a

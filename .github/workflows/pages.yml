@@ -44,6 +44,7 @@ jobs:
           cp build-web/martian_seas.js build-web/martian_seas.wasm build-web/martian_seas.data site/
           cp assets/icon/martian_seas_256.png site/icon.png
           cp martian_seas_start.png martian_seas_preview.png guns_preview.png site/
+          cp -r img site/
           touch site/.nojekyll
           ls -la site
 

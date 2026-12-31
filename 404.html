@@ -3,96 +3,137 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lost on Mars - Martian Seas</title>
+<title>Signal lost - Martian Seas</title>
 <meta name="robots" content="noindex">
+<meta name="theme-color" content="#08070d">
 <style>
-  :root { --gold: #ffcd5a; --sea: #64beff; --rust: #e8783c; --ink: #eceaf2; --dim: #a8a3b8; --line: #2a2538; }
+  :root {
+    --gold: #ffcd5a; --gold2: #ffa53c; --sea: #64beff; --ink: #f1eee8; --dim: #aba6b6; --faint: #6f6a7c;
+    --bg: #08070d; --glass: rgba(16, 13, 23, .66); --edge: rgba(255, 255, 255, .1); --edge2: rgba(255, 255, 255, .18);
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
-    background: radial-gradient(ellipse at 70% 35%, #3a1a10 0%, #07060c 62%), #07060c; }
-  .stars { position: fixed; inset: 0; opacity: .6; pointer-events: none;
-    background-image: radial-gradient(1px 1px at 10% 20%, #fff8, transparent), radial-gradient(1px 1px at 30% 70%, #fff6, transparent),
-      radial-gradient(1px 1px at 55% 15%, #fff9, transparent), radial-gradient(1px 1px at 80% 60%, #fff7, transparent),
-      radial-gradient(1px 1px at 90% 25%, #fff5, transparent), radial-gradient(1px 1px at 20% 90%, #fff6, transparent),
-      radial-gradient(1.5px 1.5px at 45% 45%, #fffa, transparent), radial-gradient(1px 1px at 70% 85%, #fff6, transparent),
-      radial-gradient(1px 1px at 5% 55%, #fff7, transparent), radial-gradient(1.5px 1.5px at 62% 92%, #fff8, transparent);
-    animation: twinkle 6s ease-in-out infinite alternate; }
-  @keyframes twinkle { from { opacity: .35; } to { opacity: .75; } }
-  main { position: relative; min-height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
-  .scene { position: relative; width: min(380px, 78vw, 40vh); aspect-ratio: 1; margin: 0 auto 8px; }
-  .planet { position: absolute; inset: 14%; border-radius: 50%;
-    background: radial-gradient(circle at 34% 30%, #f6a066 0%, #d2602e 38%, #8c3418 72%, #3c1208 100%);
-    box-shadow: inset -30px -24px 60px #0008, 0 0 80px #e8783c40; animation: spin 60s linear infinite; }
-  .planet::before, .planet::after { content: ""; position: absolute; border-radius: 50%; background: #0000; box-shadow: inset 4px 4px 10px #0006, inset -2px -2px 6px #ffb08040; }
-  .planet::before { width: 22%; height: 22%; left: 52%; top: 26%; }
-  .planet::after { width: 13%; height: 13%; left: 28%; top: 58%; }
-  .cap { position: absolute; left: 30%; top: 15%; width: 40%; height: 9%; border-radius: 50%; background: #fff6ee; filter: blur(2px); opacity: .85; }
-  .ring { position: absolute; left: -6%; right: -6%; top: 44%; height: 14%; border-radius: 50%; border: 3px solid #ffcd5a99;
-    transform: rotate(-14deg); }
-  .sea { position: absolute; left: 40%; top: 46%; width: 30%; height: 16%; border-radius: 45% 55% 50% 40%; background: #3a8ad0cc; filter: blur(1px);
-    box-shadow: 0 0 12px #64beff80; }
-  .astro { position: absolute; width: 17%; right: 2%; top: 6%; animation: drift 7s ease-in-out infinite; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  a { color: var(--sea); text-decoration: none; }
+
+  /* Mars at golden hour, slowly drifting, behind frosted glass */
+  .bg { position: fixed; inset: -4%; z-index: -3; background: #2a1408 center 40% / cover no-repeat; filter: saturate(1.1) brightness(.62); animation: drift 40s ease-in-out infinite alternate; }
+  .shade { position: fixed; inset: 0; z-index: -2; background: radial-gradient(ellipse at 50% 45%, rgba(8, 7, 13, .2), rgba(8, 7, 13, .9) 75%), linear-gradient(0deg, rgba(8, 7, 13, .8), transparent 50%); }
+  .scan { position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .18;
+    background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .06) 0 1px, transparent 1px 4px); }
+  .scan::after { content: ""; position: absolute; left: 0; right: 0; height: 22vh; top: -22vh; background: linear-gradient(180deg, transparent, rgba(255, 205, 90, .16), transparent); animation: sweep 6s linear infinite; }
+  @keyframes drift { to { transform: scale(1.08) translate(-2%, -1%); } }
+  @keyframes sweep { to { top: 100vh; } }
+
+  main { min-height: 100%; display: grid; place-items: center; padding: 88px 20px 40px; }
+  .card { position: relative; width: min(640px, 100%); padding: 44px 44px 36px; border-radius: 24px; text-align: center;
+    background: var(--glass); border: 1px solid var(--edge2); backdrop-filter: blur(18px) saturate(1.2); -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    box-shadow: 0 40px 120px -40px #000, inset 0 1px 0 rgba(255, 255, 255, .1); animation: rise .7s cubic-bezier(.2, .7, .2, 1) both; }
+  .card::before { content: ""; position: absolute; left: 40px; right: 40px; top: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--gold), transparent); }
+  @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.98); } }
+
+  /* a radar that has lost the page */
+  .radar { position: relative; width: 132px; height: 132px; margin: 0 auto 22px; border-radius: 50%;
+    background: radial-gradient(circle, transparent 0 31%, rgba(255, 205, 90, .2) 31.5% 32.5%, transparent 33% 64%, rgba(255, 205, 90, .2) 64.5% 65.5%, transparent 66%),
+                radial-gradient(circle, rgba(255, 205, 90, .08), rgba(255, 205, 90, .02) 70%);
+    border: 1px solid rgba(255, 205, 90, .35); box-shadow: 0 0 40px rgba(255, 165, 60, .18) inset, 0 0 30px rgba(255, 165, 60, .12); overflow: hidden; }
+  .radar::before, .radar::after { content: ""; position: absolute; background: rgba(255, 205, 90, .2); }
+  .radar::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+  .radar::after { top: 50%; left: 0; right: 0; height: 1px; }
+  .beam { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, rgba(255, 205, 90, .55), rgba(255, 205, 90, 0) 70deg); animation: spin 2.8s linear infinite; }
+  .blip { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--sea); box-shadow: 0 0 12px var(--sea); left: 68%; top: 28%; animation: blip 2.8s ease-out infinite; }
+  .astro { position: absolute; width: 74px; right: -18px; top: -30px; animation: float 7s ease-in-out infinite; filter: drop-shadow(0 10px 18px #0009); }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes drift { 0%, 100% { transform: translate(0, 0) rotate(-12deg); } 50% { transform: translate(-14px, 18px) rotate(14deg); } }
-  h1 { margin: 0; font-size: clamp(60px, min(14vw, 13vh), 130px); line-height: 1; letter-spacing: 4px; color: var(--gold);
-    text-shadow: 0 0 30px #ffcd5a40; }
-  h1 span { color: var(--sea); }
-  h2 { margin: 6px 0 4px; font-size: clamp(22px, 4vw, 32px); }
-  p { margin: 6px auto; max-width: 560px; color: var(--dim); }
-  code { font: 14px ui-monospace, monospace; background: #1b1726; padding: 2px 8px; border-radius: 4px; color: var(--ink); overflow-wrap: anywhere; }
-  .buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 26px; }
-  .btn { display: inline-block; padding: 13px 22px; border-radius: 10px; text-decoration: none; font-weight: 600; color: var(--ink);
-    border: 1px solid var(--line); background: #1b1726; transition: border-color .15s, transform .15s; }
-  .btn:hover { border-color: var(--gold); transform: translateY(-1px); }
-  .btn.play { background: linear-gradient(90deg, var(--rust), #f0a040); color: #160b05; border: none; }
-  .coords { margin-top: 22px; font: 13px ui-monospace, monospace; color: #6d6880; }
-  @media (prefers-reduced-motion: reduce) { .planet, .astro, .stars { animation: none; } }
+  @keyframes blip { 0%, 8% { opacity: 0; } 12% { opacity: 1; } 60%, 100% { opacity: 0; } }
+  @keyframes float { 0%, 100% { transform: translate(0, 0) rotate(-12deg); } 50% { transform: translate(-10px, 14px) rotate(12deg); } }
+
+  .eyebrow { font: 700 13px/1 var(--mono); letter-spacing: 3px; color: var(--gold); }
+  h1 { margin: 10px 0 2px; font: 800 clamp(84px, 18vw, 132px)/1 var(--mono); letter-spacing: 6px;
+    background: linear-gradient(180deg, #ffe39a, var(--gold) 45%, var(--gold2)); -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 8px 30px rgba(255, 165, 60, .35)); }
+  h1 span { background: linear-gradient(180deg, #b8e4ff, var(--sea)); -webkit-background-clip: text; background-clip: text; }
+  h2 { margin: 0 0 10px; font-size: clamp(22px, 3.6vw, 28px); letter-spacing: -.2px; }
+  p { margin: 6px auto; max-width: 460px; color: var(--dim); }
+  code { display: inline-block; max-width: 100%; font: 13.5px var(--mono); color: var(--ink); background: rgba(0, 0, 0, .35); border: 1px solid var(--edge); padding: 3px 9px; border-radius: 7px; overflow-wrap: anywhere; }
+
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 28px; }
+  .btn { display: inline-flex; align-items: center; gap: 9px; padding: 12px 20px; border-radius: 12px; font-weight: 650; font-size: 15.5px; color: var(--ink);
+    background: rgba(255, 255, 255, .06); border: 1px solid var(--edge2); transition: transform .18s, border-color .18s, background .18s, box-shadow .18s; }
+  .btn:hover { transform: translateY(-2px); border-color: var(--gold); background: rgba(255, 205, 90, .08); }
+  .btn.primary { color: #1a0d03; border: 0; background: linear-gradient(100deg, var(--gold2), var(--gold)); box-shadow: 0 10px 30px -10px #ffa53caa; }
+  .btn.primary:hover { box-shadow: 0 14px 38px -10px #ffa53cdd; }
+  .btn svg { width: 17px; height: 17px; }
+  .hints { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: center; font-size: 13.5px; color: var(--faint); }
+  kbd { font: 600 12px/1 var(--mono); color: var(--ink); padding: 5px 7px; border-radius: 6px; background: #1c1827; border: 1px solid #3a3450; box-shadow: 0 2px 0 #3a3450; margin-right: 6px; }
+  .coords { margin-top: 18px; font: 12.5px var(--mono); color: var(--faint); letter-spacing: .5px; }
+  .coords b { color: var(--dim); font-weight: 600; }
+
+  header { position: fixed; inset: 0 0 auto; display: flex; align-items: center; height: 68px; padding: 0 28px; }
+  .brand { display: flex; align-items: center; gap: 10px; font: 700 18px/1 var(--mono); letter-spacing: 1.5px; color: var(--gold); }
+  .brand img { width: 32px; height: 32px; }
+  .brand span { color: var(--sea); }
+
+  @media (max-width: 520px) { .card { padding: 36px 22px 28px; } .astro { width: 58px; right: -6px; } }
+  @media (prefers-reduced-motion: reduce) { .bg, .scan::after, .beam, .blip, .astro, .card { animation: none; } }
 </style>
 </head>
 <body>
-<div class="stars"></div>
+<div class="bg" id="bg"></div>
+<div class="shade"></div>
+<div class="scan"></div>
+
+<header><a class="brand" id="brand" href="./"><img id="logo" alt="">MARTIAN <span>SEAS</span></a></header>
+
 <main>
-  <div>
-    <div class="scene" aria-hidden="true">
-      <div class="ring"></div>
-      <div class="planet"><div class="cap"></div><div class="sea"></div></div>
-      <svg class="astro" viewBox="0 0 60 80">
-        <rect x="16" y="30" width="28" height="30" rx="8" fill="#ece8e0"/>
-        <rect x="20" y="34" width="20" height="10" rx="3" fill="#e8783c"/>
-        <circle cx="30" cy="20" r="16" fill="#ece8e0"/>
-        <ellipse cx="30" cy="21" rx="10" ry="8" fill="#ffb040"/>
-        <ellipse cx="26" cy="18" rx="3" ry="2" fill="#fff8"/>
-        <rect x="4" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(-25 10 38)"/>
-        <rect x="44" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(30 50 38)"/>
-        <rect x="18" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
-        <rect x="33" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
-        <rect x="16" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
-        <rect x="31" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
-      </svg>
-    </div>
+  <div class="card">
+    <svg class="astro" viewBox="0 0 60 80" aria-hidden="true">
+      <rect x="16" y="30" width="28" height="30" rx="8" fill="#ece8e0"/>
+      <rect x="20" y="34" width="20" height="10" rx="3" fill="#e8783c"/>
+      <circle cx="30" cy="20" r="16" fill="#ece8e0"/>
+      <ellipse cx="30" cy="21" rx="10" ry="8" fill="#ffb040"/>
+      <ellipse cx="26" cy="18" rx="3" ry="2" fill="#fff8"/>
+      <rect x="4" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(-25 10 38)"/>
+      <rect x="44" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(30 50 38)"/>
+      <rect x="18" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
+      <rect x="33" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
+      <rect x="16" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
+      <rect x="31" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
+    </svg>
+    <div class="radar" aria-hidden="true"><div class="beam"></div><div class="blip"></div></div>
+    <div class="eyebrow">SIGNAL LOST</div>
     <h1>4<span>0</span>4</h1>
-    <h2>Lost on Mars</h2>
-    <p>This page drifted off into the Martian seas. Nothing is here: <code id="path"></code></p>
-    <p>Maybe a time paradox ate it.</p>
+    <h2>This page drifted off into the Martian seas</h2>
+    <p>Nothing is here at <code id="path">this address</code>. Maybe a time paradox ate it.</p>
     <div class="buttons">
-      <a class="btn play" id="play" href="play.html">Play the demo</a>
-      <a class="btn" id="home" href="./">Back to the home page</a>
-      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas/releases/latest">Download the game</a>
+      <a class="btn primary" id="play" href="play.html"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Play the demo</a>
+      <a class="btn" id="home" href="./"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7M6 9.5V20h12V9.5"/></svg>Home page</a>
+      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Download</a>
     </div>
+    <div class="hints"><span><kbd>Enter</kbd>play</span><span><kbd>H</kbd>home</span><span><kbd>Esc</kbd>back</span></div>
     <div class="coords" id="coords"></div>
   </div>
 </main>
+
 <script>
-  // On GitHub Pages the site lives under /<repository>/; links must work from any depth.
+  // On GitHub Pages the site lives under /<repository>/; links and pictures must work from any depth.
   (function () {
     var parts = location.pathname.split("/").filter(Boolean);
     var base = location.hostname.endsWith("github.io") && parts.length ? "/" + parts[0] + "/" : "/";
     document.getElementById("home").href = base;
+    document.getElementById("brand").href = base;
     document.getElementById("play").href = base + "play.html";
+    document.getElementById("logo").src = base + "icon.png";
+    document.getElementById("bg").style.backgroundImage = "url('" + base + "img/golden-hour.jpg')";
     document.getElementById("path").textContent = location.pathname;
-    var lat = (Math.random() * 180 - 90).toFixed(1), lon = (Math.random() * 360).toFixed(1);
-    document.getElementById("coords").textContent = "last signal: " + Math.abs(lat) + (lat < 0 ? "S " : "N ") + lon + "E, somewhere on Mars";
+    var lat = Math.random() * 180 - 90, lon = Math.random() * 360;
+    document.getElementById("coords").innerHTML = "LAST SIGNAL <b>" + Math.abs(lat).toFixed(1) + (lat < 0 ? "S " : "N ") + lon.toFixed(1) + "E</b> &middot; SOL " + (Math.floor(Math.random() * 900) + 100);
+    addEventListener("keydown", function (e) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Enter") location.href = base + "play.html";
+      else if (e.key === "h" || e.key === "H") location.href = base;
+      else if (e.key === "Escape" && history.length > 1) history.back();
+    });
   })();
 </script>
 </body>

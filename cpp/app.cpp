@@ -2246,6 +2246,12 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     }
     paradoxScreen(w, myId, sv.camera, time);
     const Player& me = w.players[size_t(myId)];
+    static bool photo = std::getenv("MARTIAN_SEAS_NOHUD") != nullptr;  // photo mode: F2 hides the HUD
+    if (!gSocial.typing && IsKeyPressed(KEY_F2)) photo = !photo;
+    if (photo) {
+        EndDrawing();
+        return;
+    }
     hud.nameTags(w, sv.camera, viewId);
     hud.minimap(w, sv, viewId, yaw);
     if (w.mode == Mode::Explore) {
