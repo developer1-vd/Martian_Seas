@@ -845,8 +845,8 @@ Online passwords need at least 8 characters.
   `Developer1xd` and `developer1xd` are the same account. To make a different
   name the owner, in the SQL editor:
   `update ms_private.config set value = 'newname' where key = 'owner';`
-- **Admin**: the dashboard's **Table Editor** shows `profiles` (every
-  account's stats), `reports` and `crash_reports`; **Authentication → Users**
+- **Admin**: the dashboard's **Table Editor** shows `ms_accounts` (every
+  account's stats), `ms_reports` and `ms_crash_reports`; **Authentication → Users**
   lists the accounts and can ban or delete one. What the checks below took
   back is logged in `ms_private.cheat_log`.
 
@@ -1029,8 +1029,8 @@ has unlimited MarsCoin and MarsGems; **Account -> Account settings** turns
 that off to play with normal balances.
 
 Everything is part of your account, so it is saved where the account is: on
-this computer, or on the online server (the account's row in the Supabase project's `profiles`
-table). Guests earn nothing, since nothing of theirs
+this computer, or on the online server (the account's row in the Supabase project's
+`ms_accounts` table). Guests earn nothing, since nothing of theirs
 is kept.
 
 - **Suits**: eight colours and finishes, and eight designs with pieces of

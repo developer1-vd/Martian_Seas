@@ -11,7 +11,8 @@
 --     Sign In / Providers -> Email). The name as typed goes in the user's
 --     metadata ("username") and a trigger checks it here.
 --   * Everything an account has (stats, MarsCoin, MarsGems, what it owns) is
---     one JSON value in public.profiles. Players can't touch the tables: Row
+--     one JSON value in public.ms_accounts. (Every table and function here
+--     starts with ms_, so nothing else in the project is touched.) Players can't touch the tables: Row
 --     Level Security is on with no policies, so the only way in is the ms_*
 --     functions below, which check every save first:
 --       - MarsCoin, MarsGems and counts can't grow faster than a very good
@@ -25,7 +26,7 @@
 --     keep its extra coins or free items.
 --   * The owner (ms_private.config 'owner', developer1xd) has unlimited
 --     MarsCoin and MarsGems in the game and isn't checked.
---   * Reports and crash reports land in public.reports and public.crash_reports:
+--   * Reports and crash reports land in public.ms_reports and public.ms_crash_reports:
 --     read them in the Table Editor.
 --   * To ban someone: Authentication -> Users -> the user -> Ban user, or
 --       update auth.users set banned_until = 'infinity'
@@ -43,25 +44,25 @@ insert into ms_private.config values ('owner', 'developer1xd') on conflict (key)
 
 create table if not exists ms_private.prices (id text primary key, coins int not null, gems int not null);
 
-create table if not exists public.profiles (
+create table if not exists public.ms_accounts (
   user_id      uuid primary key references auth.users (id) on delete cascade,
   username     text not null unique,          -- lower case: "Dev" and "dev" are one account
   display_name text not null,                 -- as it was typed
   stats        jsonb not null default '{}',
   version      bigint not null default 0,     -- goes up with every save
-  main_id      uuid references public.profiles (user_id) on delete set null,  -- a linked alt's main
+  main_id      uuid references public.ms_accounts (user_id) on delete set null,  -- a linked alt's main
   created_at   timestamptz not null default now()
 );
-create index if not exists profiles_main on public.profiles (main_id);
+create index if not exists ms_accounts_main on public.ms_accounts (main_id);
 
 -- server-only: when each account last saved, and what it may still earn
 create table if not exists ms_private.save_meta (
-  user_id uuid primary key references public.profiles (user_id) on delete cascade,
+  user_id uuid primary key references public.ms_accounts (user_id) on delete cascade,
   at      bigint not null default 0,
   bank    jsonb
 );
 
-create table if not exists public.reports (
+create table if not exists public.ms_reports (
   id bigint generated always as identity primary key,
   at timestamptz not null default now(),
   reporter text not null,
@@ -69,7 +70,7 @@ create table if not exists public.reports (
   reason text not null,
   chat jsonb not null default '[]'
 );
-create table if not exists public.crash_reports (
+create table if not exists public.ms_crash_reports (
   id bigint generated always as identity primary key,
   at timestamptz not null default now(),
   username text not null,
@@ -82,10 +83,10 @@ create table if not exists ms_private.cheat_log (
   fixed text[] not null
 );
 
-alter table public.profiles enable row level security;
-alter table public.reports enable row level security;
-alter table public.crash_reports enable row level security;
-revoke all on public.profiles, public.reports, public.crash_reports from anon, authenticated;
+alter table public.ms_accounts enable row level security;
+alter table public.ms_reports enable row level security;
+alter table public.ms_crash_reports enable row level security;
+revoke all on public.ms_accounts, public.ms_reports, public.ms_crash_reports from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- New accounts: the name must be good, and match the made-up address
@@ -105,7 +106,7 @@ begin
   if lower(coalesce(new.email, '')) <> low || '@players.martianseas.invalid' then
     raise exception 'Sign up from the game';
   end if;
-  insert into public.profiles (user_id, username, display_name) values (new.id, low, name);
+  insert into public.ms_accounts (user_id, username, display_name) values (new.id, low, name);
   return new;
 end $$;
 
@@ -371,7 +372,7 @@ create or replace function ms_private.add_shared_to_main(main uuid, old jsonb, n
 language plpgsql security definer set search_path = '' as $$
 declare m jsonb; f text;
 begin
-  select stats into m from public.profiles where user_id = main for update;
+  select stats into m from public.ms_accounts where user_id = main for update;
   if m is null then return; end if;
   foreach f in array array['coins', 'spent', 'gems', 'gems_spent'] loop
     m := m || jsonb_build_object(f, ms_private.num(m, f) + greatest(0, ms_private.num(new, f) - ms_private.num(old, f)));
@@ -379,7 +380,7 @@ begin
   foreach f in array array['owned', 'rentals'] loop
     m := m || jsonb_build_object(f, ms_private.sorted(ms_private.set_of(m -> f) || ms_private.set_of(new -> f)));
   end loop;
-  update public.profiles set stats = m, version = version + 1 where user_id = main;
+  update public.ms_accounts set stats = m, version = version + 1 where user_id = main;
 end $$;
 
 create or replace function ms_private.wallet(main uuid) returns jsonb
@@ -388,7 +389,7 @@ language sql stable security definer set search_path = '' as $$
                             'gems', ms_private.num(stats, 'gems'), 'gems_spent', ms_private.num(stats, 'gems_spent'),
                             'owned', ms_private.sorted(ms_private.set_of(stats -> 'owned')),
                             'rentals', ms_private.sorted(ms_private.set_of(stats -> 'rentals')))
-  from public.profiles where user_id = main
+  from public.ms_accounts where user_id = main
 $$;
 
 -- Checks a password against an account's (Supabase Auth keeps bcrypt hashes).
@@ -398,11 +399,11 @@ language sql stable security definer set search_path = '' as $$
                    from auth.users where id = uid and encrypted_password like '$2%'), false)
 $$;
 
-create or replace function ms_private.me() returns public.profiles
+create or replace function ms_private.me() returns public.ms_accounts
 language plpgsql stable security definer set search_path = '' as $$
-declare p public.profiles;
+declare p public.ms_accounts;
 begin
-  select * into p from public.profiles where user_id = auth.uid();
+  select * into p from public.ms_accounts where user_id = auth.uid();
   if not found then raise exception 'Your online session has ended. Log in again.' using errcode = '28000'; end if;
   return p;
 end $$;
@@ -413,18 +414,18 @@ end $$;
 -- {id, username, display_name, main, alts, wallet (for an alt)}
 create or replace function public.ms_account() returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
-declare p public.profiles := ms_private.me(); main text;
+declare p public.ms_accounts := ms_private.me(); main text;
 begin
-  select username into main from public.profiles where user_id = p.main_id;
+  select username into main from public.ms_accounts where user_id = p.main_id;
   return jsonb_build_object('id', p.user_id, 'username', p.username, 'display_name', p.display_name, 'main', main,
-    'alts', (select coalesce(jsonb_agg(username order by username), '[]') from public.profiles where main_id = p.user_id),
+    'alts', (select coalesce(jsonb_agg(username order by username), '[]') from public.ms_accounts where main_id = p.user_id),
     'wallet', case when p.main_id is null then null else ms_private.wallet(p.main_id) end);
 end $$;
 
 -- {value, version, main, wallet}: the account's stats (an alt's wallet is its main's)
 create or replace function public.ms_get_stats() returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
-declare p public.profiles := ms_private.me(); a jsonb := public.ms_account();
+declare p public.ms_accounts := ms_private.me(); a jsonb := public.ms_account();
 begin
   return jsonb_build_object('value', p.stats, 'version', p.version, 'main', a -> 'main', 'wallet', a -> 'wallet');
 end $$;
@@ -434,14 +435,14 @@ end $$;
 create or replace function public.ms_save_stats(p_value jsonb, p_version bigint) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
-  p public.profiles;
+  p public.ms_accounts;
   t bigint := floor(extract(epoch from now()))::bigint;
   owner text := (select lower(value) from ms_private.config where key = 'owner');
   is_owner boolean;
   old jsonb; meta ms_private.save_meta; bank jsonb; value jsonb := p_value; fixed text[] := '{}'; f text;
   shared jsonb;
 begin
-  select * into p from public.profiles where user_id = auth.uid() for update;
+  select * into p from public.ms_accounts where user_id = auth.uid() for update;
   if not found then raise exception 'Your online session has ended. Log in again.' using errcode = '28000'; end if;
   if p.version <> p_version then return jsonb_build_object('conflict', true); end if;
   if jsonb_typeof(p_value) <> 'object' or octet_length(p_value::text) > 400000 then raise exception 'Those stats are not right.'; end if;
@@ -464,7 +465,7 @@ begin
   end if;
   insert into ms_private.save_meta (user_id, at, bank) values (p.user_id, t, bank)
     on conflict (user_id) do update set at = excluded.at, bank = excluded.bank;
-  update public.profiles set stats = jsonb_strip_nulls(value), version = version + 1 where user_id = p.user_id;
+  update public.ms_accounts set stats = jsonb_strip_nulls(value), version = version + 1 where user_id = p.user_id;
   return jsonb_build_object('version', p.version + 1);
 end $$;
 
@@ -472,25 +473,25 @@ end $$;
 create or replace function public.ms_link_main(p_main text, p_password text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
-  me public.profiles := ms_private.me();
-  m public.profiles;
+  me public.ms_accounts := ms_private.me();
+  m public.ms_accounts;
   bal bigint; gbal bigint;
 begin
-  select * into m from public.profiles where username = lower(coalesce(p_main, ''));
+  select * into m from public.ms_accounts where username = lower(coalesce(p_main, ''));
   if not found or not ms_private.password_ok(m.user_id, coalesce(p_password, '')) then
     raise exception 'wrong name or password for the main account';
   end if;
   if m.user_id = me.user_id then raise exception 'an account can''t be its own alt'; end if;
   if m.main_id is not null then raise exception 'that account is an alt itself'; end if;
   if me.main_id is not null then raise exception 'this account is already an alt'; end if;
-  if exists (select 1 from public.profiles where main_id = me.user_id) then raise exception 'this account has alts of its own'; end if;
-  if (select count(*) from public.profiles where main_id = m.user_id) >= 10 then raise exception 'that account has 10 alts already'; end if;
+  if exists (select 1 from public.ms_accounts where main_id = me.user_id) then raise exception 'this account has alts of its own'; end if;
+  if (select count(*) from public.ms_accounts where main_id = m.user_id) >= 10 then raise exception 'that account has 10 alts already'; end if;
   -- what the alt has moves to the main; the alt keeps its own stats
   bal := greatest(0, ms_private.num(me.stats, 'coins') - ms_private.num(me.stats, 'spent'));
   gbal := greatest(0, ms_private.num(me.stats, 'gems') - ms_private.num(me.stats, 'gems_spent'));
   perform ms_private.add_shared_to_main(m.user_id, '{}',
     jsonb_build_object('coins', bal, 'gems', gbal, 'owned', me.stats -> 'owned', 'rentals', me.stats -> 'rentals'));
-  update public.profiles
+  update public.ms_accounts
      set stats = stats || jsonb_build_object('spent', ms_private.num(stats, 'coins'), 'gems_spent', ms_private.num(stats, 'gems')),
          version = version + 1, main_id = m.user_id
    where user_id = me.user_id;
@@ -501,26 +502,26 @@ end $$;
 -- things stay with the main.
 create or replace function public.ms_unlink(p_alt text default '') returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.profiles := ms_private.me();
+declare me public.ms_accounts := ms_private.me();
 begin
   if coalesce(p_alt, '') <> '' then
-    update public.profiles set main_id = null where main_id = me.user_id and username = lower(p_alt);
+    update public.ms_accounts set main_id = null where main_id = me.user_id and username = lower(p_alt);
     if not found then raise exception 'not one of your alts'; end if;
   else
     if me.main_id is null then raise exception 'this account is not an alt'; end if;
-    update public.profiles set main_id = null where user_id = me.user_id;
+    update public.ms_accounts set main_id = null where user_id = me.user_id;
   end if;
   return '{}';
 end $$;
 
 create or replace function public.ms_report(p_target text, p_reason text, p_chat jsonb) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.profiles := ms_private.me();
+declare me public.ms_accounts := ms_private.me();
 begin
-  if (select count(*) from public.reports where reporter = me.username and at > now() - interval '1 hour') >= 30 then
+  if (select count(*) from public.ms_reports where reporter = me.username and at > now() - interval '1 hour') >= 30 then
     raise exception 'Too many reports: try again later.';
   end if;
-  insert into public.reports (reporter, target, reason, chat)
+  insert into public.ms_reports (reporter, target, reason, chat)
   values (me.username, left(coalesce(p_target, ''), 64), left(coalesce(p_reason, ''), 500),
           case when jsonb_typeof(p_chat) = 'array' and octet_length(p_chat::text) < 20000 then p_chat else '[]' end);
   return '{}';
@@ -528,20 +529,20 @@ end $$;
 
 create or replace function public.ms_crash_report(p_report jsonb) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.profiles := ms_private.me();
+declare me public.ms_accounts := ms_private.me();
 begin
-  if (select count(*) from public.crash_reports where username = me.username and at > now() - interval '1 hour') >= 20 then
+  if (select count(*) from public.ms_crash_reports where username = me.username and at > now() - interval '1 hour') >= 20 then
     return '{}';
   end if;
   if octet_length(coalesce(p_report, '{}')::text) > 100000 then raise exception 'That crash report is too big.'; end if;
-  insert into public.crash_reports (username, report) values (me.username, coalesce(p_report, '{}'));
+  insert into public.ms_crash_reports (username, report) values (me.username, coalesce(p_report, '{}'));
   return '{}';
 end $$;
 
 -- Deletes the caller's account and everything it has, once the password is right.
 create or replace function public.ms_delete_account(p_password text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.profiles := ms_private.me();
+declare me public.ms_accounts := ms_private.me();
 begin
   if not ms_private.password_ok(me.user_id, coalesce(p_password, '')) then raise exception 'Wrong password.'; end if;
   delete from auth.users where id = me.user_id;

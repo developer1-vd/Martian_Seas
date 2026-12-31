@@ -49,6 +49,12 @@ docker run -d --name ms-sb-auth --network $NET -p 127.0.0.1:9999:9999 \
     -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=true -e GOTRUE_DISABLE_SIGNUP=false \
     supabase/gotrue:v2.177.0 >/dev/null
 for _ in $(seq 60); do curl -s 127.0.0.1:9999/health | grep -q version && break; sleep 1; done
+# a project that already has a table of its own called profiles (Supabase's
+# starter templates make one): schema.sql must leave it alone
+$P <<'SQL'
+create table public.profiles (id uuid primary key references auth.users on delete cascade, updated_at timestamptz,
+  username text unique, full_name text, avatar_url text, website text);
+SQL
 $P -f server/supabase/schema.sql 2>&1 | grep -v NOTICE || true
 $P -f server/supabase/schema.sql 2>&1 | grep -v NOTICE || true   # running it twice must be fine
 $P -f server/supabase/prices.sql
@@ -59,3 +65,4 @@ for _ in $(seq 30); do curl -s 127.0.0.1:3000/ >/dev/null 2>&1 && curl -s 127.0.
 
 mkdir -p "$T/home"
 HOME="$T/home" XDG_DATA_HOME="$T/home" "$T/client_test" "$RANDOM"
+[ "$($P -At -c "select count(*) from public.profiles")" = 0 ] && echo "PASS the project's own profiles table untouched"
