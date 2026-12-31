@@ -12,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <vector>
 #include <thread>
 
 #include "accounts.hpp"
@@ -71,12 +72,22 @@ public:
     // A crash report (a JSON object), kept on the server for its admins.
     bool sendCrashReport(const std::string& json, std::string& err);
 
+    // Linked alts: this account becomes an alt of main (its password proves it
+    // is yours) and they share MarsCoin, MarsGems and items, kept on the main.
+    bool linkMain(const std::string& main, const std::string& password, std::string& err);
+    // alt "": this account stops being an alt; else a main lets that alt go.
+    bool unlink(const std::string& alt, std::string& err);
+    // What this account is linked to (asks the server again).
+    bool links(std::string& main, std::vector<std::string>& alts, std::string& err);
+    std::string mainAccount() const;  // "" if this is not an alt (as last asked)
+
 private:
     struct Reply;
     mutable std::mutex m_;      // guards everything below except the worker's own use of call()
     std::mutex callM_;          // one request at a time
     OnlineServer server_;
     std::string token_, refresh_, userId_, username_, display_;
+    std::string main_;          // linked alt: the main's name
     Stats queued_;              // waiting to be sent
     bool hasQueued_ = false, stop_ = false;
     std::thread worker_;
@@ -88,7 +99,10 @@ private:
                 std::string& err);
     bool refreshSession(bool* reached = nullptr);
     Result loadAccount(std::string& err);
+    Result loadAccountOnly(std::string& err);
     bool readStats(Stats& out, std::string& version, std::string& err);
+    Result rpc(const std::string& id, const std::string& payload, std::string& out, std::string& err);
+    bool readLinks(std::string& main, std::vector<std::string>& alts, Stats* wallet, std::string& err);
     bool sendStats(const Stats& delta, std::string& err);
     void startWorker();
     void stopWorker();

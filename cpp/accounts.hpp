@@ -40,7 +40,17 @@ struct Stats {
 struct Account {
     std::string name, salt, hash;
     Stats stats;
+    // An alt account names its main: they share MarsCoin, MarsGems and what they
+    // own (kept on the main). "" = not linked.
+    std::string main;
 };
+
+// MarsCoin, MarsGems, owned and rented items: what a linked alt shares with its main.
+Stats sharedPart(const Stats& s);
+// The rest (stats, what you wear, emotes, body, gun looks...): kept by each account.
+Stats personalPart(const Stats& s);
+// s with its shared fields taken from main's.
+void overlayShared(Stats& s, const Stats& main);
 
 // Every change re-reads the file first and saves straight away, so two copies
 // of the game on one computer (say, a host and a client) do not undo each
@@ -60,6 +70,12 @@ public:
     // importing the same file twice changes nothing) and its password stays.
     // The caller checks the passwords first.
     bool importAccount(const Account& a, std::string& err);
+    // Linking an alt to a main account (its password proves it is yours): the
+    // alt's MarsCoin, MarsGems and items move to the main, and from then on both
+    // use them. A main can't be an alt, and an alt can't have alts.
+    bool link(const std::string& alt, const std::string& main, const std::string& mainPassword, std::string& err);
+    bool unlink(const std::string& alt, std::string& err);  // the shared things stay with the main
+    std::vector<std::string> altsOf(const std::string& main);
 
     // Latest saved copy (nullptr if there is none). Valid until the next call.
     const Account* get(const std::string& name);

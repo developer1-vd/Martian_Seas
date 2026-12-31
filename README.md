@@ -669,6 +669,18 @@ session token (with the server in `server/` it lasts 30 days; after that
 you type the password once more). Turn it off with Account → *Stay logged in*, or log
 out. The saved login is `autologin.txt` in the accounts folder.
 
+### Linked alt accounts
+
+An alt account can be linked to your main one: **Account > Linked accounts >
+Make this an alt of my main account**, then the main's name and password. The
+alt's MarsCoin, MarsGems and items move to the main, and from then on both
+spend and earn from the same wallet and own the same things. Each keeps its own
+stats, what it wears, emotes, body and gun looks. A main can have up to 10
+alts; an alt can't have alts of its own. **Unlink** (from either side) stops the
+sharing; what was bought stays with the main. Local accounts link to local
+ones, online accounts to online ones on the same server (the server needs this
+version's `server/modules`).
+
 ### Moving an account to the cloud
 
 An account kept on this computer can move to the online server, so it works

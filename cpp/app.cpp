@@ -545,6 +545,9 @@ struct Profile {
             const Account* a = store.get(name);
             if (!a) { err = tr("Could not read your account."); return false; }
             s = a->stats;
+            std::string mainName = a->main;
+            if (!mainName.empty())  // a linked alt: its main's MarsCoin, MarsGems and items
+                if (const Account* m = store.get(mainName)) overlayShared(s, m->stats);
         }
         wallet = s;
         walletFor = who();
@@ -7872,14 +7875,75 @@ bool welcome(Profile& prof) {
     }
 }
 
+// Linked alts: an alt shares its main's MarsCoin, MarsGems and items.
+void linkedAccountsMenu(Profile& prof) {
+    for (;;) {
+        prof.save();
+        std::string main, err;
+        std::vector<std::string> alts;
+        if (prof.onlineAcct) {
+            Menu::busy(tr("Loading..."));
+            if (!prof.online.links(main, alts, err)) { Menu::tell(err); return; }
+        } else {
+            if (const Account* a = prof.store.get(prof.name)) main = a->main;
+            if (!main.empty() && !prof.store.get(main)) main.clear();
+            alts = prof.store.altsOf(prof.name);
+        }
+        std::vector<std::string> items, notes;
+        std::string title;
+        if (!main.empty()) {
+            title = trf("{0} is an alt of {1}", {prof.name, main});
+            items = {trf("Unlink from {0}", {main}), tr("Back")};
+            notes = {tr("the MarsCoin, MarsGems and items stay with the main"), ""};
+        } else {
+            title = alts.empty() ? trf("Linked accounts: {0}", {prof.name}) : trf("{0} is a main account", {prof.name});
+            if (alts.empty()) items.push_back(tr("Make this an alt of my main account")), notes.push_back(tr("they share MarsCoin, MarsGems and items"));
+            for (auto& a : alts) items.push_back(trf("Unlink the alt {0}", {a})), notes.push_back(tr("it stops sharing; what it bought stays here"));
+            items.push_back(tr("Back")), notes.push_back("");
+        }
+        int c = Menu::choose(title, items, 0, notes);
+        if (c < 0 || c == int(items.size()) - 1) return;
+        if (!main.empty()) {  // unlink this alt
+            bool ok = prof.onlineAcct ? prof.online.unlink("", err) : prof.store.unlink(prof.name, err);
+            if (ok) prof.loadWallet(err);
+            Menu::tell(ok ? trf("Unlinked from {0}.", {main}) : err);
+            continue;
+        }
+        if (alts.empty() && c == 0) {
+            std::string m, pw;
+            if (!Menu::ask(tr("Your main account's name"), m) || m.empty()) continue;
+            if (!Menu::ask(trf("{0}'s password", {m}), pw, true)) continue;
+            if (Menu::choose(trf("Link {0} to {1}?", {prof.name, m}), {tr("Link them"), tr("Back")}, 0,
+                             {trf("{0}'s MarsCoin, MarsGems and items move to {1}, and both use them from now on", {prof.name, m}), ""}) != 0)
+                continue;
+            bool ok;
+            if (prof.onlineAcct) {
+                Menu::busy(tr("Linking..."));
+                ok = prof.online.linkMain(m, pw, err);
+            } else {
+                ok = prof.store.link(prof.name, m, pw, err);
+            }
+            if (ok) prof.loadWallet(err);
+            Menu::tell(ok ? trf("Linked: {0} now shares {1}'s MarsCoin, MarsGems and items.", {prof.name, m}) : err);
+            continue;
+        }
+        size_t k = size_t(c) - (alts.empty() ? 1 : 0);
+        if (k < alts.size()) {
+            bool ok = prof.onlineAcct ? prof.online.unlink(alts[k], err) : prof.store.unlink(alts[k], err);
+            Menu::tell(ok ? trf("{0} is not linked any more.", {alts[k]}) : err);
+        }
+    }
+}
+
 bool onlineAccountMenu(Profile& prof) {
     for (;;) {
         bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0} (online, {1})", {prof.name, prof.online.serverLabel()}),
                              {tr("My stats"), tr("Change password"), tr("Add stats from this computer"), tr("Log out"), tr("Delete account"),
                               opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"), tr("Add stats from a file"),
-                              tr("Account settings"), tr("Back")});
-        if (c < 0 || c == 9) return true;
+                              tr("Account settings"), tr("Linked accounts"), tr("Back")});
+        if (c < 0 || c == 10) return true;
+        if (c == 9) { linkedAccountsMenu(prof); continue; }
         if (c == 8) { accountSettings(prof); continue; }
         if (c == 5) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
         if (c == 6) { exportOnlineAccount(prof); continue; }
@@ -8016,9 +8080,11 @@ bool accountMenu(Profile& prof) {
         bool stay = loginRemembered(prof);
         int c = Menu::choose(trf("Account: {0}", {prof.name}), {tr("My stats"), tr("Change password"), tr("Log out"), tr("Delete account"),
                                                                opt("Stay logged in", tr(stay ? "on" : "off")), tr("Export to a file"),
-                                                               tr("Move to the cloud"), tr("Account settings"), tr("Back")},
-                             0, {"", "", "", "", "", "", tr("keep it on the online server, for every computer"), "", ""});
-        if (c < 0 || c == 8) return true;
+                                                               tr("Move to the cloud"), tr("Account settings"), tr("Linked accounts"), tr("Back")},
+                             0, {"", "", "", "", "", "", tr("keep it on the online server, for every computer"), "",
+                                 tr("link alts to a main: they share MarsCoin, MarsGems and items"), ""});
+        if (c < 0 || c == 9) return true;
+        if (c == 8) { linkedAccountsMenu(prof); continue; }
         if (c == 7) { accountSettings(prof); continue; }
         if (c == 4) { if (stay) forgetLogin(); else rememberLogin(prof); continue; }
         if (c == 5) { exportLocalAccount(prof); continue; }

@@ -5,6 +5,12 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Linked alt accounts.** Link an alt to your main account (Account > Linked
+accounts) and they share MarsCoin, MarsGems and items; the online server checks
+it. Online servers need the new `server/modules`.
+
+**A 404 page** for the website: lost on Mars, with the way back.
+
 **Crash reports.** After a crash the game starts again and opens a report
 window to say what happened and send it; the owner gets "Sorry Boss!". The
 game now calls its owner Boss.

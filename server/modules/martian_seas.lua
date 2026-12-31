@@ -298,24 +298,153 @@ local function check(old, new, bank, t)
   return out, fixed
 end
 
+-- Linked alts: an alt account shares its main's MarsCoin, MarsGems and items.
+-- links/main on the alt names its main, links/alts on the main lists its alts;
+-- only the server writes them. The shared things live in the main's profile.
+local LINKS = "links"
+local EMAIL_DOMAIN = "@players.martianseas.invalid"   -- as the game makes them (online.cpp)
+local SHARED_NUM = {"coins", "spent", "gems", "gems_spent"}
+local SHARED_SET = {"owned", "rentals"}
+
+local function read_obj(collection, key, uid)
+  local r = nk.storage_read({{collection = collection, key = key, user_id = uid}})
+  if r[1] then return r[1].value or {}, r[1].version end
+  return nil, nil
+end
+
+local function main_of(uid)
+  local v = read_obj(LINKS, "main", uid)
+  if v and type(v.id) == "string" and v.id ~= "" then return v end
+  return nil
+end
+
+local function alts_of(uid)
+  local v = read_obj(LINKS, "alts", uid)
+  if v and type(v.alts) == "table" then return v.alts end
+  return {}
+end
+
+local function write_links(uid, key, value)
+  nk.storage_write({{collection = LINKS, key = key, user_id = uid, value = value, permission_read = 1, permission_write = 0}})
+end
+
+-- Adds what changed in the shared fields (old -> new) to the main's profile.
+local function add_shared_to_main(main_id, old, new)
+  for _ = 1, 5 do
+    local m, version = read_obj(COLLECTION, KEY, main_id)
+    m = m or {}
+    for _, f in ipairs(SHARED_NUM) do
+      m[f] = num(m[f]) + math.max(0, num(new[f]) - num(old[f]))
+    end
+    for _, f in ipairs(SHARED_SET) do
+      local s = set_of(m[f])
+      for v in pairs(set_of(new[f])) do s[v] = true end
+      m[f] = list_of(s)
+    end
+    local ok = pcall(nk.storage_write, {{collection = COLLECTION, key = KEY, user_id = main_id, value = m,
+                                         version = version or "*", permission_read = 1, permission_write = 1}})
+    if ok then return true end
+  end
+  nk.logger_warn("linked alt: could not save to the main " .. main_id)
+  return false
+end
+
+-- link_main {main, password}: the caller becomes an alt of main.
+local function rpc_link_main(context, payload)
+  local ok, p = pcall(nk.json_decode, payload or "")
+  if not ok or type(p) ~= "table" or type(p.main) ~= "string" or type(p.password) ~= "string" then
+    error({"main and password needed", 3})
+  end
+  local me = context.user_id
+  local good, main_id, main_name = pcall(nk.authenticate_email, string.lower(p.main) .. EMAIL_DOMAIN, p.password, nil, false)
+  if not good or not main_id then error({"wrong name or password for the main account", 16}) end
+  if main_id == me then error({"an account can't be its own alt", 3}) end
+  if main_of(main_id) then error({"that account is an alt itself", 9}) end
+  if main_of(me) then error({"this account is already an alt", 9}) end
+  if #alts_of(me) > 0 then error({"this account has alts of its own", 9}) end
+  local alts = alts_of(main_id)
+  if #alts >= 10 then error({"that account has 10 alts already", 9}) end
+  -- what the alt has moves to the main; the alt keeps its own stats
+  local mine = read_obj(COLLECTION, KEY, me) or {}
+  local bal = math.max(0, num(mine.coins) - num(mine.spent))
+  local gbal = math.max(0, num(mine.gems) - num(mine.gems_spent))
+  add_shared_to_main(main_id, {coins = 0, gems = 0, spent = 0, gems_spent = 0},
+                     {coins = bal, gems = gbal, spent = 0, gems_spent = 0, owned = mine.owned, rentals = mine.rentals})
+  mine.spent, mine.gems_spent = num(mine.coins), num(mine.gems)
+  nk.storage_write({{collection = COLLECTION, key = KEY, user_id = me, value = mine, permission_read = 1, permission_write = 1}})
+  alts[#alts + 1] = {id = me, name = context.username}
+  write_links(main_id, "alts", {alts = alts})
+  write_links(me, "main", {id = main_id, name = main_name})
+  return nk.json_encode({main = main_name})
+end
+
+local function drop_alt(main_id, alt_id)
+  local kept = {}
+  for _, a in ipairs(alts_of(main_id)) do if a.id ~= alt_id then kept[#kept + 1] = a end end
+  write_links(main_id, "alts", {alts = kept})
+  nk.storage_delete({{collection = LINKS, key = "main", user_id = alt_id}})
+end
+
+-- unlink {alt?}: an alt leaves its main, or a main lets an alt (by name) go.
+-- The shared things stay with the main.
+local function rpc_unlink(context, payload)
+  local ok, p = pcall(nk.json_decode, payload or "{}")
+  if not ok or type(p) ~= "table" then p = {} end
+  local me = context.user_id
+  if type(p.alt) == "string" and p.alt ~= "" then
+    for _, a in ipairs(alts_of(me)) do
+      if string.lower(a.name or "") == string.lower(p.alt) then drop_alt(me, a.id); return "{}" end
+    end
+    error({"not one of your alts", 5})
+  end
+  local m = main_of(me)
+  if not m then error({"this account is not an alt", 9}) end
+  drop_alt(m.id, me)
+  return "{}"
+end
+
+-- links: {main = name or nil, alts = {names}, wallet = the main's shared things (for an alt)}
+local function rpc_links(context, payload)
+  local me = context.user_id
+  local out = {alts = {}}
+  for _, a in ipairs(alts_of(me)) do out.alts[#out.alts + 1] = a.name end
+  local m = main_of(me)
+  if m then
+    out.main = m.name
+    local w = read_obj(COLLECTION, KEY, m.id) or {}
+    out.wallet = {}
+    for _, f in ipairs(SHARED_NUM) do out.wallet[f] = num(w[f]) end
+    for _, f in ipairs(SHARED_SET) do out.wallet[f] = list_of(set_of(w[f])) end
+  end
+  return nk.json_encode(out)
+end
+
 local function before_write(context, payload)
   if not context.user_id or context.user_id == "" then return payload end  -- the server itself
   local is_owner = string.lower(context.username or "") == owner_name(context)
   local t = now()
   local bank = nil
   for _, obj in ipairs(payload.objects or {}) do
-    if obj.collection == META then return nil end
+    if obj.collection == META or obj.collection == LINKS then return nil end
     if obj.collection == COLLECTION and obj.key == KEY then
       local ok, new = pcall(nk.json_decode, obj.value or "")
       if not ok or type(new) ~= "table" then return nil end
-      if not is_owner then
+      local link = main_of(context.user_id)
+      if not is_owner or link then
         local saved = nk.storage_read({{collection = COLLECTION, key = KEY, user_id = context.user_id}})
         local old = (saved[1] and saved[1].value) or {}
+        if link then  -- a linked alt: its MarsCoin, MarsGems and items are its main's
+          local m = read_obj(COLLECTION, KEY, link.id) or {}
+          for _, f in ipairs(SHARED_NUM) do old[f] = num(m[f]) end
+          for _, f in ipairs(SHARED_SET) do old[f] = m[f] end
+        end
         local meta = nk.storage_read({{collection = META, key = KEY, user_id = context.user_id}})
         local m = (meta[1] and meta[1].value) or {}
         local last = num(m.at, 0)
         bank = refill(m.bank, last > 0 and (t - last) or 0)
-        local value, fixed = check(old, new, bank, t)
+        local value, fixed
+        if is_owner then value, fixed = new, {} else value, fixed = check(old, new, bank, t) end
+        if link then add_shared_to_main(link.id, old, value) end
         if #fixed > 0 then
           nk.logger_warn(string.format("anti-cheat: %s: %s", context.username or context.user_id, table.concat(fixed, ", ")))
         end
@@ -332,7 +461,7 @@ end
 local function before_delete(context, payload)
   if not context.user_id or context.user_id == "" then return payload end
   for _, id in ipairs(payload.object_ids or {}) do
-    if id.collection == COLLECTION or id.collection == META then return nil end
+    if id.collection == COLLECTION or id.collection == META or id.collection == LINKS then return nil end
   end
   return payload
 end
@@ -352,6 +481,9 @@ end
 nk.register_req_before(before_auth, "AuthenticateEmail")
 nk.register_req_before(before_write, "WriteStorageObjects")
 nk.register_req_before(before_delete, "DeleteStorageObjects")
+nk.register_rpc(rpc_link_main, "link_main")
+nk.register_rpc(rpc_unlink, "unlink")
+nk.register_rpc(rpc_links, "links")
 
 -- for tests (server/test_checks.lua runs check() without a server)
 return {check = check, daily = daily, refill = refill}

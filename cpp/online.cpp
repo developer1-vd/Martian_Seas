@@ -361,6 +361,15 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
 }
 
 Online::Result Online::loadAccount(std::string& err) {
+    Result res0 = loadAccountOnly(err);
+    if (res0 != OK) return res0;
+    std::string m, e;
+    std::vector<std::string> alts;
+    readLinks(m, alts, nullptr, e);  // an older server without links: not an alt
+    return OK;
+}
+
+Online::Result Online::loadAccountOnly(std::string& err) {
     Reply acct;
     Result res = call("GET", "/v2/account", "", true, acct, err);
     if (res != OK) return res;
@@ -436,6 +445,7 @@ void Online::logout() {
     refresh_.clear();
     userId_.clear();
     username_.clear();
+    main_.clear();
     display_.clear();
 }
 
@@ -477,6 +487,18 @@ bool Online::readStats(Stats& out, std::string& version, std::string& err) {
         Json::parse(objs.arr[0]["value"].text(), value);
         out = statsFrom(value);
         version = objs.arr[0]["version"].text();
+    }
+    bool linked;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        linked = !main_.empty();
+    }
+    if (linked) {  // a linked alt: MarsCoin, MarsGems and items are the main's
+        std::string m;
+        std::vector<std::string> alts;
+        Stats w;
+        if (!readLinks(m, alts, &w, err)) return false;
+        if (!m.empty()) overlayShared(out, w);
     }
     return true;
 }
@@ -586,6 +608,57 @@ bool Online::report(const std::string& target, const std::string& reason, const 
     std::lock_guard<std::mutex> calls(callM_);
     Reply r;
     return call("PUT", "/v2/storage", body, true, r, err) == OK;
+}
+
+Online::Result Online::rpc(const std::string& id, const std::string& payload, std::string& out, std::string& err) {
+    Reply r;
+    Result res = call("POST", "/v2/rpc/" + id, jsonQuote(payload), true, r, err);
+    if (res == OK) out = r.json["payload"].text();
+    return res;
+}
+
+bool Online::readLinks(std::string& main, std::vector<std::string>& alts, Stats* wallet, std::string& err) {
+    std::string out;
+    main.clear(), alts.clear();
+    if (rpc("links", "{}", out, err) != OK) return false;
+    Json j;
+    Json::parse(out, j);
+    main = j["main"].text();
+    for (auto& a : j["alts"].arr) alts.push_back(a.text());
+    if (wallet && !main.empty()) *wallet = statsFrom(j["wallet"]);
+    std::lock_guard<std::mutex> g(m_);
+    main_ = main;
+    return true;
+}
+
+bool Online::linkMain(const std::string& main, const std::string& password, std::string& err) {
+    std::lock_guard<std::mutex> calls(callM_);
+    std::string out;
+    if (rpc("link_main", "{\"main\":" + jsonQuote(main) + ",\"password\":" + jsonQuote(password) + "}", out, err) != OK) return false;
+    std::string m;
+    std::vector<std::string> alts;
+    readLinks(m, alts, nullptr, err);
+    return true;
+}
+
+bool Online::unlink(const std::string& alt, std::string& err) {
+    std::lock_guard<std::mutex> calls(callM_);
+    std::string out;
+    if (rpc("unlink", alt.empty() ? std::string("{}") : "{\"alt\":" + jsonQuote(alt) + "}", out, err) != OK) return false;
+    std::string m;
+    std::vector<std::string> alts;
+    readLinks(m, alts, nullptr, err);
+    return true;
+}
+
+bool Online::links(std::string& main, std::vector<std::string>& alts, std::string& err) {
+    std::lock_guard<std::mutex> calls(callM_);
+    return readLinks(main, alts, nullptr, err);
+}
+
+std::string Online::mainAccount() const {
+    std::lock_guard<std::mutex> g(m_);
+    return main_;
 }
 
 bool Online::sendCrashReport(const std::string& json, std::string& err) {

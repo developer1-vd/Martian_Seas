@@ -388,6 +388,7 @@ Account* AccountStore::find(const std::string& name) {
 //   coins spent owned skin weapon hidden   (the shop: older files end before these)
 //   gems gemsSpent rentals secondary gunskin dailyDay dailyStreak shields flags
 //   emotes (space separated, "-" an empty slot) body guns anims (space separated)
+//   main (a linked alt: its main account's name)
 bool AccountStore::load(std::string& err) {
     accounts_.clear();
     std::ifstream in(path_);
@@ -400,7 +401,7 @@ bool AccountStore::load(std::string& err) {
         std::string field;
         while (std::getline(ss, field, '\t')) f.push_back(field);
         if (f.size() < 3) continue;
-        f.resize(29);
+        f.resize(30);
         Account a;
         a.name = f[0];
         a.salt = f[1];
@@ -439,6 +440,7 @@ bool AccountStore::load(std::string& err) {
             std::string e;
             while (es >> e) addAccountItem(k ? a.stats.anims : a.stats.guns, e, k == 0);
         }
+        a.main = f[29];
         accounts_.push_back(a);
     }
     if (in.bad()) { err = trf("could not read {0}", {path_}); return false; }
@@ -466,7 +468,7 @@ bool AccountStore::save(std::string& err) const {
             for (size_t i = 0; i < a.stats.guns.size(); ++i) out << (i ? " " : "") << a.stats.guns[i];
             out << '\t';
             for (size_t i = 0; i < a.stats.anims.size(); ++i) out << (i ? " " : "") << a.stats.anims[i];
-            out << '\n';
+            out << '\t' << a.main << '\n';
         }
         if (!out) { err = trf("could not write {0}", {tmp}); return false; }
     }
@@ -535,11 +537,83 @@ bool AccountStore::remove(const std::string& name, const std::string& password, 
     return save(err);
 }
 
-bool AccountStore::addStats(const std::string& name, const Stats& d, std::string& err) {
+Stats sharedPart(const Stats& s) {
+    Stats o;
+    o.coins = s.coins, o.spent = s.spent, o.gems = s.gems, o.gemsSpent = s.gemsSpent;
+    o.owned = s.owned, o.rentals = s.rentals;
+    return o;
+}
+
+Stats personalPart(const Stats& s) {
+    Stats o = s;
+    o.coins = o.spent = o.gems = o.gemsSpent = 0;
+    o.owned.clear(), o.rentals.clear();
+    return o;
+}
+
+void overlayShared(Stats& s, const Stats& m) {
+    s.coins = m.coins, s.spent = m.spent, s.gems = m.gems, s.gemsSpent = m.gemsSpent;
+    s.owned = m.owned, s.rentals = m.rentals;
+}
+
+bool AccountStore::link(const std::string& altName, const std::string& mainName, const std::string& pw, std::string& err) {
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    Account* alt = find(altName);
+    Account* m = find(mainName);
+    if (!alt) { err = tr("Account not found."); return false; }
+    if (!m || !sameHash(m->hash, hashPassword(m->salt, pw))) { err = tr("Wrong name or password for the main account."); return false; }
+    if (alt == m) { err = tr("An account can't be its own alt."); return false; }
+    if (isTestAccountName(alt->name) || isTestAccountName(m->name)) { err = tr("Test accounts can't be linked."); return false; }
+    if (!m->main.empty()) { err = trf("{0} is an alt itself. Link to its main, {1}.", {m->name, m->main}); return false; }
+    if (!alt->main.empty()) { err = trf("This account is already an alt of {0}.", {alt->main}); return false; }
+    for (auto& x : accounts_)
+        if (lower(x.main) == lower(alt->name)) { err = tr("This account has alts of its own, so it can't be an alt."); return false; }
+    // what the alt had moves to the main
+    m->stats.coins += alt->stats.balance();
+    m->stats.gems += alt->stats.gemBalance();
+    m->stats.owned.insert(alt->stats.owned.begin(), alt->stats.owned.end());
+    m->stats.rentals.insert(alt->stats.rentals.begin(), alt->stats.rentals.end());
+    alt->stats.coins = alt->stats.spent = alt->stats.gems = alt->stats.gemsSpent = 0;
+    alt->stats.owned.clear(), alt->stats.rentals.clear();
+    alt->main = m->name;
+    return save(err);
+}
+
+bool AccountStore::unlink(const std::string& altName, std::string& err) {
+    FileLock lock(dir_);
+    if (!load(err)) return false;
+    Account* alt = find(altName);
+    if (!alt) { err = tr("Account not found."); return false; }
+    alt->main.clear();
+    return save(err);
+}
+
+std::vector<std::string> AccountStore::altsOf(const std::string& mainName) {
+    std::vector<std::string> out;
+    std::string e;
+    if (!load(e)) return out;
+    for (auto& x : accounts_) if (!x.main.empty() && lower(x.main) == lower(mainName)) out.push_back(x.name);
+    return out;
+}
+
+bool AccountStore::addStats(const std::string& name, const Stats& dIn, std::string& err) {
     FileLock lock(dir_);
     if (!load(err)) return false;
     Account* a = find(name);
     if (!a) { err = tr("Account not found."); return false; }
+    Stats d = dIn;
+    if (!a->main.empty()) {  // an alt: MarsCoin, MarsGems and items go to the main
+        if (Account* m = find(a->main)) {
+            Stats sh = sharedPart(d);
+            m->stats.coins += sh.coins, m->stats.spent += sh.spent, m->stats.gems += sh.gems, m->stats.gemsSpent += sh.gemsSpent;
+            m->stats.owned.insert(sh.owned.begin(), sh.owned.end());
+            m->stats.rentals.insert(sh.rentals.begin(), sh.rentals.end());
+            d = personalPart(d);
+        } else {
+            a->main.clear();  // the main was deleted: this one stands alone again
+        }
+    }
     a->stats.kills += d.kills;
     a->stats.deaths += d.deaths;
     a->stats.matches += d.matches;

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lost on Mars - Martian Seas</title>
+<meta name="robots" content="noindex">
+<style>
+  :root { --gold: #ffcd5a; --sea: #64beff; --rust: #e8783c; --ink: #eceaf2; --dim: #a8a3b8; --line: #2a2538; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(ellipse at 70% 35%, #3a1a10 0%, #07060c 62%), #07060c; }
+  .stars { position: fixed; inset: 0; opacity: .6; pointer-events: none;
+    background-image: radial-gradient(1px 1px at 10% 20%, #fff8, transparent), radial-gradient(1px 1px at 30% 70%, #fff6, transparent),
+      radial-gradient(1px 1px at 55% 15%, #fff9, transparent), radial-gradient(1px 1px at 80% 60%, #fff7, transparent),
+      radial-gradient(1px 1px at 90% 25%, #fff5, transparent), radial-gradient(1px 1px at 20% 90%, #fff6, transparent),
+      radial-gradient(1.5px 1.5px at 45% 45%, #fffa, transparent), radial-gradient(1px 1px at 70% 85%, #fff6, transparent),
+      radial-gradient(1px 1px at 5% 55%, #fff7, transparent), radial-gradient(1.5px 1.5px at 62% 92%, #fff8, transparent);
+    animation: twinkle 6s ease-in-out infinite alternate; }
+  @keyframes twinkle { from { opacity: .35; } to { opacity: .75; } }
+  main { position: relative; min-height: 100%; display: grid; place-items: center; padding: 24px; text-align: center; }
+  .scene { position: relative; width: min(380px, 78vw, 40vh); aspect-ratio: 1; margin: 0 auto 8px; }
+  .planet { position: absolute; inset: 14%; border-radius: 50%;
+    background: radial-gradient(circle at 34% 30%, #f6a066 0%, #d2602e 38%, #8c3418 72%, #3c1208 100%);
+    box-shadow: inset -30px -24px 60px #0008, 0 0 80px #e8783c40; animation: spin 60s linear infinite; }
+  .planet::before, .planet::after { content: ""; position: absolute; border-radius: 50%; background: #0000; box-shadow: inset 4px 4px 10px #0006, inset -2px -2px 6px #ffb08040; }
+  .planet::before { width: 22%; height: 22%; left: 52%; top: 26%; }
+  .planet::after { width: 13%; height: 13%; left: 28%; top: 58%; }
+  .cap { position: absolute; left: 30%; top: 15%; width: 40%; height: 9%; border-radius: 50%; background: #fff6ee; filter: blur(2px); opacity: .85; }
+  .ring { position: absolute; left: -6%; right: -6%; top: 44%; height: 14%; border-radius: 50%; border: 3px solid #ffcd5a99;
+    transform: rotate(-14deg); }
+  .sea { position: absolute; left: 40%; top: 46%; width: 30%; height: 16%; border-radius: 45% 55% 50% 40%; background: #3a8ad0cc; filter: blur(1px);
+    box-shadow: 0 0 12px #64beff80; }
+  .astro { position: absolute; width: 17%; right: 2%; top: 6%; animation: drift 7s ease-in-out infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes drift { 0%, 100% { transform: translate(0, 0) rotate(-12deg); } 50% { transform: translate(-14px, 18px) rotate(14deg); } }
+  h1 { margin: 0; font-size: clamp(60px, min(14vw, 13vh), 130px); line-height: 1; letter-spacing: 4px; color: var(--gold);
+    text-shadow: 0 0 30px #ffcd5a40; }
+  h1 span { color: var(--sea); }
+  h2 { margin: 6px 0 4px; font-size: clamp(22px, 4vw, 32px); }
+  p { margin: 6px auto; max-width: 560px; color: var(--dim); }
+  code { font: 14px ui-monospace, monospace; background: #1b1726; padding: 2px 8px; border-radius: 4px; color: var(--ink); overflow-wrap: anywhere; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin-top: 26px; }
+  .btn { display: inline-block; padding: 13px 22px; border-radius: 10px; text-decoration: none; font-weight: 600; color: var(--ink);
+    border: 1px solid var(--line); background: #1b1726; transition: border-color .15s, transform .15s; }
+  .btn:hover { border-color: var(--gold); transform: translateY(-1px); }
+  .btn.play { background: linear-gradient(90deg, var(--rust), #f0a040); color: #160b05; border: none; }
+  .coords { margin-top: 22px; font: 13px ui-monospace, monospace; color: #6d6880; }
+  @media (prefers-reduced-motion: reduce) { .planet, .astro, .stars { animation: none; } }
+</style>
+</head>
+<body>
+<div class="stars"></div>
+<main>
+  <div>
+    <div class="scene" aria-hidden="true">
+      <div class="ring"></div>
+      <div class="planet"><div class="cap"></div><div class="sea"></div></div>
+      <svg class="astro" viewBox="0 0 60 80">
+        <rect x="16" y="30" width="28" height="30" rx="8" fill="#ece8e0"/>
+        <rect x="20" y="34" width="20" height="10" rx="3" fill="#e8783c"/>
+        <circle cx="30" cy="20" r="16" fill="#ece8e0"/>
+        <ellipse cx="30" cy="21" rx="10" ry="8" fill="#ffb040"/>
+        <ellipse cx="26" cy="18" rx="3" ry="2" fill="#fff8"/>
+        <rect x="4" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(-25 10 38)"/>
+        <rect x="44" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(30 50 38)"/>
+        <rect x="18" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
+        <rect x="33" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
+        <rect x="16" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
+        <rect x="31" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
+      </svg>
+    </div>
+    <h1>4<span>0</span>4</h1>
+    <h2>Lost on Mars</h2>
+    <p>This page drifted off into the Martian seas. Nothing is here: <code id="path"></code></p>
+    <p>Maybe a time paradox ate it.</p>
+    <div class="buttons">
+      <a class="btn play" id="play" href="play.html">Play the demo</a>
+      <a class="btn" id="home" href="./">Back to the home page</a>
+      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas/releases/latest">Download the game</a>
+    </div>
+    <div class="coords" id="coords"></div>
+  </div>
+</main>
+<script>
+  // On GitHub Pages the site lives under /<repository>/; links must work from any depth.
+  (function () {
+    var parts = location.pathname.split("/").filter(Boolean);
+    var base = location.hostname.endsWith("github.io") && parts.length ? "/" + parts[0] + "/" : "/";
+    document.getElementById("home").href = base;
+    document.getElementById("play").href = base + "play.html";
+    document.getElementById("path").textContent = location.pathname;
+    var lat = (Math.random() * 180 - 90).toFixed(1), lon = (Math.random() * 360).toFixed(1);
+    document.getElementById("coords").textContent = "last signal: " + Math.abs(lat) + (lat < 0 ? "S " : "N ") + lon + "E, somewhere on Mars";
+  })();
+</script>
+</body>
+</html>

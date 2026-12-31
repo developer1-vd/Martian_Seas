@@ -97,4 +97,46 @@ check("an Animator clip over 5000 characters is dropped", not v.get("anims"), re
 for name in ("test", "Demo"):
     st, j = req("POST", f"/v2/account/authenticate/email?create=true&username={name.lower()}", {"email": name.lower() + run + "@test.invalid", "password": "password123"}, basic=True)
     check(f"nobody can make an online account called {name}", st >= 400, f"status {st}")
+# linked alts share MarsCoin, MarsGems and items, kept on the main
+def login_game(name):  # as the game makes accounts, so link_main can check the password
+    st, j = req("POST", f"/v2/account/authenticate/email?create=true&username={name}", {"email": name + "@players.martianseas.invalid", "password": "password123"}, basic=True)
+    assert st == 200, (st, j)
+    tok = j["token"]; st, a = req("GET", "/v2/account", token=tok)
+    return tok, a["user"]["id"]
+def rpc(tok, id, payload):
+    st, j = req("POST", f"/v2/rpc/{id}", json.dumps(payload), token=tok)
+    return st, json.loads(j.get("payload") or "{}") if st == 200 else j
+tm, um = login_game("main" + run)
+ta, ua = login_game("alt" + run)
+tx, ux = login_game("other" + run)
+save(tm, um, {"coins": 100})
+save(ta, ua, {"coins": 60, "kills": 3})
+st, j = rpc(ta, "link_main", {"main": "main" + run, "password": "wrong-password"})
+check("linking needs the main's password", st >= 400, f"status {st}")
+st, j = rpc(ta, "link_main", {"main": "main" + run, "password": "password123"})
+check("an alt links to its main", st == 200 and j.get("main") == "main" + run, f"{st} {j}")
+vm, _ = read(tm, um)
+check("the alt's MarsCoin move to the main", vm.get("coins", 0) - vm.get("spent", 0) == 160, f"{vm.get('coins')} {vm.get('spent')}")
+st, j = rpc(ta, "links", {})
+check("the alt sees the main's wallet", j.get("main") == "main" + run and j["wallet"]["coins"] - j["wallet"]["spent"] == 160, str(j)[:120])
+# the alt earns, as the game saves it: read its own object with the main's wallet on top, add, write
+v, ver = read(ta, ua)
+for f in ("coins", "spent", "gems", "gems_spent"): v[f] = j["wallet"][f]
+v["owned"], v["rentals"] = j["wallet"]["owned"], j["wallet"]["rentals"]
+v["coins"] += 40; v["kills"] = v.get("kills", 0) + 2
+st, r = req("PUT", "/v2/storage", {"objects": [{"collection": "stats", "key": "profile", "value": json.dumps(v), "version": ver, "permission_read": 1, "permission_write": 1}]}, token=ta)
+vm, _ = read(tm, um); va, _ = read(ta, ua)
+check("what an alt earns goes to the main", vm.get("coins", 0) - vm.get("spent", 0) == 200, f"{vm.get('coins')} {vm.get('spent')}")
+check("an alt keeps its own knockouts", va.get("kills") == 5 and vm.get("kills", 0) == 0, f"{va.get('kills')} {vm.get('kills')}")
+st, j = rpc(tx, "link_main", {"main": "alt" + run, "password": "password123"})
+check("an alt can't be a main", st >= 400, f"status {st}")
+st, j = rpc(tm, "link_main", {"main": "other" + run, "password": "password123"})
+check("a main can't become an alt", st >= 400, f"status {st}")
+st, r = req("PUT", "/v2/storage", {"objects": [{"collection": "links", "key": "main", "value": json.dumps({"id": um, "name": "x"}), "permission_read": 1, "permission_write": 1}]}, token=tx)
+check("players can't write links themselves", st >= 400, f"status {st}")
+st, j = rpc(tm, "links", {})
+check("the main lists its alt", j.get("alts") == ["alt" + run], str(j))
+st, j = rpc(tm, "unlink", {"alt": "alt" + run})
+st2, j2 = rpc(ta, "links", {})
+check("a main can unlink an alt", st == 200 and not j2.get("main"), f"{st} {j2}")
 print(f"{sum(results)}/{len(results)} passed")
