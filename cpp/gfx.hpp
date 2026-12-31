@@ -49,6 +49,9 @@ struct Gfx {
     Material mat{};       // lit material, colour set per draw
     Material skyMat{}, planetMat{}, depthMat{};
     Font font{}, bold{};
+    // the home screen's faces: Anton (a condensed poster face, Latin only) and
+    // Fira Sans Extra Condensed (with Cyrillic, so it stands in for Anton in Russian)
+    Font display{}, cond{}, condBold{};
 
     // supersampling: the 3D scene is drawn at up to 2x the window size, in HDR
     RenderTexture2D target{};
@@ -102,6 +105,10 @@ struct Gfx {
     void text(const std::string& s, float x, float y, float size, Color c, bool isBold = false) const;
     float textWidth(const std::string& s, float size, bool isBold = false) const;
     void textCentered(const std::string& s, float cx, float y, float size, Color c, bool isBold = false) const;
+    enum Face { FACE_DISPLAY, FACE_COND, FACE_COND_BOLD };
+    // text in one of the home screen's faces; spacing is extra space between letters, as a share of the size
+    void textFace(Face f, const std::string& s, float x, float y, float size, Color c, float spacing = 0) const;
+    float textFaceWidth(Face f, const std::string& s, float size, float spacing = 0) const;
     void panel(float x, float y, float w, float h, Color c = {10, 8, 14, 190}) const;
 
     // draw a unit mesh with a transform and colour using the lit shader.

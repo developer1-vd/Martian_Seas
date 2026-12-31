@@ -458,7 +458,7 @@ std::vector<std::string> wrap(const std::string& text, float size, float width, 
     return out;
 }
 // Text cut to a width with "..." (whole UTF-8 letters).
-std::string fit(const std::string& t, float size, float width, bool bold = false) {
+[[maybe_unused]] std::string fit(const std::string& t, float size, float width, bool bold = false) {
     if (gfx.textWidth(t, size, bold) <= width) return t;
     std::string s = t;
     while (!s.empty() && gfx.textWidth(s + "...", size, bold) > width) {
@@ -9340,8 +9340,8 @@ Start startScreen(const Profile& prof, int& sel) {
     EnableCursor();
     freshFrame();
     struct Restore { ~Restore() { gBack->start = false; } } restore;
-    const float rowW = 1260, tileH = 92, gap = 18;
-    const double shownAt = GetTime();  // the tiles come in, one after another
+    const double shownAt = GetTime();  // the words come in, one column after another
+    float barX = -1, barY = 0, barW = 0;    // the bar under the pick slides to it
     while (!closing()) {
         int r = idx[size_t(sel)].first, c = idx[size_t(sel)].second;
         auto pick = [&](int rr, int cc) {
@@ -9350,58 +9350,94 @@ Start startScreen(const Profile& prof, int& sel) {
             for (size_t i = 0; i < idx.size(); ++i)
                 if (idx[i].first == rr && idx[i].second == cc) sel = int(i);
         };
-        auto colFor = [&](int from, int to) {  // keep roughly the same horizontal spot when changing rows
-            float f = (c + 0.5f) / rows[size_t(from)].second.size();
-            return int(f * rows[size_t(to)].second.size());
-        };
+        // the sections are columns: up and down go through the list, left and right change column
         int nr = int(rows.size());
-        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) pick((r + nr - 1) % nr, colFor(r, (r + nr - 1) % nr));
-        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) pick((r + 1) % nr, colFor(r, (r + 1) % nr));
-        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) sel = (sel + int(idx.size()) - 1) % int(idx.size());
-        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) sel = (sel + 1) % int(idx.size());
+        if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = (sel + int(idx.size()) - 1) % int(idx.size());
+        if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = (sel + 1) % int(idx.size());
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) pick((r + nr - 1) % nr, c);
+        if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) pick((r + 1) % nr, c);
         r = idx[size_t(sel)].first; c = idx[size_t(sel)].second;
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_KP_ENTER)) return rows[size_t(r)].second[size_t(c)].act;
 
         gBack->draw();
-        float t = gBack->time;
-        float W = RW(), x0 = W / 2 - rowW / 2;
-        drawLogo(W / 2, 46, 1.0f, t, true);
-        float y = 340;
+        float t = gBack->time, dt = std::min(GetFrameTime(), 0.1f);
+        float W = RW();
+        const Color bone{241, 236, 226, 255}, rust{236, 92, 46, 255}, ash{146, 140, 146, 255}, ink{14, 12, 16, 255};
+        // shade the left and the bottom, where the words are; Mars stays bright on the right
+        DrawRectangleGradientH(0, 0, int(W * 0.66f * K()), int(1080 * K()), {5, 4, 7, 225}, {5, 4, 7, 0});
+        DrawRectangleGradientV(0, int(430 * K()), int(W * K()), int(650 * K()), {5, 4, 7, 0}, {5, 4, 7, 240});
+        const float L = 112;
+        auto in = [&](float delay) { return ui::ease(float(GetTime() - shownAt - delay) / 0.5f); };
+
+        // the title: a poster, not a logo
+        float a0 = in(0);
+        gfx.textFace(Gfx::FACE_COND_BOLD, tr("a shooter on the red planet"), L + 6, 104, 26, fade(rust, a0), 0.12f);
+        gfx.textFace(Gfx::FACE_DISPLAY, "MARTIAN", L, 110 - (1 - a0) * 24, 220, fade(bone, a0), 0.012f);
+        gfx.textFace(Gfx::FACE_DISPLAY, "SEAS", L, 262 - (1 - a0) * 12, 220, fade(rust, a0), 0.012f);
+        float sw = gfx.textFaceWidth(Gfx::FACE_DISPLAY, "SEAS", 220, 0.012f);
+        {   // a slow wave after SEAS, drawn as a line
+            float wx = L + sw + 30, wy = 262 + 150, ww = 170;
+            Vector2 prev{};
+            for (int i = 0; i <= 40; ++i) {
+                float u = i / 40.0f;
+                Vector2 pt{(wx + u * ww) * K(), (wy + std::sin(u * 12.566f + t * 1.6f) * 7) * K()};
+                if (i) DrawLineEx(prev, pt, 4 * K(), fade(bone, a0 * (1 - u * 0.7f)));
+                prev = pt;
+            }
+        }
+
+        // the menu: one column for each part
+        float right = std::min(W - L, L + 1720.0f);
+        float colGap = 52, colW = (right - L - colGap * (nr - 1)) / nr;
+        const float top = 610, lineH = 54, itemSize = 38;
         bool clicked = false;
         Start clickedAct = Start::Quit;
+        float targetX = 0, targetY = 0, targetW = 0;
         for (int rr = 0; rr < nr; ++rr) {
             const auto& row = rows[size_t(rr)];
-            if (!row.first.empty()) gfx.text(row.first, x0 + 4, y, 20, kDim, true);
-            y += 30;
-            int n = int(row.second.size());
-            float tw = (rowW - gap * (n - 1)) / n;
-            for (int cc = 0; cc < n; ++cc) {
+            float cx = L + rr * (colW + colGap);
+            float a = in(0.12f + 0.08f * rr), drop = (1 - a) * 22;
+            bool here = rr == r;
+            std::string num = (rr < 9 ? "0" : "") + std::to_string(rr + 1);
+            gfx.textFace(Gfx::FACE_COND_BOLD, num, cx, top + drop, 20, fade(here ? rust : ash, a), 0.1f);
+            gfx.textFace(Gfx::FACE_COND_BOLD, row.first.empty() ? tr("MORE") : row.first, cx + 34, top + drop, 20, fade(here ? bone : ash, a), 0.14f);
+            rect(cx, top + 34 + drop, colW, here ? 2 : 1, fade(here ? bone : ash, a * (here ? 0.9f : 0.35f)));
+            for (int cc = 0; cc < int(row.second.size()); ++cc) {
                 const StartTile& tile = row.second[size_t(cc)];
-                float tx = x0 + cc * (tw + gap);
-                bool hover = mouseIn(tx, y, tw, tileH);
+                float iy = top + 52 + cc * lineH + drop;
+                float wTitle = gfx.textFaceWidth(Gfx::FACE_COND, tile.title, itemSize);
+                float size = wTitle > colW - 30 ? itemSize * (colW - 30) / wTitle : itemSize;
+                bool hover = mouseIn(cx - 12, iy, colW, lineH - 4);
                 if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) pick(rr, cc);
                 if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { clicked = true; clickedAct = tile.act; }
-                bool on = idx[size_t(sel)].first == rr && idx[size_t(sel)].second == cc;
-                float pulse = 0.5f + 0.5f * std::sin(t * 4);
-                // the tile picked lifts a little and glows in its colour
-                float tileIn = ui::ease(float(GetTime() - shownAt - 0.04 * (rr * 2 + cc * 0.5)) / 0.35f);
-                float lift = on ? 4 : 0, ty = y - lift + (1 - tileIn) * 18;
-                if (on) ui::round(tx - 6, ty - 6, tw + 12, tileH + 12, 18, fade(tile.accent, (0.16f + 0.08f * pulse) * tileIn));
-                ui::round(tx - 1.5f, ty - 1.5f, tw + 3, tileH + 3, 14, fade(on ? kGold : ui::kEdge, tileIn));
-                ui::round(tx, ty, tw, tileH, 13, fade(on ? Color{34, 26, 30, 236} : Color{14, 11, 17, 214}, tileIn));
-                DrawRectangleGradientH(int(tx * K()), int(ty * K()), int(tw * 0.6f * K()), int(tileH * K()), fade(tile.accent, (on ? 0.22f : 0.1f) * tileIn), fade(tile.accent, 0));
-                ui::round(tx + 10, ty + 14, 5, tileH - 28, 2.5f, fade(tile.accent, tileIn));
-                gfx.text(tile.title, tx + 28, ty + 15, fitSize(tile.title, 30, tw - 44, true), fade(on ? kGold : kText, tileIn), true);
-                float subSize = std::max(14.5f, fitSize(tile.sub, 19, tw - 44));
-                gfx.text(ui::fit(tile.sub, subSize, tw - 44), tx + 29, ty + 56, subSize, fade(on ? kText : kDim, tileIn));
+                bool on = here && cc == c;
+                if (on) targetX = cx, targetY = iy, targetW = gfx.textFaceWidth(Gfx::FACE_COND, tile.title, size);
+                // the words under the bar are drawn after it
+                if (!on) gfx.textFace(Gfx::FACE_COND, tile.title, cx, iy + (itemSize - size) * 0.5f, size, fade(here ? bone : Color{205, 199, 196, 255}, a * (here ? 1 : 0.78f)));
             }
-            y += tileH + gap + 6;
+        }
+        // the bar: hard edges, bone white, slides from one pick to the next
+        float follow = 1 - std::exp(-dt * 20);
+        if (barX < 0) barX = targetX, barY = targetY, barW = targetW;
+        barX += (targetX - barX) * follow, barY += (targetY - barY) * follow, barW += (targetW - barW) * follow;
+        {
+            const StartTile& tile = rows[size_t(r)].second[size_t(c)];
+            float a = in(0.3f);
+            rect(barX - 14, barY - 3, barW + 28, lineH - 6, fade(bone, a));
+            rect(barX - 14, barY - 3, 5, lineH - 6, fade(tile.accent, a));
+            float wTitle = gfx.textFaceWidth(Gfx::FACE_COND, tile.title, itemSize);
+            float size = wTitle > colW - 30 ? itemSize * (colW - 30) / wTitle : itemSize;
+            gfx.textFace(Gfx::FACE_COND, tile.title, barX, barY + (itemSize - size) * 0.5f, size, fade(ink, a));
+            // what it is, under the columns
+            float dy = top + 52 + 5 * lineH + 26;
+            rect(L, dy + 15, 36, 3, fade(rust, a));
+            gfx.textFace(Gfx::FACE_COND, tile.sub, L + 52, dy, 28, fade(bone, a * 0.9f));
         }
         // footer
         std::string who = prof.guest ? std::string(tr("Playing as a guest")) : trf(prof.onlineAcct ? "Signed in online as {0}" : "Signed in as {0}", {prof.isOwner() ? std::string(tr("Boss")) : prof.name});
-        gfx.text(who, 40, 1080 - 56, 22, prof.guest ? kDim : kGood);
+        gfx.textFace(Gfx::FACE_COND, who, 112, 1080 - 62, 24, prof.guest ? kDim : kGood);
         if (prof.testMode()) {  // everything free: say so, so nobody wonders where the coins came from
-            float tx = 40 + gfx.textWidth(who, 22) + 16;
+            float tx = 112 + gfx.textFaceWidth(Gfx::FACE_COND, who, 24) + 16;
             std::string tm = tr("TEST MODE");
             float tw = gfx.textWidth(tm, 18, true) + 20;
             rect(tx, 1080 - 60, tw, 32, {255, 120, 200, 230});
@@ -9409,16 +9445,23 @@ Start startScreen(const Profile& prof, int& sel) {
         }
         {
             std::vector<std::pair<std::string, std::string>> h = {{pad::active() ? "D-pad" : tr("Arrows"), tr("choose")}, {ui::selectKey(), tr("start")}};
+            // plain words in the home screen's face: the key in bone, what it does in grey
             float hw = 0;
-            for (auto& [k, what] : h) hw += std::max(30.0f, gfx.textWidth(k, 17, true) + 18) + 10 + gfx.textWidth(what, 19) + 30;
-            ui::hints(h, W / 2 - hw / 2 + 15, 1080 - 60);
+            for (auto& [k, what] : h) hw += gfx.textFaceWidth(Gfx::FACE_COND_BOLD, k, 22, 0.08f) + 10 + gfx.textFaceWidth(Gfx::FACE_COND, what, 22) + 34;
+            float hx = W / 2 - (hw - 34) / 2;
+            for (auto& [k, what] : h) {
+                gfx.textFace(Gfx::FACE_COND_BOLD, k, hx, 1080 - 60, 22, {241, 236, 226, 255}, 0.08f);
+                hx += gfx.textFaceWidth(Gfx::FACE_COND_BOLD, k, 22, 0.08f) + 10;
+                gfx.textFace(Gfx::FACE_COND, what, hx, 1080 - 60, 22, {146, 140, 146, 255});
+                hx += gfx.textFaceWidth(Gfx::FACE_COND, what, 22) + 34;
+            }
         }
 #ifdef MARTIAN_SEAS_VULKAN
         std::string ver = std::string("v") + kGameVersion + "  -  Vulkan";
 #else
         std::string ver = std::string("v") + kGameVersion;
 #endif
-        gfx.text(ver, W - 40 - gfx.textWidth(ver, 20), 1080 - 54, 20, {120, 115, 125, 255});
+        gfx.textFace(Gfx::FACE_COND, ver, W - 112 - gfx.textFaceWidth(Gfx::FACE_COND, ver, 22, 0.06f), 1080 - 60, 22, {130, 124, 130, 255}, 0.06f);
         EndDrawing();
         if (clicked) return clickedAct;
     }

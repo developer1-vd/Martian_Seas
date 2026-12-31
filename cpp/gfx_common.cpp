@@ -387,17 +387,20 @@ void Gfx::loadCommon() {
     for (int c : {0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x201E, 0x2026, 0x2022, 0x2665}) cps.push_back(c);
     font = LoadFontEx(assetPath("fonts/MartianMono-Medium.ttf").c_str(), 96, cps.data(), int(cps.size()));
     bold = LoadFontEx(assetPath("fonts/MartianMono-Bold.ttf").c_str(), 144, cps.data(), int(cps.size()));
-    GenTextureMipmaps(&font.texture);
-    GenTextureMipmaps(&bold.texture);
-    SetTextureFilter(font.texture, TEXTURE_FILTER_TRILINEAR);
-    SetTextureFilter(bold.texture, TEXTURE_FILTER_TRILINEAR);
+    display = LoadFontEx(assetPath("fonts/Anton-Regular.ttf").c_str(), 200, cps.data(), int(cps.size()));
+    cond = LoadFontEx(assetPath("fonts/FiraSansExtraCondensed-SemiBold.ttf").c_str(), 96, cps.data(), int(cps.size()));
+    condBold = LoadFontEx(assetPath("fonts/FiraSansExtraCondensed-Black.ttf").c_str(), 144, cps.data(), int(cps.size()));
+    for (Font* f : {&font, &bold, &display, &cond, &condBold}) {
+        GenTextureMipmaps(&f->texture);
+        SetTextureFilter(f->texture, TEXTURE_FILTER_TRILINEAR);
+    }
 }
 
 void Gfx::unloadCommon() {
     if (alien.id) UnloadTexture(alien);
     for (Texture2D* t : {&mars, &nebula, &sand, &ice, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
     for (Mesh* m : {&cube, &cubeSoft, &limb, &sharpCube, &cylinder, &sphere, &sphereLow, &capsule, &torus, &bell}) UnloadMesh(*m);
-    UnloadFont(font); UnloadFont(bold);
+    for (Font* f : {&font, &bold, &display, &cond, &condBold}) UnloadFont(*f);
 }
 
 void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, float nearPlane, float farPlane, bool ao, float dust) {
@@ -467,6 +470,25 @@ float Gfx::textWidth(const std::string& s, float size, bool isBold) const {
     if (s == kInfinity) return size * 0.2f * 3.8f;
     float k = ui();
     return MeasureTextEx(isBold ? bold : font, s.c_str(), size * k, size * k * 0.02f).x / k;
+}
+namespace {
+bool hasCyrillic(const std::string& s) {  // Anton has no Cyrillic letters (they are two bytes starting 0xD0-0xD1)
+    for (unsigned char ch : s)
+        if (ch == 0xD0 || ch == 0xD1) return true;
+    return false;
+}
+}  // namespace
+void Gfx::textFace(Face f, const std::string& s, float x, float y, float size, Color c, float spacing) const {
+    float k = ui();
+    const Font* fp = f == FACE_DISPLAY ? (hasCyrillic(s) ? &condBold : &display) : f == FACE_COND ? &cond : &condBold;
+    if (!fp->texture.id) fp = &bold;  // the font file is missing: still show the words
+    DrawTextEx(*fp, s.c_str(), {x * k, y * k}, size * k, size * k * spacing, c);
+}
+float Gfx::textFaceWidth(Face f, const std::string& s, float size, float spacing) const {
+    float k = ui();
+    const Font* fp = f == FACE_DISPLAY ? (hasCyrillic(s) ? &condBold : &display) : f == FACE_COND ? &cond : &condBold;
+    if (!fp->texture.id) fp = &bold;
+    return MeasureTextEx(*fp, s.c_str(), size * k, size * k * spacing).x / k;
 }
 void Gfx::textCentered(const std::string& s, float cx, float y, float size, Color c, bool isBold) const {
     text(s, cx - textWidth(s, size, isBold) / 2, y, size, c, isBold);

@@ -1514,6 +1514,7 @@ const Row kTable[] = {
     {"continue", "continuar", "continuer", "weiter", "continuar", "продолжить"},
     {"Arrows", "Flechas", "Flèches", "Pfeile", "Setas", "Стрелки"},
     {"start", "empezar", "commencer", "starten", "começar", "начать"},
+    {"MORE", "MÁS", "PLUS", "MEHR", "MAIS", "ЕЩЁ"},
     {"Make a model (Model editor)", "Crear un modelo (Editor de modelos)", "Créer un modèle (Éditeur de modèles)", "Modell bauen (Modell-Editor)", "Criar um modelo (Editor de modelos)", "Создать модель (редактор моделей)"},
     {"Merge", "Unir", "Fusionner", "Verschmelzen", "Mesclar", "Слить"},
     {"Mirror it", "Reflejarlo", "Le refléter", "Spiegeln", "Espelhar", "Отразить"},

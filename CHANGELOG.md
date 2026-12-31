@@ -5,6 +5,7 @@ says so when you try to join.
 
 ## v1.2.0
 
+- A new home screen: a poster-style MARTIAN SEAS in Anton, and the menu as four columns of big condensed words (Fira Sans Extra Condensed) with a hard-edged bar that slides to your pick; left and right change column. Bone white, rust and black instead of glass panels. Russian falls back to Fira, which has Cyrillic.
 - A new website and 404 page: a golden-hour Mars hero, glass panels in the game's gold and blue, a section for each new feature with pictures straight out of the game, a gallery, download cards, and keyboard and controller tables. The 404 page is a frosted "Signal lost" card with a radar sweep, a drifting astronaut, and Enter/H/Esc shortcuts.
 - Photo mode: F2 hides the whole HUD for clean screenshots.
 **A better UI.** Every menu is now a frosted glass panel: the highlight

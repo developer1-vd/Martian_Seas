@@ -135,7 +135,11 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
   Text uses real fonts drawn large and scaled down, never stretched pixels.
   The font is [Martian Mono](https://github.com/evilmartians/mono) by Evil
   Martians (SIL Open Font License, `assets/fonts/MartianMono-OFL.txt`), in a
-  slightly narrow cut so menus fit.
+  slightly narrow cut so menus fit. The home screen is set in
+  [Anton](https://github.com/googlefonts/AntonFont) and
+  [Fira Sans Extra Condensed](https://github.com/mozilla/Fira) (both SIL Open
+  Font License, `assets/fonts/Anton-OFL.txt` and
+  `assets/fonts/FiraSansExtraCondensed-OFL.txt`).
 - **Quality settings:** Ultra (4K supersampled), High, Standard. With *Auto
   quality* on, the game steps down by itself if your computer can't keep up.
 - Textures use mipmaps and 16x anisotropic filtering, so the ground stays
