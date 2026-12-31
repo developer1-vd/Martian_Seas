@@ -625,6 +625,7 @@ void World::newMatch() {
         Player& p = players[0];
         p.x = startX; p.y = startY; p.a = -PI / 2; p.z = groundAt(p.x, p.y);
         clock = 40;  // start mid-morning
+        if (const char* c = std::getenv("MARTIAN_SEAS_CLOCK")) clock = float(std::atof(c));  // for screenshots
     }
     // Will the doomsday rocket fly this time?
     doomT = -1;

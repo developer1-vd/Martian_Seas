@@ -591,12 +591,25 @@ void SurfaceView::build(const World& w) {
     built = true;
 }
 
+// The sun's height over the horizon (radians) in Explore's day cycle.
+static float sunElevation(float clock) {
+    float tod = std::fmod(clock / 240.0f + 0.25f, 1.0f);
+    float ang = (tod - 0.25f) * 2 * PI;  // 6:00 sunrise, 18:00 sunset
+    return std::asin(std::sin(ang) * 0.95f);
+}
+
+float goldenHour(const World& w) {
+    if (w.mode != Mode::Explore || w.globe.style == GLOBE_MOON) return 0;
+    float s = std::sin(sunElevation(w.clock));
+    return smooth(-0.05f, 0.05f, s) * (1 - smooth(0.24f, 0.42f, s));
+}
+
 void SurfaceView::setLight(const World& w) {
     float el, az;
     if (w.mode == Mode::Explore) {
         float tod = std::fmod(w.clock / 240.0f + 0.25f, 1.0f);
-        float ang = (tod - 0.25f) * 2 * PI;  // 6:00 sunrise, 18:00 sunset
-        el = std::asin(std::sin(ang) * 0.95f);
+        float ang = (tod - 0.25f) * 2 * PI;
+        el = sunElevation(w.clock);
         az = ang * 0.5f + 0.6f;
     } else {
         el = 0.62f; az = 2.2f;
@@ -615,8 +628,17 @@ void SurfaceView::setLight(const World& w) {
     light.ambient = lerp3({0.2f, 0.22f, 0.34f}, look.dayAmbient, day);
     light.skyTop = lerp3({0.01f, 0.012f, 0.03f}, lerp3(look.dayTop, look.lowTop, low), day);
     light.skyHorizon = lerp3({0.04f, 0.035f, 0.06f}, lerp3(look.dayHorizon, look.lowHorizon, low), day);
+    // Golden hour: the sun low but up. Its light turns deep gold and strong, the
+    // shadows grow long, the sky glows warm along the horizon and the dust in the
+    // air catches the light.
+    if (float g = goldenHour(w); g > 0) {
+        light.sunColor = lerp3(light.sunColor, {1.45f, 0.86f, 0.42f}, g);
+        light.ambient = lerp3(light.ambient, Vector3Multiply(light.ambient, {1.08f, 0.84f, 0.62f}), g);
+        light.skyHorizon = lerp3(light.skyHorizon, {1.0f, 0.76f, 0.42f}, g * 0.55f);
+        light.skyTop = lerp3(light.skyTop, Vector3Multiply(light.skyTop, {1.0f, 0.82f, 0.78f}), g);
+    }
     light.fogColor = Vector3Scale(light.skyHorizon, 0.92f);
-    light.fogDensity = look.fog;
+    light.fogDensity = look.fog * (1 + 0.12f * goldenHour(w));
     if (w.globe.style == GLOBE_MOON) light.night = std::max(light.night, 0.85f);  // no air: stars by day
     if (w.doomT > World::kDoomBlow - 0.2f) {  // the sky burns after the blast
         float k = smooth(World::kDoomBlow, World::kDoomBlow + 4, w.doomT);

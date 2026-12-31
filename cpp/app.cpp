@@ -1486,7 +1486,9 @@ struct Hud {
         slant(RW() / 2 - tw / 2 - 22, 84, tw + 44, 32, kPanel, 8);
         gfx.textCentered(head, RW() / 2, 89, 22, goal ? kText : kGold, true);
         chips({{trf("Discovered {0}/{1}", {std::to_string(w.foundCount()), std::to_string(w.landmarks.size())}), kGold},
-               {(w.globe.mars() ? trf("Sol {0}", {day}) : trf("Day {0}", {day})) + "  " + clock, kCopper}});
+               {(w.globe.mars() ? trf("Sol {0}", {day}) : trf("Day {0}", {day})) + "  " + clock +
+                    (goldenHour(w) > 0.5f ? "  " + std::string(tr("Golden hour")) : std::string()),
+                kCopper}});
         for (auto& l : w.landmarks)
             if (std::hypot(l.x - me.x, l.y - me.y) < 4.5f) gfx.textCentered(l.name, RW() / 2, 300, 44, kGold, true);
     }

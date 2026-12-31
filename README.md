@@ -190,7 +190,8 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
 - **Procedural planets:** every launch into space makes a new solar system with
   5-7 randomly generated worlds: gas giants with storms and rings, rocky,
   icy, lava and ocean planets, each with its own name.
-- Day and night on Mars, blue Martian sunsets, and stars and the nebula at night.
+- Day and night on Mars, blue Martian sunsets, a golden hour after sunrise and
+  before sunset (long shadows and gold light), and stars and the nebula at night.
 
 ## Modes
 

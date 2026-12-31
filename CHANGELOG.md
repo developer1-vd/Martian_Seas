@@ -5,6 +5,9 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Golden hour.** In Explore, after sunrise and before sunset the light turns
+deep gold, shadows stretch long and the horizon glows; the clock says when.
+
 **Kitbashing everywhere.** The Gun, Body and Emote makers and the Animator
 can take pieces of your other work: kit parts and pieces of models in the Gun
 and Body makers, parts, colours, sounds, animations and particles of other gun

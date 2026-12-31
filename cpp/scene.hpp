@@ -31,6 +31,9 @@ struct WorldLook {
 };
 WorldLook worldLook(const Globe& g, bool ice);
 
+// 0..1: how much of Explore's golden hour it is (the sun low, after sunrise or before sunset).
+float goldenHour(const World& w);
+
 class SurfaceView {
 public:
     ~SurfaceView();
