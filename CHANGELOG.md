@@ -5,6 +5,14 @@ says so when you try to join.
 
 ## v1.2.0
 
+**The Model editor.** A Blender-style modeller in the game for player
+bodies and gun looks: object and edit mode, move, turn and size with gizmos
+or G, R and S, extrude, inset, bevel, loop cut, knife, merge, fill,
+subdivide, smooth, mirror, separate and join, undo and redo. A Kit of
+ready-made parts and pieces of your other models to kitbash with. Opens from
+the Body and Gun makers and the shop's new Models tab; exports .glb for
+Blender.
+
 **Custom guns: the Gun maker.** The shop's new Gun looks tab: dress any gun
 in a kit of parts (body, barrel, stock, grip, sight, magazine, muzzle and an
 extra) in your own colours, or import your own .glb or .obj model, pick its

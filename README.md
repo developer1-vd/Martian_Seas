@@ -586,6 +586,37 @@ animation rows.
 The left panel lists the joints and the selected joint's values as sliders.
 Clips are saved on your account (24 at most) and in the `models` folder.
 
+### The Model editor
+
+The **Model editor** is a small Blender-style modeller for player bodies and
+gun looks. It opens from the Body maker's and the Gun maker's **Make a model**
+row, and from the shop's **Models** tab, which lists every model you made:
+Enter on one edits it, wears it, puts it on a gun look or exports it.
+
+- **Object mode**: **Shift+A** adds a shape (cube, sphere, cylinder, cone,
+  torus, plane, capsule, wedge). **Shift+K** opens the **Kit**: ready-made
+  parts (barrels, scopes, stocks, magazines, blades; or horns, helmets,
+  jetpacks, wings, capes) and any piece of the template or of your other
+  models, to kitbash with. Click a piece to pick it (Shift adds), drag a box
+  to pick many. **G** moves, **R** turns and **S** sizes it, then **X**, **Y**
+  or **Z** holds to an axis and **Ctrl** snaps; or use the gizmo's arrows,
+  rings and boxes. **Shift+D** duplicates, **X** deletes, **Ctrl+J** joins.
+- **Edit mode** (**Tab**): **1**, **2**, **3** pick vertices, edges or
+  faces. **E** extrudes, **I** insets, **Ctrl+B** bevels, **Ctrl+R** loop
+  cuts, **K** is the knife (click points, then Enter), **M** merges, **F**
+  fills, **P** separates, **L** picks what is linked, **Shift+N** fixes the
+  normals; Subdivide and Smooth (Catmull-Clark) are on the tool row.
+- The left panel names each piece: a body piece named for a joint (head,
+  body, arm_l, forearm_r, leg_l, shin_r, foot_l...) moves with it; a gun piece
+  named mag moves in a reload. **Mirror** makes the other side for you.
+- **Alt+Z** is X-ray, **Ctrl+Z**/**Ctrl+Y** undo and redo, **Home** shows all,
+  numpad **1**, **3**, **7** look from the front, side and top. The Astronaut
+  button shows the real astronaut beside your model for size.
+- **Export .glb** saves a file Blender opens with File > Import > glTF.
+
+Models stay under 60000 triangles and 512 KB, and travel to other players
+like imported models.
+
 ### Spawning and going down
 
 You beam in: a column of light in your team colour, a drop from above,

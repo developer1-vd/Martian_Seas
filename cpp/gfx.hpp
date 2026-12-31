@@ -4,7 +4,14 @@
 #include <string>
 
 #include "raylib.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
 #include "raymath.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 // Lighting for one scene.
 struct SceneLight {

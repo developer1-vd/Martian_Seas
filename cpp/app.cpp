@@ -40,6 +40,8 @@ static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "voice.hpp"
 #include "sfx.hpp"
 #include "gunlook.hpp"
+#include "mesh.hpp"
+#include "rlgl.h"
 #include "touch.hpp"
 #include "scene.hpp"
 #include "space.hpp"
@@ -4735,6 +4737,1274 @@ void emoteMaker(Profile& prof, int slot) {
 
 // The Body maker (Shop > Body): the astronaut's shape, parts to add, and a
 // model of your own from Blender or 3ds Max. Free; it changes only how you look.
+// ---------------------------------------------------------------------------
+// The Model editor: a small Blender in the game (mesh.hpp).
+//   Object mode: add shapes (Shift+A), pick them, move (G), turn (R) and size
+//                (S) them or drag the gizmo; name each piece for the part of
+//                the body it moves with, and colour it.
+//   Edit mode (Tab): vertices, edges or faces (1, 2, 3); extrude (E), inset
+//                (I), bevel (Ctrl+B), loop cut (Ctrl+R), knife (K), subdivide,
+//                merge (M), fill (F), delete (X), separate (P)...
+//   Right-drag (or middle-drag) orbits, Shift+right-drag pans, the wheel zooms.
+// It saves a .glb in the models folder (and can export it for Blender).
+// ---------------------------------------------------------------------------
+namespace {
+const char* const kBodyPieces[] = {"body", "head", "arm_l", "arm_r", "forearm_l", "forearm_r", "leg_l", "leg_r",
+                                   "shin_l", "shin_r", "foot_l", "foot_r"};
+const char* const kGunPieces[] = {"body", "mag"};
+
+std::string pieceLabel(const std::string& n, int kind) {
+    int b = boneForName(n);
+    if (kind == EDIT_GUN) return b == BONE_MAG ? tr("the magazine (moves in a reload)") : tr("the gun");
+    static const char* kL[BONE_COUNT] = {"the body", "the head", "the left upper arm", "the right upper arm", "the left forearm",
+                                         "the right forearm", "the left thigh", "the right thigh", "the left shin", "the right shin",
+                                         "the left foot", "the right foot", "the body"};
+    return b < 0 ? std::string(tr("the body (not a part name)")) : std::string(tr(kL[b]));
+}
+
+struct EditSnap {
+    EditModel m;
+    int active;
+    std::vector<char> objSel;
+    bool editMode;
+};
+}  // namespace
+
+bool modelEditor(const Profile& prof, EditModel& model, std::string& name, std::string& hashOut, const std::string& oldHash) {
+    const EditModel original = model;
+    const bool gun = model.kind == EDIT_GUN;
+    int active = model.objs.empty() ? -1 : 0;
+    std::vector<char> objSel(model.objs.size(), 0);
+    if (active >= 0) objSel[0] = 1;
+    bool editMode = false, xray = false, showRef = !gun, changed = false;
+    int selMode = 0, tool = 1;  // selMode: vertex, edge, face; tool: select, move, rotate, scale
+    float yaw = 0.55f, pitch = 0.3f, dist = gun ? 1.3f : 3.0f;
+    Vector3 target{0, gun ? 0.0f : 0.6f, 0};
+    std::vector<EditSnap> undo, redo;
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& s) { note = s, noteAt = GetTime(); };
+    auto snap = [&] { return EditSnap{model, active, objSel, editMode}; };
+    auto restore = [&](const EditSnap& s) { model = s.m, active = s.active, objSel = s.objSel, editMode = s.editMode; };
+    bool dirty = true;
+    auto push = [&] {
+        undo.push_back(snap());
+        if (undo.size() > 80) undo.erase(undo.begin());
+        redo.clear();
+        changed = true;
+        dirty = true;
+    };
+    auto O = [&]() -> EditObject& { return model.objs[size_t(active)]; };
+    auto haveActive = [&] { return active >= 0 && size_t(active) < model.objs.size(); };
+    // the GPU copies of the objects
+    std::vector<Mesh> gpu;
+    std::vector<char> gpuHas;
+    auto freeGpu = [&] {
+        for (size_t i = 0; i < gpu.size(); ++i) if (gpuHas[i]) UnloadMesh(gpu[i]);
+        gpu.clear(), gpuHas.clear();
+    };
+    size_t fileBytes = 0;
+    bool bytesStale = true;
+    // the camera
+    Camera3D cam{};
+    Vector3 camFwd{0, 0, -1}, camRight{1, 0, 0}, camUp{0, 1, 0};
+    const float fovy = 34;
+    auto toScreen = [&](Vector3 p) {
+        Vector2 s = GetWorldToScreenEx(p, cam, GetScreenWidth(), GetScreenHeight());
+        return Vector2{s.x / K(), s.y / K()};
+    };
+    auto depth = [&](Vector3 p) { return Vector3DotProduct(Vector3Subtract(p, cam.position), camFwd); };
+    auto perUnit = [&](Vector3 p) { return 2 * std::max(0.01f, depth(p)) * std::tan(fovy * DEG2RAD / 2) / 1080; };  // world size of one UI unit there
+    auto distSeg = [](Vector2 p, Vector2 a, Vector2 b, float* u = nullptr) {
+        Vector2 ab = Vector2Subtract(b, a);
+        float l2 = Vector2LengthSqr(ab);
+        float t = l2 > 0 ? std::clamp(Vector2DotProduct(Vector2Subtract(p, a), ab) / l2, 0.0f, 1.0f) : 0;
+        if (u) *u = t;
+        return Vector2Distance(p, Vector2Add(a, Vector2Scale(ab, t)));
+    };
+    auto inTri = [](Vector2 p, Vector2 a, Vector2 b, Vector2 c) {
+        auto s = [](Vector2 p1, Vector2 p2, Vector2 p3) { return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y); };
+        float d1 = s(p, a, b), d2 = s(p, b, c), d3 = s(p, c, a);
+        return !(((d1 < 0) || (d2 < 0) || (d3 < 0)) && ((d1 > 0) || (d2 > 0) || (d3 > 0)));
+    };
+    auto frontFacing = [&](const EditObject& o, size_t fi) {
+        return xray || Vector3DotProduct(o.faceNormal(fi), Vector3Subtract(cam.position, o.faceCenter(fi))) > 0;
+    };
+    auto frameAll = [&](bool selOnly) {
+        Vector3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+        bool any = false;
+        for (size_t i = 0; i < model.objs.size(); ++i) {
+            const EditObject& o = model.objs[i];
+            for (size_t k = 0; k < o.v.size(); ++k) {
+                bool use = !selOnly || (editMode ? int(i) == active && k < o.sel.size() && o.sel[k] : objSel[i] != 0);
+                if (!use) continue;
+                lo = Vector3Min(lo, o.v[k]), hi = Vector3Max(hi, o.v[k]), any = true;
+                if (o.mirror) lo.x = std::min(lo.x, -o.v[k].x), hi.x = std::max(hi.x, -o.v[k].x);
+            }
+        }
+        if (!any) return;
+        target = Vector3Scale(Vector3Add(lo, hi), 0.5f);
+        dist = std::clamp(Vector3Distance(lo, hi) * 1.6f + 0.15f, 0.2f, 12.0f);
+    };
+
+    // ---- a modal edit: G, R, S, a gizmo drag, inset, bevel ----
+    enum { M_NONE, M_GRAB, M_ROTATE, M_SCALE, M_INSET, M_BEVEL };
+    struct Modal {
+        int type = M_NONE, axis = -1;  // -1 free, 0..2 an axis, 3 `normal`
+        bool pushed = true;  // it made an undo step of its own (dropped if cancelled)
+        bool gizmo = false, individual = false, vertexBevel = false;
+        Vector2 m0{};
+        Vector3 pivot{}, normal{0, 1, 0};
+        EditModel before;
+        std::vector<std::pair<int, int>> targets;  // object, vertex
+        float value = 0;
+    } md;
+    auto collectTargets = [&](Modal& x) {
+        x.targets.clear();
+        Vector3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+        Vector3 sum{0, 0, 0};
+        int n = 0;
+        for (size_t i = 0; i < model.objs.size(); ++i) {
+            const EditObject& o = model.objs[i];
+            for (size_t k = 0; k < o.v.size(); ++k) {
+                bool use = editMode ? int(i) == active && k < o.sel.size() && o.sel[k] : objSel[i] != 0;
+                if (!use) continue;
+                x.targets.push_back({int(i), int(k)});
+                lo = Vector3Min(lo, o.v[k]), hi = Vector3Max(hi, o.v[k]);
+                sum = Vector3Add(sum, o.v[k]), ++n;
+            }
+        }
+        x.pivot = editMode ? (n ? Vector3Scale(sum, 1.0f / float(n)) : Vector3{}) : Vector3Scale(Vector3Add(lo, hi), 0.5f);
+        return n > 0;
+    };
+    auto pivotNow = [&](Vector3& p) {
+        Modal tmp;
+        bool ok = collectTargets(tmp);
+        p = tmp.pivot;
+        return ok;
+    };
+    Vector2 mouse{};
+    auto beginModal = [&](int type, int axis, bool gizmo) {
+        Modal x;
+        if (type == M_INSET || type == M_BEVEL) {
+            if (!editMode || !haveActive()) return false;
+            collectTargets(x);
+            if (x.targets.empty()) { tell(tr("Pick something first.")); return false; }
+        } else if (!collectTargets(x)) {
+            tell(tr("Pick something first."));
+            return false;
+        }
+        x.type = type, x.axis = axis, x.gizmo = gizmo, x.m0 = mouse;
+        push();
+        x.before = model;
+        if (type == M_BEVEL) {  // edges if any are picked, otherwise corners
+            bool edges = false;
+            for (auto e : edgesOf(O())) edges |= O().sel[size_t(e.first)] && O().sel[size_t(e.second)];
+            x.vertexBevel = !edges || selMode == 0;
+        }
+        md = x;
+        return true;
+    };
+    auto endModal = [&](bool keep) {
+        if (!keep) {
+            model = md.before;
+            if (md.pushed && !undo.empty()) undo.pop_back();
+        }
+        md.type = M_NONE;
+        dirty = true;
+    };
+    auto applyModal = [&](bool snapOn) {
+        Vector2 ps = toScreen(md.pivot);
+        Vector2 d = Vector2Subtract(mouse, md.m0);
+        const Vector3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        Vector3 ax = md.axis == 3 ? md.normal : md.axis >= 0 ? axes[md.axis] : Vector3{0, 0, 0};
+        if (md.type == M_INSET || md.type == M_BEVEL) {
+            // from nothing, growing as the mouse moves away from the middle
+            float amt = std::max(0.0f, (Vector2Distance(mouse, ps) - Vector2Distance(md.m0, ps)) * perUnit(md.pivot) * 0.5f);
+            if (snapOn) amt = std::round(amt / 0.01f) * 0.01f;
+            md.value = amt;
+            model = md.before;
+            EditObject& o = O();
+            if (md.type == M_INSET) insetFaces(o, amt, md.individual);
+            else if (md.vertexBevel) bevelVertices(o, amt);
+            else bevelEdges(o, amt);
+            dirty = true;
+            return;
+        }
+        auto put = [&](auto f) {
+            for (auto [oi, vi] : md.targets) {
+                Vector3 p0 = md.before.objs[size_t(oi)].v[size_t(vi)];
+                Vector3 p = f(p0);
+                if (model.objs[size_t(oi)].mirror && std::fabs(p0.x) < 1e-4f && editMode) p.x = 0;  // stays on the mirror
+                model.objs[size_t(oi)].v[size_t(vi)] = p;
+            }
+        };
+        if (md.type == M_GRAB) {
+            Vector3 mv;
+            if (md.axis >= 0) {
+                Vector2 sd = Vector2Subtract(toScreen(Vector3Add(md.pivot, ax)), ps);
+                float l2 = Vector2LengthSqr(sd);
+                float k = l2 > 1e-3f ? Vector2DotProduct(d, sd) / l2 : 0;
+                if (snapOn) k = std::round(k / 0.05f) * 0.05f;
+                mv = Vector3Scale(ax, k);
+                md.value = k;
+            } else {
+                float u = perUnit(md.pivot);
+                mv = Vector3Add(Vector3Scale(camRight, d.x * u), Vector3Scale(camUp, -d.y * u));
+                if (snapOn) mv = {std::round(mv.x / 0.05f) * 0.05f, std::round(mv.y / 0.05f) * 0.05f, std::round(mv.z / 0.05f) * 0.05f};
+                md.value = Vector3Length(mv);
+            }
+            put([&](Vector3 p) { return Vector3Add(p, mv); });
+        } else if (md.type == M_ROTATE) {
+            Vector2 a0 = Vector2Subtract(md.m0, ps), a1 = Vector2Subtract(mouse, ps);
+            float ang = std::atan2(a1.y, a1.x) - std::atan2(a0.y, a0.x);
+            if (snapOn) ang = std::round(ang / (15 * DEG2RAD)) * (15 * DEG2RAD);
+            md.value = ang * RAD2DEG;
+            Vector3 axis = md.axis >= 0 ? ax : camFwd;
+            if (md.axis >= 0 && Vector3DotProduct(axis, camFwd) < 0) ang = -ang;
+            put([&](Vector3 p) { return Vector3Add(md.pivot, Vector3RotateByAxisAngle(Vector3Subtract(p, md.pivot), axis, ang)); });
+        } else if (md.type == M_SCALE) {
+            float d0 = std::max(4.0f, Vector2Distance(md.m0, ps));
+            float k = Vector2Distance(mouse, ps) / d0;
+            if (md.gizmo && md.axis < 0) k = std::max(0.02f, 1 + (d.x - d.y) / 150);
+            if (snapOn) k = std::round(k / 0.1f) * 0.1f;
+            md.value = k;
+            Vector3 s = md.axis >= 0 ? Vector3Add(Vector3Scale(ax, k - 1), Vector3{1, 1, 1}) : Vector3{k, k, k};
+            put([&](Vector3 p) { return Vector3Add(md.pivot, Vector3Multiply(Vector3Subtract(p, md.pivot), s)); });
+        }
+        dirty = true;
+    };
+
+    // ---- picking ----
+    auto pickObject = [&](Vector2 m) {
+        int best = -1;
+        float bestD = 1e30f;
+        for (size_t i = 0; i < model.objs.size(); ++i) {
+            const EditObject& o = model.objs[i];
+            for (int side = 0; side < (o.mirror ? 2 : 1); ++side)
+                for (size_t fi = 0; fi < o.f.size(); ++fi) {
+                    const auto& f = o.f[fi];
+                    std::vector<Vector2> s;
+                    bool behind = false;
+                    for (int k : f) {
+                        Vector3 p = o.v[size_t(k)];
+                        if (side) p.x = -p.x;
+                        if (depth(p) < 0.01f) behind = true;
+                        s.push_back(toScreen(p));
+                    }
+                    if (behind) continue;
+                    bool hit = false;
+                    for (size_t k = 1; k + 1 < s.size() && !hit; ++k) hit = inTri(m, s[0], s[k], s[k + 1]);
+                    if (!hit) continue;
+                    Vector3 c = o.faceCenter(fi);
+                    if (side) c.x = -c.x;
+                    float d = depth(c);
+                    if (d < bestD) bestD = d, best = int(i);
+                }
+        }
+        return best;
+    };
+    auto visibleVerts = [&](const EditObject& o) {
+        std::vector<char> vis(o.v.size(), xray ? 1 : 0);
+        if (!xray)
+            for (size_t fi = 0; fi < o.f.size(); ++fi)
+                if (frontFacing(o, fi))
+                    for (int k : o.f[fi]) vis[size_t(k)] = 1;
+        return vis;
+    };
+    auto pickVert = [&](Vector2 m, float within) {
+        const EditObject& o = O();
+        auto vis = visibleVerts(o);
+        int best = -1;
+        float bd = within;
+        for (size_t k = 0; k < o.v.size(); ++k) {
+            if (!vis[k] || depth(o.v[k]) < 0.01f) continue;
+            float d = Vector2Distance(m, toScreen(o.v[k]));
+            if (d < bd) bd = d, best = int(k);
+        }
+        return best;
+    };
+    auto pickEdge = [&](Vector2 m, float within, float* t) {
+        const EditObject& o = O();
+        auto vis = visibleVerts(o);
+        std::pair<int, int> best{-1, -1};
+        float bd = within;
+        for (auto e : edgesOf(o)) {
+            if (!vis[size_t(e.first)] || !vis[size_t(e.second)]) continue;
+            if (depth(o.v[size_t(e.first)]) < 0.01f || depth(o.v[size_t(e.second)]) < 0.01f) continue;
+            float u;
+            float d = distSeg(m, toScreen(o.v[size_t(e.first)]), toScreen(o.v[size_t(e.second)]), &u);
+            if (d < bd) bd = d, best = e, *t = u;
+        }
+        return best;
+    };
+    auto pickFace = [&](Vector2 m) {
+        const EditObject& o = O();
+        int best = -1;
+        float bd = 1e30f;
+        for (size_t fi = 0; fi < o.f.size(); ++fi) {
+            if (!frontFacing(o, fi)) continue;
+            std::vector<Vector2> s;
+            bool behind = false;
+            for (int k : o.f[fi]) {
+                if (depth(o.v[size_t(k)]) < 0.01f) behind = true;
+                s.push_back(toScreen(o.v[size_t(k)]));
+            }
+            if (behind) continue;
+            bool hit = false;
+            for (size_t k = 1; k + 1 < s.size() && !hit; ++k) hit = inTri(m, s[0], s[k], s[k + 1]);
+            float d = depth(o.faceCenter(fi));
+            if (hit && d < bd) bd = d, best = int(fi);
+        }
+        return best;
+    };
+
+    // ---- edits that the buttons and keys share ----
+    auto needEdit = [&] {
+        if (!editMode || !haveActive()) { tell(tr("Press Tab for Edit mode first.")); return false; }
+        return true;
+    };
+    auto selectAll = [&](int v) {  // 1 all, 0 none, 2 flip
+        if (editMode && haveActive()) {
+            O().fixSel();
+            for (auto& s : O().sel) s = char(v == 2 ? !s : v);
+        } else {
+            for (auto& s : objSel) s = char(v == 2 ? !s : v);
+        }
+        dirty = true;
+    };
+    auto addShape = [&](int prim) {
+        push();
+        Vector3 at = target;
+        if (!gun) at.y = std::max(at.y, 0.2f);
+        EditObject o = makePrimitive(prim, at, gun ? 0.1f : 0.25f);
+        o.name = "body";
+        if (editMode && haveActive()) {  // into the object being edited, picked
+            for (auto& s : O().sel) s = 0;
+            joinObjects(O(), o);
+            std::fill(O().sel.end() - long(o.v.size()), O().sel.end(), 1);
+        } else {
+            model.objs.push_back(o);
+            objSel.assign(model.objs.size(), 0);
+            active = int(model.objs.size()) - 1;
+            objSel[size_t(active)] = 1;
+        }
+        tell(trf("Added a {0}. G moves it, S sizes it.", {tr(kPrimitiveNames[prim])}));
+    };
+    auto doDelete = [&](bool facesOnly) {
+        if (editMode && haveActive()) {
+            push();
+            if (!deleteSelected(O(), facesOnly)) { undo.pop_back(); tell(tr("Pick something first.")); }
+        } else {
+            bool any = false;
+            for (char s : objSel) any |= s != 0;
+            if (!any) { tell(tr("Pick something first.")); return; }
+            push();
+            std::vector<EditObject> keep;
+            for (size_t i = 0; i < model.objs.size(); ++i) if (!objSel[i]) keep.push_back(model.objs[i]);
+            model.objs.swap(keep);
+            objSel.assign(model.objs.size(), 0);
+            active = model.objs.empty() ? -1 : 0;
+        }
+    };
+    auto runOp = [&](bool (*op)(EditObject&), const char* fail) {
+        if (!needEdit()) return;
+        push();
+        if (!op(O())) { undo.pop_back(); tell(tr(fail)); }
+    };
+    auto extrude = [&] {
+        if (!needEdit()) return;
+        bool faces = false;
+        Vector3 n{0, 0, 0};
+        for (size_t i = 0; i < O().f.size(); ++i)
+            if (O().faceSelected(i)) faces = true, n = Vector3Add(n, O().faceNormal(i));
+        push();
+        bool ok = faces ? extrudeFaces(O()) : extrudeEdges(O());
+        if (!ok) { undo.pop_back(); tell(tr("Extrude: pick faces, or edges along an open side.")); return; }
+        Modal x;
+        collectTargets(x);
+        x.type = M_GRAB, x.m0 = mouse, x.before = model, x.pushed = false;
+        if (faces && Vector3Length(n) > 1e-5f) x.axis = 3, x.normal = Vector3Normalize(n);
+        md = x;
+    };
+    auto duplicate = [&] {
+        if (editMode && haveActive()) {
+            push();
+            if (!duplicateSelected(O())) { undo.pop_back(); tell(tr("Pick some faces first.")); return; }
+        } else {
+            bool any = false;
+            for (char s : objSel) any |= s != 0;
+            if (!any) { tell(tr("Pick something first.")); return; }
+            push();
+            size_t n = model.objs.size();
+            for (size_t i = 0; i < n; ++i)
+                if (objSel[i]) model.objs.push_back(model.objs[i]), objSel[i] = 0;
+            objSel.resize(model.objs.size(), 1);
+            active = int(model.objs.size()) - 1;
+        }
+        Modal x;
+        collectTargets(x);
+        x.type = M_GRAB, x.m0 = mouse, x.before = model, x.pushed = false;
+        md = x;
+    };
+    auto separate = [&] {
+        if (!needEdit()) return;
+        push();
+        EditObject out;
+        if (!separateSelected(O(), out)) { undo.pop_back(); tell(tr("Pick some faces first.")); return; }
+        model.objs.push_back(out);
+        objSel.assign(model.objs.size(), 0);
+        tell(tr("Made a new piece from them."));
+    };
+    auto join = [&] {
+        if (editMode || !haveActive()) return;
+        int n = 0;
+        for (size_t i = 0; i < objSel.size(); ++i) n += objSel[i] && int(i) != active;
+        if (!n) { tell(tr("Pick two or more pieces (Shift-click), then Join.")); return; }
+        push();
+        EditObject into = O();
+        std::vector<EditObject> keep;
+        for (size_t i = 0; i < model.objs.size(); ++i) {
+            if (int(i) == active) continue;
+            if (objSel[i]) joinObjects(into, model.objs[i]);
+            else keep.push_back(model.objs[i]);
+        }
+        keep.push_back(into);
+        model.objs.swap(keep);
+        active = int(model.objs.size()) - 1;
+        objSel.assign(model.objs.size(), 0);
+        objSel[size_t(active)] = 1;
+    };
+    // the loop cut and the knife
+    bool loopTool = false, knifeTool = false;
+    std::vector<std::pair<std::pair<int, int>, float>> knifePts;
+    auto setEditMode = [&](bool on) {
+        if (on && !haveActive()) { tell(tr("Pick a piece first.")); return; }
+        editMode = on;
+        loopTool = knifeTool = false;
+        knifePts.clear();
+        if (on) { O().fixSel(); for (auto& s : O().sel) s = 0; }
+        dirty = true;
+    };
+    auto saveIt = [&]() -> bool {
+        if (name.empty()) {
+            std::string s = gun ? tr("My gun model") : tr("My model");
+            if (!Menu::ask(tr("Name your model"), s, false, 28) || s.empty()) { EnableCursor(); freshFrame(); return false; }
+            name = censorText(s);
+            EnableCursor();
+            freshFrame();
+        }
+        std::string err;
+        std::string h = saveEditModel(model, err);
+        if (h.empty()) { tell(trf("Could not save it: {0}", {err})); return false; }
+        forgetImportedModel(h);
+        rememberMadeModel({h, name, model.kind}, oldHash);
+        hashOut = h;
+        return true;
+    };
+    auto exportIt = [&] {
+#if defined(__EMSCRIPTEN__)
+        tell(tr("Exporting is in the desktop game."));
+#else
+        const char* home = std::getenv("USERPROFILE");
+        if (!home) home = std::getenv("HOME");
+        std::string file;
+        for (char c : name.empty() ? std::string("model") : name) file += std::isalnum((unsigned char)c) ? c : '_';
+        std::string path = std::string(home ? home : ".") + "/" + file + ".glb";
+        if (Menu::ask(tr("Save the .glb file as"), path, false, 400) && !path.empty()) {
+            std::string bytes = writeGlb(model);
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f.write(bytes.data(), std::streamsize(bytes.size()));
+            tell(f ? trf("Saved {0}: open it in Blender with File > Import > glTF.", {path}) : std::string(tr("Could not write that file.")));
+        }
+        EnableCursor();
+        freshFrame();
+#endif
+    };
+    auto leave = [&] {
+        if (!changed) return true;
+        bool go = Menu::choose(tr("Leave the Model editor without saving?"), {tr("Keep editing"), tr("Leave without saving")}) == 1;
+        EnableCursor();
+        freshFrame();
+        return go;
+    };
+
+    // popups (Shift+A, X)
+    struct Popup {
+        std::vector<std::string> items;
+        std::vector<std::function<void()>> acts;
+        Vector2 at{};
+        bool open = false;
+    } pop;
+    auto openPopup = [&](std::vector<std::string> items, std::vector<std::function<void()>> acts) {
+        pop.items = std::move(items), pop.acts = std::move(acts), pop.at = mouse, pop.open = true;
+    };
+    auto addMenu = [&] {
+        std::vector<std::string> items;
+        std::vector<std::function<void()>> acts;
+        for (int p = 0; p < PRIM_COUNT; ++p) items.push_back(tr(kPrimitiveNames[p])), acts.push_back([&, p] { addShape(p); });
+        openPopup(items, acts);
+    };
+    // kitbashing: drop in ready-made parts or pieces of your other models
+    auto addPieces = [&](std::vector<EditObject> objs, const std::string& what) {
+        if (objs.empty()) return;
+        push();
+        if (editMode) setEditMode(false);
+        std::fill(objSel.begin(), objSel.end(), 0);
+        for (auto& o : objs) {
+            o.fixSel();
+            model.objs.push_back(o);
+            objSel.push_back(1);
+        }
+        objSel.resize(model.objs.size(), 0);
+        active = int(model.objs.size()) - 1;
+        tell(trf("Added {0}. G moves it, S sizes it, Ctrl+J joins it.", {what}));
+    };
+    auto kitMenu = [&] {
+        std::vector<std::string> items;
+        std::vector<std::function<void()>> acts;
+        for (auto& kp : kitParts(model.kind)) {
+            items.push_back(tr(kp.label.c_str()));
+            acts.push_back([&, kp] { addPieces(kp.objs, tr(kp.label.c_str())); });
+        }
+        items.push_back(std::string(tr("A piece of the template")) + " >");
+        acts.push_back([&] {
+            EditModel t = templateModel(model.kind);
+            std::vector<std::string> it;
+            std::vector<std::function<void()>> ac;
+            for (auto& o : t.objs) it.push_back(o.name), ac.push_back([&, o] { addPieces({o}, o.name); });
+            openPopup(it, ac);
+        });
+        items.push_back(std::string(tr("A piece of another model")) + " >");
+        acts.push_back([&] {
+            std::vector<std::string> it;
+            std::vector<std::function<void()>> ac;
+            for (auto& mm : madeModels()) {
+                if (mm.hash == oldHash) continue;
+                it.push_back(mm.name + (mm.kind == EDIT_GUN ? "  (" + std::string(tr("gun")) + ")" : "  (" + std::string(tr("body")) + ")"));
+                ac.push_back([&, mm] {
+                    EditModel other;
+                    std::string e;
+                    if (!loadEditModel(mm.hash, mm.kind, other, e)) { tell(e); return; }
+                    std::vector<std::string> it2{tr("All of it")};
+                    std::vector<std::function<void()>> ac2{[&, other, mm] { addPieces(other.objs, mm.name); }};
+                    for (auto& o : other.objs) it2.push_back(o.name), ac2.push_back([&, o] { addPieces({o}, o.name); });
+                    openPopup(it2, ac2);
+                });
+            }
+            if (it.empty()) { tell(tr("You have no other models yet.")); return; }
+            openPopup(it, ac);
+        });
+        openPopup(items, acts);
+    };
+    auto deleteMenu = [&] {
+        if (!editMode) { doDelete(false); return; }
+        openPopup({tr("Vertices"), tr("Faces")}, {[&] { doDelete(false); }, [&] { doDelete(true); }});
+    };
+
+    // the layout (1080p units)
+    const float leftW = 310, topH = 104, statusH = 38;
+    int dragging = 0;  // 1 orbit, 2 pan, 3 box select / click, 4 colour or list
+    Vector2 press{};
+    int gizmoHover = -1;  // 0..2 axes, 3 the middle
+    float listScroll = 0;
+    std::pair<int, int> loopEdge{-1, -1};
+    float loopT = 0.5f;
+    EditObject loopPreview;
+    std::pair<std::pair<int, int>, float> loopKey{{-2, -2}, 0};
+
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        mouse = m;
+        const Vector2 mdl = {GetMouseDelta().x / K(), GetMouseDelta().y / K()};
+        const bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER);
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        const bool alt = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
+        const bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+        const bool released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT);
+        const bool rpressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+        const Rectangle vp{leftW, topH, RW() - leftW, 1080 - topH - statusH};
+        const Rectangle toolbar{vp.x + 10, vp.y + 10, 96, 4 * 46.0f};
+        const bool inVp = m.x >= vp.x && m.x < vp.x + vp.width && m.y >= vp.y && m.y < vp.y + vp.height &&
+                          !(m.x >= toolbar.x && m.x < toolbar.x + toolbar.width && m.y >= toolbar.y && m.y < toolbar.y + toolbar.height) && !pop.open;
+        if (active >= int(model.objs.size())) active = model.objs.empty() ? -1 : 0;
+        if (objSel.size() != model.objs.size()) objSel.resize(model.objs.size(), 0);
+        if (editMode && !haveActive()) editMode = false;
+
+        // ---- the camera ----
+        {
+            float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+            float cx = (vp.x + vp.width / 2) / RW() * 2 - 1, cy = 1 - (vp.y + vp.height / 2) / 1080 * 2;
+            float th = std::tan(fovy * DEG2RAD / 2);
+            Vector3 eye = Vector3Add(target, {std::sin(yaw) * std::cos(pitch) * dist, std::sin(pitch) * dist, std::cos(yaw) * std::cos(pitch) * dist});
+            camFwd = Vector3Normalize(Vector3Subtract(target, eye));
+            camRight = Vector3Normalize(Vector3CrossProduct(camFwd, {0, 1, 0}));
+            camUp = Vector3CrossProduct(camRight, camFwd);
+            Vector3 shiftV = Vector3Add(Vector3Scale(camRight, -cx * th * aspect * dist), Vector3Scale(camUp, -cy * th * dist));
+            cam.position = Vector3Add(eye, shiftV);
+            cam.target = Vector3Add(target, shiftV);
+            cam.up = {0, 1, 0};
+            cam.fovy = fovy;
+            cam.projection = CAMERA_PERSPECTIVE;
+        }
+
+        // ---- a modal edit runs until a click (or Enter) keeps it, or Esc / right-click drops it ----
+        if (md.type != M_NONE) {
+            if (IsKeyPressed(KEY_X)) md.axis = md.axis == 0 ? -1 : 0;
+            if (IsKeyPressed(KEY_Y)) md.axis = md.axis == 1 ? -1 : 1;
+            if (IsKeyPressed(KEY_Z)) md.axis = md.axis == 2 ? -1 : 2;
+            if (md.type == M_INSET && IsKeyPressed(KEY_I)) md.individual = !md.individual;
+            if (md.type == M_BEVEL && IsKeyPressed(KEY_V)) md.vertexBevel = !md.vertexBevel;
+            applyModal(ctrl);
+            bool keep = md.gizmo ? released : (pressed || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE));
+            bool drop = IsKeyPressed(KEY_ESCAPE) || (rpressed && !md.gizmo);
+            if (drop) endModal(false);
+            else if (keep) endModal(true);
+            if (keep || drop) dragging = 0;
+        } else if (!pop.open) {
+            // ---- keys ----
+            if (IsKeyPressed(KEY_ESCAPE)) {
+                if (knifeTool || loopTool) { knifeTool = loopTool = false; knifePts.clear(); }
+                else if (leave()) { model = original; freeGpu(); return false; }
+            }
+            if (IsKeyPressed(KEY_TAB)) setEditMode(!editMode);
+            if (editMode && !ctrl) {
+                if (IsKeyPressed(KEY_ONE)) selMode = 0;
+                if (IsKeyPressed(KEY_TWO)) selMode = 1;
+                if (IsKeyPressed(KEY_THREE)) selMode = 2;
+            }
+            if (IsKeyPressed(KEY_A) && !ctrl && !shift) {
+                if (alt) selectAll(0);
+                else {
+                    bool all = true;
+                    if (editMode) { for (char s : O().sel) all &= s != 0; }
+                    else for (char s : objSel) all &= s != 0;
+                    selectAll(all ? 0 : 1);
+                }
+            }
+            if (ctrl && IsKeyPressed(KEY_I)) selectAll(2);
+            if (!ctrl && !alt) {
+                if (IsKeyPressed(KEY_G)) beginModal(M_GRAB, -1, false);
+                if (IsKeyPressed(KEY_R)) beginModal(M_ROTATE, -1, false);
+                if (IsKeyPressed(KEY_S) && !shift) beginModal(M_SCALE, -1, false);
+                if (IsKeyPressed(KEY_E)) extrude();
+                if (IsKeyPressed(KEY_I) && needEdit()) {
+                    bool faces = false;
+                    for (size_t i = 0; i < O().f.size(); ++i) faces |= O().faceSelected(i);
+                    if (faces) beginModal(M_INSET, -1, false);
+                    else tell(tr("Inset: pick faces first."));
+                }
+                if (IsKeyPressed(KEY_K) && !shift && needEdit()) { knifeTool = !knifeTool, loopTool = false, knifePts.clear(); }
+                if (IsKeyPressed(KEY_M) && editMode) runOp(mergeSelected, "Merge: pick two or more vertices.");
+                if (IsKeyPressed(KEY_F) && editMode) runOp(fillSelected, "Fill: pick three or more vertices.");
+                if (IsKeyPressed(KEY_P) && editMode) separate();
+                if ((IsKeyPressed(KEY_X) || IsKeyPressed(KEY_DELETE))) deleteMenu();
+                if (IsKeyPressed(KEY_L) && editMode) {
+                    int v = pickVert(m, 20);
+                    if (v < 0) { int f = pickFace(m); if (f >= 0) v = O().f[size_t(f)][0]; }
+                    if (v >= 0) { O().sel[size_t(v)] = 1; selectLinked(O()); dirty = true; }
+                }
+                if (IsKeyPressed(KEY_HOME)) frameAll(false);
+                if (IsKeyPressed(KEY_KP_DECIMAL) || IsKeyPressed(KEY_PERIOD)) frameAll(true);
+                if (IsKeyPressed(KEY_KP_1)) yaw = 0, pitch = 0;
+                if (IsKeyPressed(KEY_KP_3)) yaw = PI / 2, pitch = 0;
+                if (IsKeyPressed(KEY_KP_7)) pitch = 1.56f;
+            }
+            if (shift && IsKeyPressed(KEY_A)) addMenu();
+            if (shift && IsKeyPressed(KEY_K)) kitMenu();
+            if (shift && IsKeyPressed(KEY_D)) duplicate();
+            if (shift && IsKeyPressed(KEY_N) && haveActive()) { push(); recalcNormals(O()); }
+            if (alt && IsKeyPressed(KEY_Z)) xray = !xray;
+            if (ctrl && IsKeyPressed(KEY_B) && needEdit()) beginModal(M_BEVEL, -1, false);
+            if (ctrl && IsKeyPressed(KEY_R) && needEdit()) { loopTool = !loopTool, knifeTool = false; }
+            if (ctrl && IsKeyPressed(KEY_J)) join();
+            if (ctrl && IsKeyPressed(KEY_L) && editMode) { selectLinked(O()); dirty = true; }
+            if (ctrl && IsKeyPressed(KEY_Z) && !shift && !undo.empty()) { redo.push_back(snap()); restore(undo.back()); undo.pop_back(); dirty = true; }
+            if (ctrl && (IsKeyPressed(KEY_Y) || (shift && IsKeyPressed(KEY_Z))) && !redo.empty()) {
+                undo.push_back(snap()); restore(redo.back()); redo.pop_back(); dirty = true;
+            }
+            if (ctrl && IsKeyPressed(KEY_S) && saveIt()) { freeGpu(); return true; }
+            if (knifeTool && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_SPACE))) {
+                push();
+                if (!knifeCut(O(), knifePts)) { undo.pop_back(); tell(tr("Knife: click points on edges of one face, then Enter.")); }
+                knifePts.clear();
+                knifeTool = false;
+            }
+
+            // ---- the mouse in the viewport ----
+            if (inVp && (rpressed || IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))) dragging = shift ? 2 : 1;
+            if ((dragging == 1 || dragging == 2) && !IsMouseButtonDown(MOUSE_BUTTON_RIGHT) && !IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)) dragging = 0;
+            if (dragging == 1) yaw -= mdl.x * 0.008f, pitch = std::clamp(pitch + mdl.y * 0.006f, -1.56f, 1.56f);
+            if (dragging == 2) {
+                float u = perUnit(target);
+                target = Vector3Add(target, Vector3Add(Vector3Scale(camRight, -mdl.x * u), Vector3Scale(camUp, mdl.y * u)));
+            }
+            if (inVp && GetMouseWheelMove() != 0) dist = std::clamp(dist * (1 - GetMouseWheelMove() * 0.1f), 0.15f, 20.0f);
+            // the gizmo
+            gizmoHover = -1;
+            Vector3 piv;
+            bool havePiv = tool > 0 && pivotNow(piv) && depth(piv) > 0.05f;
+            float gl = havePiv ? 95 * perUnit(piv) : 0;  // its arms, in world size
+            if (havePiv && inVp && dragging == 0 && !loopTool && !knifeTool) {
+                Vector2 c = toScreen(piv);
+                float best = 10;
+                const Vector3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+                for (int a = 0; a < 3; ++a) {
+                    if (tool == 2) {  // rings
+                        Vector3 u = axes[(a + 1) % 3], w = axes[(a + 2) % 3];
+                        Vector2 prev = toScreen(Vector3Add(piv, Vector3Scale(u, gl)));
+                        for (int i = 1; i <= 48; ++i) {
+                            float t = float(i) / 48 * 2 * PI;
+                            Vector2 p = toScreen(Vector3Add(piv, Vector3Add(Vector3Scale(u, std::cos(t) * gl), Vector3Scale(w, std::sin(t) * gl))));
+                            float d = distSeg(m, prev, p);
+                            if (d < best) best = d, gizmoHover = a;
+                            prev = p;
+                        }
+                    } else {
+                        float d = distSeg(m, toScreen(Vector3Add(piv, Vector3Scale(axes[a], gl * 0.25f))), toScreen(Vector3Add(piv, Vector3Scale(axes[a], gl))));
+                        if (d < best) best = d, gizmoHover = a;
+                    }
+                }
+                if (tool != 2 && Vector2Distance(m, c) < 12) gizmoHover = 3;
+            }
+            // the loop cut: where it would go
+            if (loopTool && editMode && inVp) {
+                float t = 0.5f;
+                auto e = pickEdge(m, 14, &t);
+                if (e.first >= 0) {
+                    loopEdge = e, loopT = std::clamp(t, 0.05f, 0.95f);
+                    if (ctrl) loopT = 0.5f;
+                    std::pair<std::pair<int, int>, float> key{e, std::round(loopT * 40) / 40};
+                    if (key != loopKey || dirty) {
+                        loopKey = key;
+                        loopPreview = O();
+                        if (!loopCut(loopPreview, e.first, e.second, key.second)) loopPreview = EditObject();
+                    }
+                } else loopEdge = {-1, -1};
+            }
+            if (pressed && inVp) {
+                if (loopTool && editMode) {
+                    if (loopEdge.first >= 0) {
+                        push();
+                        loopCut(O(), loopEdge.first, loopEdge.second, std::round(loopT * 40) / 40);
+                        tell(tr("Cut. G moves the new loop; Ctrl+R cuts again."));
+                    }
+                    loopTool = false;
+                } else if (knifeTool && editMode) {
+                    float t = 0;
+                    int v = pickVert(m, 10);
+                    if (v >= 0) knifePts.push_back({{v, v}, 0});
+                    else {
+                        auto e = pickEdge(m, 12, &t);
+                        if (e.first >= 0) knifePts.push_back({e, t});
+                    }
+                } else if (gizmoHover >= 0) {
+                    beginModal(tool == 1 ? M_GRAB : tool == 2 ? M_ROTATE : M_SCALE, gizmoHover == 3 ? -1 : gizmoHover, true);
+                } else {
+                    dragging = 3;
+                    press = m;
+                }
+            }
+            if (dragging == 3 && released) {
+                dragging = 0;
+                bool box = Vector2Distance(m, press) > 5;
+                if (!editMode) {
+                    if (box) {
+                        if (!shift && !ctrl) selectAll(0);
+                        Rectangle r{std::min(m.x, press.x), std::min(m.y, press.y), std::fabs(m.x - press.x), std::fabs(m.y - press.y)};
+                        for (size_t i = 0; i < model.objs.size(); ++i) {
+                            Vector2 c = toScreen(model.objs[i].center());
+                            if (c.x >= r.x && c.x <= r.x + r.width && c.y >= r.y && c.y <= r.y + r.height) objSel[i] = !ctrl, active = int(i);
+                        }
+                    } else {
+                        int p = pickObject(m);
+                        if (!shift) selectAll(0);
+                        if (p >= 0) {
+                            objSel[size_t(p)] = shift && objSel[size_t(p)] && active == p ? 0 : 1;
+                            active = p;
+                        }
+                    }
+                } else {
+                    EditObject& o = O();
+                    o.fixSel();
+                    if (box) {
+                        if (!shift && !ctrl) std::fill(o.sel.begin(), o.sel.end(), 0);
+                        Rectangle r{std::min(m.x, press.x), std::min(m.y, press.y), std::fabs(m.x - press.x), std::fabs(m.y - press.y)};
+                        auto vis = visibleVerts(o);
+                        for (size_t k = 0; k < o.v.size(); ++k) {
+                            if (!vis[k] || depth(o.v[k]) < 0.01f) continue;
+                            Vector2 s = toScreen(o.v[k]);
+                            if (s.x >= r.x && s.x <= r.x + r.width && s.y >= r.y && s.y <= r.y + r.height) o.sel[k] = !ctrl;
+                        }
+                    } else {
+                        std::vector<int> hit;
+                        if (selMode == 0) { int v = pickVert(m, 14); if (v >= 0) hit = {v}; }
+                        else if (selMode == 1) { float t; auto e = pickEdge(m, 12, &t); if (e.first >= 0) hit = {e.first, e.second}; }
+                        else { int f = pickFace(m); if (f >= 0) hit = o.f[size_t(f)]; }
+                        int other = hit.empty() && !shift ? pickObject(m) : -1;
+                        if (other >= 0 && other != active) {  // another piece: edit that one instead
+                            setEditMode(false);
+                            active = other;
+                            std::fill(objSel.begin(), objSel.end(), 0);
+                            objSel[size_t(other)] = 1;
+                            setEditMode(true);
+                        } else {
+                            bool allOn = !hit.empty();
+                            for (int k : hit) allOn &= o.sel[size_t(k)] != 0;
+                            if (!shift) std::fill(o.sel.begin(), o.sel.end(), 0);
+                            for (int k : hit) o.sel[size_t(k)] = shift && allOn ? 0 : 1;
+                        }
+                    }
+                }
+                dirty = true;
+            }
+        }
+        if (bytesStale && md.type == M_NONE && dragging != 3) {
+            fileBytes = writeGlb(model).size();
+            bytesStale = false;
+        }
+
+        // ---- the GPU copies ----
+        if (dirty) {
+            freeGpu();
+            for (size_t i = 0; i < model.objs.size(); ++i) {
+                const EditObject& o = model.objs[i];
+                TriSoup t;
+                std::vector<char> tint;
+                if (editMode && int(i) == active) {
+                    tint.resize(o.f.size());
+                    for (size_t fi = 0; fi < o.f.size(); ++fi) tint[fi] = o.faceSelected(fi);
+                }
+                Color tc{(unsigned char)((o.col[0] + 255) / 2), (unsigned char)((o.col[1] + 150) / 2), (unsigned char)((o.col[2] + 40) / 2), 255};
+                triangulate(o, t, tint.empty() ? nullptr : &tint, tc);
+                size_t n = t.pos.size() / 3;
+                Mesh mesh{};
+                bool ok = n >= 3;
+                if (ok) {
+                    mesh.vertexCount = int(n);
+                    mesh.triangleCount = int(n / 3);
+                    mesh.vertices = (float*)MemAlloc(unsigned(n * 3 * sizeof(float)));
+                    mesh.normals = (float*)MemAlloc(unsigned(n * 3 * sizeof(float)));
+                    mesh.texcoords = (float*)MemAlloc(unsigned(n * 2 * sizeof(float)));
+                    mesh.colors = (unsigned char*)MemAlloc(unsigned(n * 4));
+                    std::memcpy(mesh.vertices, t.pos.data(), n * 12);
+                    std::memcpy(mesh.normals, t.nrm.data(), n * 12);
+                    std::memcpy(mesh.colors, t.col.data(), n * 4);
+                    UploadMesh(&mesh, false);
+                }
+                gpu.push_back(mesh);
+                gpuHas.push_back(ok);
+            }
+            dirty = false;
+            bytesStale = true;
+        }
+
+        // ---- draw: the 3D view ----
+        gfx.beginScene(BLACK);
+        BeginMode3D(cam);
+        SceneLight L;
+        L.fogDensity = 0.002f;
+        L.sunDir = Vector3Normalize(Vector3Subtract(Vector3Scale(camFwd, 0.6f), Vector3{0.3f, 1, 0.2f}));
+        gfx.applyLight(L, cam.position);
+        gfx.drawSky(cam.position, L);
+        const float gs = gun ? 0.05f : 0.1f, fy = gun ? -0.3f : 0.0f;  // a gun floats above its floor
+        for (int i = -10; i <= 10; ++i) {  // the floor grid; X red, Z blue
+            Color c = i == 0 ? Color{150, 60, 60, 255} : Color{70, 64, 72, 255};
+            gfx.draw(gfx.cube, MatrixMultiply(MatrixScale(20 * gs, 0.002f, 0.004f * gs * 10), MatrixTranslate(0, fy, i * gs)), i == 0 ? c : Color{70, 64, 72, 255}, i == 0 ? 0.6f : 0, 0);
+            gfx.draw(gfx.cube, MatrixMultiply(MatrixScale(0.004f * gs * 10, 0.002f, 20 * gs), MatrixTranslate(i * gs, fy, 0)), i == 0 ? Color{60, 90, 170, 255} : c, i == 0 ? 0.6f : 0, 0);
+        }
+        if (showRef && !gun) {  // the astronaut beside it, for size
+            AstroPose ps;
+            ps.time = float(GetTime());
+            ps.idle = 1;
+            ps.showGun = false;
+            const ShopItem* suit = shopItem(prof.skin());
+            if (!prof.guest && suit && suit->kind == SHOP_SUIT) ps.suit = {suit->r, suit->g, suit->b, 255};
+            drawAstronaut(ps, place(-0.75f, 0, 0, PI / 2));
+        }
+        rlDisableBackfaceCulling();
+        for (size_t i = 0; i < gpu.size(); ++i)
+            if (gpuHas[i]) gfx.draw(gpu[i], MatrixIdentity(), WHITE, 0, 0.25f);
+        rlEnableBackfaceCulling();
+        EndMode3D();
+        gfx.endScene();
+
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        BeginScissorMode(int(vp.x * K()), int(vp.y * K()), int(vp.width * K()), int(vp.height * K()));
+        auto line = [&](Vector2 a, Vector2 b, float w, Color c) { DrawLineEx({a.x * K(), a.y * K()}, {b.x * K(), b.y * K()}, w * K(), c); };
+        auto dot = [&](Vector2 a, float r, Color c) { DrawCircleV({a.x * K(), a.y * K()}, r * K(), c); };
+        const Color kSel{255, 160, 40, 255};
+        if (!gun) {  // how tall a body comes out in the game
+            Vector2 a = toScreen({-1.1f, 1.15f, 0}), b = toScreen({0.6f, 1.15f, 0});
+            if (depth({-1.1f, 1.15f, 0}) > 0 && depth({0.6f, 1.15f, 0}) > 0) {
+                for (int i = 0; i < 24; i += 2) line(Vector2Lerp(a, b, i / 24.0f), Vector2Lerp(a, b, (i + 1) / 24.0f), 1.5f, {120, 200, 255, 150});
+                gfx.text(tr("top of the head in the game"), b.x + 6, b.y - 10, 14, {120, 200, 255, 200});
+            }
+        }
+        // wires: the selected pieces (object mode), or the one being edited
+        for (size_t i = 0; i < model.objs.size(); ++i) {
+            const EditObject& o = model.objs[i];
+            bool editing = editMode && int(i) == active;
+            if (!editing && (editMode || !objSel[i])) continue;
+            std::vector<char> front(o.v.size(), xray ? 1 : 0);
+            if (editing && !xray)
+                for (size_t fi = 0; fi < o.f.size(); ++fi)
+                    if (frontFacing(o, fi)) for (int k : o.f[fi]) front[size_t(k)] = 1;
+            std::vector<Vector2> s(o.v.size());
+            std::vector<char> ok(o.v.size());
+            for (size_t k = 0; k < o.v.size(); ++k) s[k] = toScreen(o.v[k]), ok[k] = depth(o.v[k]) > 0.01f;
+            for (auto e : edgesOf(o)) {
+                size_t a = size_t(e.first), b = size_t(e.second);
+                if (!ok[a] || !ok[b]) continue;
+                if (!editing) { line(s[a], s[b], 1.2f, int(i) == active ? Color{255, 200, 90, 200} : Color{240, 140, 40, 170}); continue; }
+                bool vis = front[a] && front[b];
+                bool on = o.sel[a] && o.sel[b];
+                line(s[a], s[b], on ? 2.2f : 1.2f, on ? kSel : vis ? Color{20, 18, 24, 230} : Color{20, 18, 24, 60});
+            }
+            if (editing && selMode == 0)
+                for (size_t k = 0; k < o.v.size(); ++k)
+                    if (ok[k] && front[k]) dot(s[k], o.sel[k] ? 3.6f : 2.6f, o.sel[k] ? kSel : Color{15, 12, 18, 255});
+            if (editing && selMode == 2)
+                for (size_t fi = 0; fi < o.f.size(); ++fi)
+                    if (frontFacing(o, fi) && depth(o.faceCenter(fi)) > 0.01f) dot(toScreen(o.faceCenter(fi)), 2.6f, o.faceSelected(fi) ? kSel : Color{15, 12, 18, 200});
+        }
+        // the loop cut, the knife
+        if (loopTool && editMode && loopEdge.first >= 0 && !loopPreview.v.empty()) {
+            size_t base = O().v.size();
+            for (auto e : edgesOf(loopPreview))
+                if (size_t(e.first) >= base && size_t(e.second) >= base) line(toScreen(loopPreview.v[size_t(e.first)]), toScreen(loopPreview.v[size_t(e.second)]), 2.2f, {255, 230, 80, 255});
+        }
+        if (knifeTool && editMode) {
+            std::vector<Vector2> pts;
+            for (auto& [e, t] : knifePts) pts.push_back(toScreen(Vector3Lerp(O().v[size_t(e.first)], O().v[size_t(e.second)], t)));
+            if (!pts.empty()) pts.push_back(m);
+            for (size_t i = 0; i + 1 < pts.size(); ++i) line(pts[i], pts[i + 1], 2, {120, 255, 140, 255});
+            for (auto& p : pts) dot(p, 4, {120, 255, 140, 255});
+        }
+        // the gizmo
+        {
+            Vector3 piv;
+            if (tool > 0 && md.type == M_NONE && pivotNow(piv) && depth(piv) > 0.05f) {
+                float gl = 95 * perUnit(piv);
+                const Vector3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+                const Color ac[3] = {{235, 70, 70, 255}, {110, 210, 80, 255}, {80, 140, 255, 255}};
+                Vector2 c = toScreen(piv);
+                for (int a = 0; a < 3; ++a) {
+                    Color col = gizmoHover == a ? Color{255, 255, 255, 255} : ac[a];
+                    if (tool == 2) {
+                        Vector3 u = axes[(a + 1) % 3], w = axes[(a + 2) % 3];
+                        Vector2 prev = toScreen(Vector3Add(piv, Vector3Scale(u, gl)));
+                        for (int i = 1; i <= 48; ++i) {
+                            float t = float(i) / 48 * 2 * PI;
+                            Vector2 p = toScreen(Vector3Add(piv, Vector3Add(Vector3Scale(u, std::cos(t) * gl), Vector3Scale(w, std::sin(t) * gl))));
+                            line(prev, p, gizmoHover == a ? 3.5f : 2.2f, col);
+                            prev = p;
+                        }
+                    } else {
+                        Vector2 a0 = toScreen(Vector3Add(piv, Vector3Scale(axes[a], gl * 0.25f))), a1 = toScreen(Vector3Add(piv, Vector3Scale(axes[a], gl)));
+                        line(a0, a1, gizmoHover == a ? 3.5f : 2.5f, col);
+                        if (tool == 1) {  // an arrow head
+                            Vector2 d = Vector2Normalize(Vector2Subtract(a1, a0)), n{-d.y, d.x};
+                            Vector2 t0 = Vector2Add(a1, Vector2Scale(d, 12)), t1 = Vector2Add(a1, Vector2Scale(n, 6)), t2 = Vector2Subtract(a1, Vector2Scale(n, 6));
+                            DrawTriangle({t0.x * K(), t0.y * K()}, {t2.x * K(), t2.y * K()}, {t1.x * K(), t1.y * K()}, col);
+                            DrawTriangle({t0.x * K(), t0.y * K()}, {t1.x * K(), t1.y * K()}, {t2.x * K(), t2.y * K()}, col);
+                        } else {
+                            rect(a1.x - 5, a1.y - 5, 10, 10, col);
+                        }
+                    }
+                }
+                if (tool != 2) DrawRing({c.x * K(), c.y * K()}, 8 * K(), 10.5f * K(), 0, 360, 24, gizmoHover == 3 ? WHITE : Color{230, 230, 230, 200});
+            }
+        }
+        if (dragging == 3 && Vector2Distance(m, press) > 5) {
+            float x = std::min(m.x, press.x), y = std::min(m.y, press.y);
+            rect(x, y, std::fabs(m.x - press.x), std::fabs(m.y - press.y), {255, 255, 255, 25});
+            frame(x, y, std::fabs(m.x - press.x), std::fabs(m.y - press.y), {255, 255, 255, 160}, 1);
+        }
+        if (md.type != M_NONE && md.axis >= 0) {  // the axis it is held to
+            const Vector3 axes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+            Vector3 ax = md.axis == 3 ? md.normal : axes[md.axis];
+            Color c = md.axis == 0 ? Color{235, 70, 70, 220} : md.axis == 1 ? Color{110, 210, 80, 220} : md.axis == 2 ? Color{80, 140, 255, 220} : Color{255, 230, 80, 220};
+            line(toScreen(Vector3Subtract(md.pivot, Vector3Scale(ax, 50))), toScreen(Vector3Add(md.pivot, Vector3Scale(ax, 50))), 1.5f, c);
+        }
+        EndScissorMode();
+
+        // ---- panels ----
+        rect(0, 0, RW(), topH, {12, 10, 16, 245});
+        rect(0, topH, leftW, 1080 - topH, {16, 13, 20, 242});
+        rect(leftW, 1080 - statusH, RW() - leftW, statusH, {12, 10, 16, 245});
+        frame(vp.x, vp.y, vp.width, vp.height, {70, 60, 70, 255}, 1.2f);
+        const bool canClick = md.type == M_NONE && !pop.open;
+        float bx = 20, by = 10;
+        auto button = [&](const std::string& label, bool on = false, float fs = 18, bool enabled = true) {
+            float w = gfx.textWidth(label, fs, true) + 22;
+            bool hot = enabled && mouseIn(bx, by, w, 38);
+            rect(bx, by, w, 38, on ? Color{60, 46, 30, 255} : hot ? Color{40, 34, 44, 255} : Color{26, 22, 30, 255});
+            frame(bx, by, w, 38, on || hot ? kGold : Color{70, 60, 70, 255}, 1.2f);
+            gfx.textCentered(label, bx + w / 2, by + (38 - fs) / 2 - 1, fs, !enabled ? fade(kDim, 0.5f) : on ? kGold : kText, true);
+            bx += w + 6;
+            return hot && pressed && canClick;
+        };
+        gfx.text(gun ? tr("GUN MODEL") : tr("MODEL EDITOR"), bx, by + 6, 26, kGold, true);
+        bx += gfx.textWidth(gun ? tr("GUN MODEL") : tr("MODEL EDITOR"), 26, true) + 24;
+        if (button(tr("Object mode"), !editMode)) setEditMode(false);
+        if (button(tr("Edit mode"), editMode)) setEditMode(true);
+        bx += 12;
+        if (editMode) {
+            if (button(tr("Vertex"), selMode == 0)) selMode = 0;
+            if (button(tr("Edge"), selMode == 1)) selMode = 1;
+            if (button(tr("Face"), selMode == 2)) selMode = 2;
+            bx += 12;
+        }
+        if (button(tr("X-ray"), xray)) xray = !xray;
+        if (!gun && button(tr("Astronaut"), showRef)) showRef = !showRef;
+        if (button(tr("Front"))) yaw = 0, pitch = 0;
+        if (button(tr("Side"))) yaw = PI / 2, pitch = 0;
+        if (button(tr("Top"))) pitch = 1.56f;
+        if (button(tr("See all"))) frameAll(false);
+        if (button(tr("Undo"), false, 18, !undo.empty()) && !undo.empty()) { redo.push_back(snap()); restore(undo.back()); undo.pop_back(); dirty = true; }
+        if (button(tr("Redo"), false, 18, !redo.empty()) && !redo.empty()) { undo.push_back(snap()); restore(redo.back()); redo.pop_back(); dirty = true; }
+        {
+            float wE = gfx.textWidth(tr("Export .glb"), 18, true) + 22, wS = gfx.textWidth(tr("Save"), 18, true) + 22, wC = gfx.textWidth(tr("Cancel"), 18, true) + 22;
+            bx = std::max(bx + 10, RW() - 20 - wE - wS - wC - 12);
+            if (button(tr("Export .glb"))) exportIt();
+            if (button(tr("Save"), true) && saveIt()) { freeGpu(); return true; }
+            if (button(tr("Cancel")) && leave()) { model = original; freeGpu(); return false; }
+        }
+        // the second row: what you can do now
+        bx = 20, by = 58;
+        if (!editMode) {
+            if (button(std::string(tr("Add a shape")) + " (Shift+A)", false, 17)) addMenu();
+            if (button(std::string(tr("Kit")) + " (Shift+K)", false, 17)) kitMenu();
+            if (button(tr("Duplicate"), false, 17)) duplicate();
+            if (button(tr("Delete"), false, 17)) doDelete(false);
+            if (button(tr("Join"), false, 17)) join();
+            if (button(tr("Mirror it"), false, 17) && haveActive()) {
+                push();
+                for (size_t i = 0; i < model.objs.size(); ++i) if (objSel[i]) mirrorSelected(model.objs[i], 0);
+            }
+            if (button(tr("Flip normals"), false, 17) && haveActive()) { push(); for (size_t i = 0; i < model.objs.size(); ++i) if (objSel[i]) flipSelected(model.objs[i]); }
+            if (button(tr("Fix normals"), false, 17) && haveActive()) { push(); for (size_t i = 0; i < model.objs.size(); ++i) if (objSel[i]) recalcNormals(model.objs[i]); }
+            if (button(tr("Start again"), false, 17)) {
+                int c = Menu::choose(tr("Throw this model away and start again?"), {tr("Keep it"), tr("Start from the template"), tr("Start empty")});
+                if (c > 0) {
+                    push();
+                    model = c == 1 ? templateModel(model.kind) : EditModel{model.kind, {}};
+                    objSel.assign(model.objs.size(), 0);
+                    active = model.objs.empty() ? -1 : 0;
+                }
+                EnableCursor();
+                freshFrame();
+            }
+        } else {
+            if (button(std::string(tr("Extrude")) + " E", false, 17)) extrude();
+            if (button(std::string(tr("Inset")) + " I", false, 17)) {
+                bool faces = false;
+                for (size_t i = 0; i < O().f.size(); ++i) faces |= O().faceSelected(i);
+                if (faces) beginModal(M_INSET, -1, false); else tell(tr("Inset: pick faces first."));
+            }
+            if (button(std::string(tr("Bevel")) + " Ctrl+B", false, 17)) beginModal(M_BEVEL, -1, false);
+            if (button(std::string(tr("Loop cut")) + " Ctrl+R", loopTool, 17)) loopTool = !loopTool, knifeTool = false;
+            if (button(std::string(tr("Knife")) + " K", knifeTool, 17)) knifeTool = !knifeTool, loopTool = false, knifePts.clear();
+            if (button(tr("Subdivide"), false, 17)) runOp(subdivideFaces, "Nothing to subdivide.");
+            if (button(tr("Smooth"), false, 17)) {
+                if (model.triangles() * 4 > 60000) tell(tr("That would be too detailed."));
+                else { push(); smoothSubdivide(O()); O().smooth = true; }
+            }
+            if (button(std::string(tr("Merge")) + " M", false, 17)) runOp(mergeSelected, "Merge: pick two or more vertices.");
+            if (button(std::string(tr("Fill")) + " F", false, 17)) runOp(fillSelected, "Fill: pick three or more vertices.");
+            if (button(std::string(tr("Delete")) + " X", false, 17)) deleteMenu();
+            if (button(std::string(tr("Separate")) + " P", false, 17)) separate();
+            if (button(tr("Flip normals"), false, 17)) { push(); flipSelected(O()); }
+        }
+        // the toolbar
+        {
+            static const char* kTools[4] = {"Select", "Move", "Rotate", "Scale"};
+            for (int i = 0; i < 4; ++i) {
+                float y = toolbar.y + i * 46.0f;
+                bool on = tool == i, hot = mouseIn(toolbar.x, y, toolbar.width, 40);
+                rect(toolbar.x, y, toolbar.width, 40, on ? Color{60, 46, 30, 235} : hot ? Color{40, 34, 44, 235} : Color{20, 17, 24, 220});
+                frame(toolbar.x, y, toolbar.width, 40, on || hot ? kGold : Color{70, 60, 70, 255}, 1.2f);
+                gfx.textCentered(tr(kTools[i]), toolbar.x + toolbar.width / 2, y + 10, 17, on ? kGold : kText, true);
+                if (hot && pressed && canClick) tool = i;
+            }
+        }
+        // left: the pieces, then the picked one
+        {
+            gfx.text(tr("Pieces"), 18, topH + 10, 20, kGold, true);
+            const float rowH = 26, listY = topH + 40, listH = 330;
+            if (mouseIn(0, listY, leftW, listH) && GetMouseWheelMove() != 0) listScroll = std::max(0.0f, listScroll - GetMouseWheelMove() * rowH);
+            listScroll = std::min(listScroll, std::max(0.0f, model.objs.size() * rowH - listH));
+            BeginScissorMode(0, int(listY * K()), int(leftW * K()), int(listH * K()));
+            for (size_t i = 0; i < model.objs.size(); ++i) {
+                float y = listY + i * rowH - listScroll;
+                if (y < listY - rowH || y > listY + listH) continue;
+                const EditObject& o = model.objs[i];
+                bool on = objSel[i] != 0, act = int(i) == active, hot = mouseIn(8, y, leftW - 16, rowH - 2) && m.y >= listY && m.y < listY + listH;
+                if (on || hot) rect(8, y, leftW - 16, rowH - 2, act ? Color{70, 52, 30, 255} : on ? Color{50, 40, 30, 255} : Color{34, 30, 38, 255});
+                rect(16, y + 6, 13, 13, {o.col[0], o.col[1], o.col[2], 255});
+                gfx.text(o.name, 38, y + 4, 16, act ? kGold : kText, act);
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "%zu", o.f.size());
+                gfx.text(buf, leftW - 24 - gfx.textWidth(buf, 13), y + 6, 13, kDim);
+                if (hot && pressed && canClick && !editMode) {
+                    if (!shift) std::fill(objSel.begin(), objSel.end(), 0);
+                    objSel[i] = shift && on && act ? 0 : 1;
+                    active = int(i);
+                }
+                if (hot && pressed && canClick && editMode && int(i) != active) { setEditMode(false); active = int(i); std::fill(objSel.begin(), objSel.end(), 0); objSel[i] = 1; setEditMode(true); }
+            }
+            EndScissorMode();
+            if (model.objs.empty()) gfx.text(tr("Nothing yet: Shift+A adds a shape."), 18, listY + 6, 16, kDim);
+            float y = listY + listH + 14;
+            rect(10, y - 6, leftW - 20, 1, {70, 60, 70, 255});
+            if (haveActive()) {
+                EditObject& o = O();
+                gfx.text(tr("Name"), 18, y + 4, 16, kDim);
+                bool hotN = mouseIn(114, y, leftW - 124, 28);
+                rect(114, y, leftW - 124, 28, hotN ? Color{40, 34, 44, 255} : Color{26, 22, 30, 255});
+                frame(114, y, leftW - 124, 28, hotN ? kGold : Color{70, 60, 70, 255}, 1);
+                gfx.text(o.name, 122, y + 5, 17, kText, true);
+                if (hotN && pressed && canClick) {
+                    std::string s = o.name;
+                    if (Menu::ask(tr("Name this piece (head, arm_l, mag...)"), s, false, 24) && !s.empty()) {
+                        push();
+                        std::string c;
+                        for (char ch : s) if (std::isalnum((unsigned char)ch) || ch == '_' || ch == '.' || ch == '-') c += char(std::tolower((unsigned char)ch));
+                        if (!c.empty()) O().name = c;
+                    }
+                    EnableCursor();
+                    freshFrame();
+                }
+                y += 36;
+                gfx.text(tr("Moves with"), 18, y + 4, fitSize(tr("Moves with"), 16, 96), kDim);
+                std::string lab = pieceLabel(o.name, model.kind);
+                gfx.text(lab, 118, y + 4, fitSize(lab, 16, leftW - 178), kText);
+                {
+                    bool hl = mouseIn(leftW - 56, y, 22, 26), hr = mouseIn(leftW - 32, y, 22, 26);
+                    gfx.text("<", leftW - 52, y + 2, 20, hl ? kGold : kDim, true);
+                    gfx.text(">", leftW - 28, y + 2, 20, hr ? kGold : kDim, true);
+                    if ((hl || hr) && pressed && canClick) {
+                        const char* const* list = gun ? kGunPieces : kBodyPieces;
+                        int n = gun ? 2 : 12, at = 0;
+                        for (int i = 0; i < n; ++i) if (o.name == list[i]) at = i;
+                        push();
+                        O().name = list[((at + (hr ? 1 : -1)) % n + n) % n];
+                    }
+                }
+                y += 36;
+                gfx.text(tr("Colour"), 18, y, 16, kDim);
+                y += 22;
+                for (int c = 0; c < kPaletteSize; ++c) {
+                    float sx = 18 + (c % 8) * 34, sy = y + (c / 8) * 34;
+                    Color col{kPalette[c].c.r, kPalette[c].c.g, kPalette[c].c.b, 255};
+                    rect(sx, sy, 28, 28, col);
+                    frame(sx, sy, 28, 28, {255, 255, 255, 50}, 1);
+                    bool same = o.col[0] == col.r && o.col[1] == col.g && o.col[2] == col.b;
+                    bool hot = mouseIn(sx, sy, 28, 28);
+                    if (same || hot) frame(sx - 2, sy - 2, 32, 32, same ? kGold : WHITE, 2);
+                    if (hot && pressed && canClick) {
+                        push();
+                        for (size_t i = 0; i < model.objs.size(); ++i)
+                            if (int(i) == active || (!editMode && objSel[i])) model.objs[i].col[0] = col.r, model.objs[i].col[1] = col.g, model.objs[i].col[2] = col.b;
+                    }
+                }
+                y += ((kPaletteSize + 7) / 8) * 34 + 8;
+                auto toggle = [&](const std::string& label, bool v) {
+                    bool hot = mouseIn(14, y, leftW - 28, 30);
+                    rect(14, y, leftW - 28, 30, hot ? Color{40, 34, 44, 255} : Color{24, 20, 28, 255});
+                    rect(22, y + 7, 16, 16, v ? kGold : Color{60, 54, 64, 255});
+                    gfx.text(label, 48, y + 6, fitSize(label, 16, leftW - 76), kText);
+                    y += 36;
+                    return hot && pressed && canClick;
+                };
+                if (toggle(tr("Smooth shading"), o.smooth)) { push(); O().smooth = !O().smooth; }
+                if (toggle(tr("Mirror: make the other side for me"), o.mirror)) { push(); O().mirror = !O().mirror; }
+                if (o.mirror && toggle(tr("Apply the mirror"), false)) { push(); applyMirror(O()); }
+            }
+            // the keys
+            float hy = 1080 - 200;
+            const char* hints[] = {"Right-drag: orbit   Shift: pan   Wheel: zoom", "Click: pick   Shift-click: add   Drag: box",
+                                   "G move   R rotate   S scale   X Y Z: axis", "Ctrl: snap   Tab: Edit mode   A: all", "Ctrl+Z undo   Ctrl+S save   Home: see all"};
+            for (const char* h : hints) { gfx.text(tr(h), 14, hy, fitSize(tr(h), 14, leftW - 24), kDim); hy += 22; }
+        }
+        // the status bar
+        {
+            std::string s;
+            char buf[160];
+            if (md.type == M_GRAB) std::snprintf(buf, sizeof buf, "%s  %.3f m", tr("Move"), double(md.value)), s = buf;
+            else if (md.type == M_ROTATE) std::snprintf(buf, sizeof buf, "%s  %.0f\xC2\xB0", tr("Rotate"), double(md.value)), s = buf;
+            else if (md.type == M_SCALE) std::snprintf(buf, sizeof buf, "%s  %.2f", tr("Scale"), double(md.value)), s = buf;
+            else if (md.type == M_INSET) std::snprintf(buf, sizeof buf, "%s  %.3f m   (I: %s)", tr("Inset"), double(md.value), md.individual ? tr("each face") : tr("as one")), s = buf;
+            else if (md.type == M_BEVEL) std::snprintf(buf, sizeof buf, "%s  %.3f m   (V: %s)", tr("Bevel"), double(md.value), md.vertexBevel ? tr("corners") : tr("edges")), s = buf;
+            if (md.type != M_NONE) s += "    " + std::string(tr("Click or Enter: keep   Esc or right-click: cancel   X, Y, Z: hold to an axis   Ctrl: snap"));
+            else if (loopTool) s = tr("Loop cut: point at an edge, click to cut across it (Ctrl: in the middle). Esc stops.");
+            else if (knifeTool) s = tr("Knife: click points on the edges of a face, Enter to cut. Esc stops.");
+            else if (editMode) s = tr("1 vertices  2 edges  3 faces   E extrude  I inset  Ctrl+B bevel  Ctrl+R loop cut  K knife  M merge  F fill  L linked");
+            else s = tr("Shift+A add   Shift+D duplicate   X delete   Ctrl+J join   Tab: edit the picked piece");
+            gfx.text(s, leftW + 14, 1080 - statusH + 10, fitSize(s, 16, RW() - leftW - 460), md.type != M_NONE ? kGold : kDim);
+            size_t tris = model.triangles();
+            std::snprintf(buf, sizeof buf, "%zu %s   %zu / 60000 %s   %zu / 512 KB", model.objs.size(), tr("pieces"), tris, tr("triangles"), fileBytes / 1024);
+            bool over = tris > 60000 || fileBytes > kMaxModelBytes;
+            gfx.text(buf, RW() - 20 - gfx.textWidth(buf, 15), 1080 - statusH + 11, 15, over ? Color{240, 110, 90, 255} : kDim);
+        }
+        // a popup
+        if (pop.open) {
+            float w = 0;
+            for (auto& s : pop.items) w = std::max(w, gfx.textWidth(s, 18, true));
+            w += 40;
+            float x = std::min(pop.at.x, RW() - w - 10), y = std::min(pop.at.y, 1080 - 34 * float(pop.items.size()) - 20);
+            rect(x, y, w, 34 * pop.items.size() + 8, {22, 18, 26, 250});
+            frame(x, y, w, 34 * pop.items.size() + 8, kGold, 1.5f);
+            int hit = -1;
+            for (size_t i = 0; i < pop.items.size(); ++i) {
+                float ry = y + 4 + i * 34;
+                bool hot = mouseIn(x, ry, w, 34);
+                if (hot) { rect(x + 2, ry, w - 4, 34, {60, 46, 30, 255}); hit = int(i); }
+                gfx.text(pop.items[i], x + 18, ry + 7, 18, hot ? kGold : kText, true);
+            }
+            for (int i = 0; i < int(pop.items.size()) && i < 9; ++i) if (IsKeyPressed(KEY_ONE + i)) hit = i, pop.open = false;
+            if (pressed || !pop.open) {
+                pop.open = false;
+                if (hit >= 0) {
+                    auto act = pop.acts[size_t(hit)];  // it may open another popup
+                    act();
+                }
+            }
+            if (IsKeyPressed(KEY_ESCAPE) || rpressed) pop.open = false;
+        }
+        if (GetTime() - noteAt < 3.5) {
+            float w = gfx.textWidth(note, 24, true) + 50;
+            rect(vp.x + vp.width / 2 - w / 2, vp.y + vp.height - 70, w, 50, {0, 0, 0, 215});
+            gfx.textCentered(note, vp.x + vp.width / 2, vp.y + vp.height - 57, 24, kGold, true);
+        }
+        EndDrawing();
+    }
+    freeGpu();
+    model = original;
+    return false;
+}
+
+// Opens the Model editor on a model (or the template to start from). Gives the
+// saved model's hash, or "" if it was not saved; err says why it could not open.
+std::string editModelFor(const Profile& prof, int kind, const std::string& hash, std::string& err) {
+    EditModel m;
+    std::string name;
+    if (hash.empty()) m = templateModel(kind);
+    else {
+        if (!loadEditModel(hash, kind, m, err)) return "";
+        for (auto& mm : madeModels()) if (mm.hash == hash) name = mm.name;
+    }
+    std::string out;
+    if (!modelEditor(prof, m, name, out, hash)) return "";
+    return out;
+}
+
 void bodyMaker(Profile& prof) {
     CustomBody b;
     if (const CustomBody* now = bodyFor(prof.body())) b = *now;
@@ -4769,8 +6039,8 @@ void bodyMaker(Profile& prof) {
         {"Leg length", 0.85f, 1.2f, &CustomBody::legs, "short", "long"},
     };
     const int kShapeN = 5;
-    static const char* kMain[] = {"Helmet", "Import a model", "Model faces", "Remove the model", "Save", "Back to the astronaut"};
-    const int kMainN = 6, kA = kShapeN + kMainN, total = kA + PART_COUNT;
+    static const char* kMain[] = {"Helmet", "Import a model", "Make a model", "Model faces", "Remove the model", "Save", "Back to the astronaut"};
+    const int kMainN = 7, kA = kShapeN + kMainN, total = kA + PART_COUNT;
     int colorIdx[PART_COUNT];
     for (int& c : colorIdx) c = -1;
     auto importFrom = [&](const std::string& path) {
@@ -5015,7 +6285,10 @@ void bodyMaker(Profile& prof) {
 #if defined(__EMSCRIPTEN__)
                 if (r == "Import a model") off = true;
 #endif
-                if (r == "Helmet") {
+                if (r == "Make a model") {
+                    std::string label = haveModel ? tr("Edit the model (Model editor)") : tr("Make a model (Model editor)");
+                    gfx.textCentered(label, bx.x + bx.width / 2, ty, fs, on ? kGold : Color{150, 200, 255, 255}, true);
+                } else if (r == "Helmet") {
                     gfx.text(tr("Helmet"), bx.x + 18, ty, fs, kDim, true);
                     gfx.text(tr(kHelmetNames[b.helmet]), br.x, ty, fs, kText, true);
                     gfx.text("<   >", bx.x + bx.width - 90, ty, fs, on ? kGold : kDim, true);
@@ -5081,6 +6354,13 @@ void bodyMaker(Profile& prof) {
         if (r == "Helmet") b.helmet = (b.helmet + 1) % HELMET_COUNT;
         else if (r == "Model faces" && !b.model.empty()) b.modelTurn = (b.modelTurn + 1) % 4;
         else if (r == "Remove the model") b.model.clear();
+        else if (r == "Make a model") {
+            std::string err, h = editModelFor(prof, EDIT_BODY, b.model, err);
+            if (!h.empty()) b.model = h, b.modelTurn = 0, tell(tr("Your model is on. Save to keep it."));
+            else if (!err.empty()) tell(trf("Could not open it: {0}", {err}));
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Import a model") {
 #if !defined(__EMSCRIPTEN__)
             std::string path;
@@ -5150,11 +6430,11 @@ void gunMaker(Profile& prof, int slot) {
     std::string note;
     double noteAt = -10;
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
-    static const char* kA[] = {"Name", "For", "Import a model", "Model faces", "Remove the model", "Sound", "Pitch",
+    static const char* kA[] = {"Name", "For", "Import a model", "Make a model", "Model faces", "Remove the model", "Sound", "Pitch",
                                "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
     static const char* kB[] = {"Body", "Barrel", "Stock", "Grip", "Sight", "Magazine", "Muzzle", "Extra",
                                "Body length", "Barrel length", "Size", "Glow", "Main colour", "Dark colour", "Light colour"};
-    const int nA = 13, nB = 15, total = nA + nB;
+    const int nA = 14, nB = 15, total = nA + nB;
     int sel = 0, colorIdx[3] = {-1, -1, -1};
     float viewYaw = -0.5f, playT = 0, flash = 0;
     int playing = -1;  // the animation shown in the preview
@@ -5277,7 +6557,7 @@ void gunMaker(Profile& prof, int slot) {
         }
         flash = std::max(0.0f, flash - dt * 8);
 
-        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 52, rhB = 44;
+        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 48, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 560};
         gunPreview(g, clip, std::min(playT, clip ? clip->length : 0.0f), viewYaw, prevBox, flash);
@@ -5312,6 +6592,11 @@ void gunMaker(Profile& prof, int slot) {
             if (r == "Import a model") off = true;
 #endif
             int a = animOf(r);
+            if (r == "Make a model") {
+                std::string label = haveModel ? tr("Edit the model (Model editor)") : tr("Make a model (Model editor)");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{150, 200, 255, 255}, true);
+                continue;
+            }
             if (r == "Save" || r == "Delete" || r == "Import a model" || r == "Remove the model") {
                 Color lc = r == "Delete" ? Color{230, 120, 100, 255} : r == "Save" ? kGreen : kText;
                 gfx.textCentered(tr(r.c_str()), b.x + b.width / 2, ty, fs, off ? fade(kDim, 0.5f) : on ? kGold : lc, true);
@@ -5382,6 +6667,13 @@ void gunMaker(Profile& prof, int slot) {
             freshFrame();
         } else if (r == "Model faces" && !g.model.empty()) g.modelTurn = (g.modelTurn + 1) % 4;
         else if (r == "Remove the model") g.model.clear();
+        else if (r == "Make a model") {
+            std::string err, h = editModelFor(prof, EDIT_GUN, g.model, err);
+            if (!h.empty()) g.model = h, g.modelTurn = 0, tell(tr("Your model is on. Save the look to keep it."));
+            else if (!err.empty()) tell(trf("Could not open it: {0}", {err}));
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Import a model") {
 #if !defined(__EMSCRIPTEN__)
             std::string path;
@@ -5423,8 +6715,8 @@ void shopMenu(Profile& prof) {
         std::string err;
         if (!prof.loadWallet(err)) { Menu::tell(err.empty() ? std::string(tr("Could not read your account.")) : err); return; }
     }
-    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_BODY, TAB_GUNLOOKS, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
-    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, -1, -1, SHOP_MAP, -1, -1, -1};
+    enum { TAB_SUITS, TAB_WEAPONS, TAB_PISTOLS, TAB_SKINS, TAB_EMOTES, TAB_BODY, TAB_GUNLOOKS, TAB_MODELS, TAB_MAPS, TAB_PARTS, TAB_EXTRAS, TAB_WORKSHOP, TABS };
+    const int kindOf[TABS] = {SHOP_SUIT, SHOP_WEAPON, SHOP_SECONDARY, SHOP_GUNSKIN, SHOP_EMOTE, -1, -1, -1, SHOP_MAP, -1, -1, -1};
     // A card's item: kShop[i], or add-on item i - kAddonBase.
     const int kAddonBase = 100000;
     auto itemAt = [&](int i) -> const ShopItem* {
@@ -5457,6 +6749,11 @@ void shopMenu(Profile& prof) {
         if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) decodeGunLook(r, gl);
         animator(prof, c, tr("ANIMATOR"), nullptr, c.kind == CLIP_GUN ? &gl : nullptr);
     }
+    if (const char* k = std::getenv("MARTIAN_SEAS_MODEL_EDITOR")) {  // for screenshots: 0 body, 1 gun; MARTIAN_SEAS_MODEL_STEPS: things to do first
+        EditModel em = templateModel(std::atoi(k) == 1 ? EDIT_GUN : EDIT_BODY);
+        std::string name = "Screenshot", out;
+        modelEditor(prof, em, name, out, "");
+    }
     if (const char* m = std::getenv("MARTIAN_SEAS_GUN_MAKER")) gunMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxGunLooks - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_WORKSHOP")) {  // for screenshots: open a maker (0 gun, 1 suit, 2 skin)
@@ -5481,6 +6778,9 @@ void shopMenu(Profile& prof) {
             for (int i = 0; i < kMaxEmotes; ++i) items.push_back(i);  // your emote slots
         } else if (tab == TAB_BODY) {
             items.push_back(0);  // the Body maker
+        } else if (tab == TAB_MODELS) {  // a new body model, a new gun model, then the ones you made
+            int made = int(madeModels().size());
+            for (int i = 0; i < 2 + made; ++i) items.push_back(i);
         } else if (tab == TAB_GUNLOOKS) {  // your looks, and an empty card to make one
             int have = int(prof.gunLooks().size());
             for (int i = 0; i < std::min(kMaxGunLooks, have + 1); ++i) items.push_back(i);
@@ -5495,7 +6795,7 @@ void shopMenu(Profile& prof) {
                 if (addonItems()[i]->item.kind == kindOf[tab]) items.push_back(kAddonBase + int(i));
         }
         int n = int(items.size());
-        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP || tab == TAB_BODY || tab == TAB_GUNLOOKS ? 3 : 6;
+        const int cols = tab == TAB_PARTS || tab == TAB_EXTRAS || tab == TAB_WORKSHOP || tab == TAB_BODY || tab == TAB_GUNLOOKS || tab == TAB_MODELS ? 3 : 6;
         sel = std::clamp(sel, 0, n - 1);
         bool act = false;
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) break;
@@ -5522,16 +6822,21 @@ void shopMenu(Profile& prof) {
             gfx.text(tr("MarsGems"), gx + gfx.textWidth(g, 36, true) - gfx.textWidth(tr("MarsGems"), 18), 160, 18, kDim);
         }
         // tabs
-        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Body", "Gun looks", "Maps", "Parts", "Extras", "Workshop"};
+        const char* tabs[TABS] = {"Suits", "Weapons", "Pistols", "Weapon skins", "Emotes", "Body", "Gun looks", "Models", "Maps", "Parts", "Extras", "Workshop"};
         const int tabWas = tab;
-        float tx = 90;
+        float tx = 90, tfs = 26;
+        {  // smaller when they would not fit
+            float all = 0;
+            for (int t = 0; t < TABS; ++t) all += gfx.textWidth(tr(tabs[t]), 26, true) + 58;
+            if (all > RW() - 150) tfs = std::max(16.0f, 26 * (RW() - 150 - TABS * 58) / (all - TABS * 58));
+        }
         for (int t = 0; t < TABS; ++t) {
             std::string label = tr(tabs[t]);
-            float w = gfx.textWidth(label, 26, true) + 46;
+            float w = gfx.textWidth(label, tfs, true) + 46;
             bool on = t == tab;
             if (mouseIn(tx, 200, w, 50) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !on) { tab = t; sel = 0; }
             Hud::slant(tx, 200, w, 50, on ? Color{255, 210, 90, 220} : Color{20, 16, 24, 200}, 12);
-            gfx.text(label, tx + 23, 212, 26, on ? Color{20, 14, 10, 255} : kText, true);
+            gfx.text(label, tx + 23, 225 - tfs / 2, tfs, on ? Color{20, 14, 10, 255} : kText, true);
             tx += w + 12;
         }
         if (tab != tabWas) {  // clicked another tab: this frame's cards are the old tab's, so start over
@@ -5670,6 +6975,105 @@ void shopMenu(Profile& prof) {
                     hint = tr("Enter: open the Body maker");
                     if (act) {
                         bodyMaker(prof);
+                        EnableCursor();
+                        freshFrame();
+                        gBack->start = true;
+                    }
+                }
+                continue;
+            }
+            if (tab == TAB_MODELS) {  // the Model editor: new ones, and the models you made
+                int k = items[size_t(i)];
+                auto made = madeModels();
+                const MadeModel* mm = k >= 2 && size_t(k - 2) < made.size() ? &made[size_t(k - 2)] : nullptr;
+                frame(x, y, cwd, ch, onSel ? kGold : mm ? kGreen : Color{70, 60, 70, 255}, onSel ? 3 : 1.5f);
+                if (!mm) {
+                    gfx.textCentered("+", x + 50, y + 34, 64, fade(kDim, 0.7f), true);
+                    std::string t = k == 0 ? tr("New body model") : tr("New gun model");
+                    gfx.text(t, x + 100, y + 30, fitSize(t, 26, cwd - 120, true), kText, true);
+                    std::string d = k == 0 ? tr("pieces named head, arm_l... move with you") : tr("a piece named mag moves in a reload");
+                    gfx.text(d, x + 22, y + ch - 46, fitSize(d, 18, cwd - 44), kDim);
+                } else {
+                    gfx.text(mm->name, x + 22, y + 16, fitSize(mm->name, 26, cwd - 44, true), kText, true);
+                    gfx.text(mm->kind == EDIT_GUN ? tr("a gun model") : tr("a body model"), x + 22, y + 54, 18, kDim);
+                    bool worn = false;
+                    if (const CustomBody* bd = bodyFor(prof.body())) worn |= bd->model == mm->hash;
+                    for (auto& l : prof.gunLooks()) if (const GunLook* gl = gunLookFor(l)) worn |= gl->model == mm->hash;
+                    if (worn) gfx.text(tr("in use"), x + 22, y + ch - 36, 18, kGreen, true);
+                }
+                if (onSel) {
+                    hint = mm ? tr("Enter: edit, wear, export or remove it") : tr("Enter: open the Model editor (free)");
+                    if (act) {
+                        std::string err;
+                        if (!mm) {
+                            int kind = k == 0 ? EDIT_BODY : EDIT_GUN;
+                            std::string h = editModelFor(prof, kind, "", err);
+                            if (!h.empty()) tell(kind == EDIT_BODY ? tr("Saved. Wear it from here, or in the Body maker.") : tr("Saved. Put it on a gun look from here."));
+                        } else {
+                            MadeModel cur = *mm;
+                            std::vector<std::string> opts = {tr("Edit it"), cur.kind == EDIT_GUN ? tr("Put it on a gun look") : tr("Wear it"),
+                                                             tr("Export it as .glb (for Blender)"), tr("Remove it from this list"), tr("Back")};
+                            int c = Menu::choose(cur.name, opts);
+                            if (c == 0) {
+                                std::string h = editModelFor(prof, cur.kind, cur.hash, err);
+                                if (!err.empty()) tell(trf("Could not open it: {0}", {err}));
+                                else if (!h.empty()) {  // whatever wore the old one wears the new one
+                                    CustomBody bd;
+                                    if (const CustomBody* now = bodyFor(prof.body())) bd = *now;
+                                    if (bd.model == cur.hash) bd.model = h, prof.setBody(encodeBody(bd));
+                                    auto looks = prof.gunLooks();
+                                    bool any = false;
+                                    for (auto& l : looks) {
+                                        GunLook g;
+                                        if (decodeGunLook(l, g) && g.model == cur.hash) g.model = h, l = encodeGunLook(g), any = true;
+                                    }
+                                    if (any) prof.setGunLooks(looks);
+                                    tell(tr("Saved."));
+                                }
+                            } else if (c == 1 && cur.kind == EDIT_BODY) {
+                                CustomBody bd;
+                                if (const CustomBody* now = bodyFor(prof.body())) bd = *now;
+                                bd.model = cur.hash, bd.modelTurn = 0;
+                                prof.setBody(encodeBody(bd));
+                                tell(tr("You wear it now. Everyone in your games sees it."));
+                            } else if (c == 1) {
+                                auto looks = prof.gunLooks();
+                                std::vector<std::string> names;
+                                for (auto& l : looks) { const GunLook* g = gunLookFor(l); names.push_back(g ? g->name : l); }
+                                if (int(looks.size()) < kMaxGunLooks) names.push_back(tr("A new gun look"));
+                                int s = Menu::choose(tr("Which gun look?"), names);
+                                if (s >= 0) {
+                                    GunLook g;
+                                    if (s < int(looks.size())) decodeGunLook(looks[size_t(s)], g);
+                                    else g.name = cur.name, g.gun = -1;
+                                    g.model = cur.hash, g.modelTurn = 0;
+                                    if (s < int(looks.size())) looks[size_t(s)] = encodeGunLook(g);
+                                    else looks.push_back(encodeGunLook(g));
+                                    prof.setGunLooks(looks);
+                                    tell(trf("{0} wears it now.", {g.name}));
+                                }
+                            } else if (c == 2) {
+#if defined(__EMSCRIPTEN__)
+                                tell(tr("Exporting is in the desktop game."));
+#else
+                                std::string ext, bytes;
+                                readModel(cur.hash, ext, bytes);
+                                const char* home = std::getenv("USERPROFILE");
+                                if (!home) home = std::getenv("HOME");
+                                std::string file;
+                                for (char ch2 : cur.name) file += std::isalnum((unsigned char)ch2) ? ch2 : '_';
+                                std::string path = std::string(home ? home : ".") + "/" + (file.empty() ? "model" : file) + "." + ext;
+                                if (Menu::ask(tr("Save the .glb file as"), path, false, 400) && !path.empty()) {
+                                    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+                                    f.write(bytes.data(), std::streamsize(bytes.size()));
+                                    tell(f ? trf("Saved {0}: open it in Blender with File > Import > glTF.", {path}) : std::string(tr("Could not write that file.")));
+                                }
+#endif
+                            } else if (c == 3) {
+                                forgetMadeModel(cur.hash);
+                                tell(tr("Removed from the list. Anything wearing it still has it."));
+                            }
+                        }
                         EnableCursor();
                         freshFrame();
                         gBack->start = true;
@@ -5909,6 +7313,7 @@ void shopMenu(Profile& prof) {
                  : tab == TAB_EXTRAS ? tr("Daily reward: log in every day. A missed day uses a streak shield.")
                  : tab == TAB_BODY ? tr("Change your shape, add parts, or wear a model you made in Blender. Everyone in your games sees it.")
                  : tab == TAB_GUNLOOKS ? tr("Free: dress your guns in parts or your own model, with their own sound and animations.")
+                 : tab == TAB_MODELS ? tr("Free: build bodies and guns in the Model editor, like in Blender. Export them as .glb.")
                  : tab == TAB_EMOTES ? tr("Make your own emotes: poses, a face you draw, and what it says. Everyone in your games sees them.")
                  : tab == TAB_WORKSHOP ? tr("Make your own, or put add-on packs in the addons folder. Friends in your games see them too.")
                                      : tr("MarsCoin: daily rewards, knockouts (more with the Bob Gun), streaks of 5+, matches, wins, discoveries"),

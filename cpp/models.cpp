@@ -64,7 +64,9 @@ struct Rig {
         gfx.draw(gfx.bell, at(pos, size, rot), c, 0, spec);
     }
     void mesh(const Mesh& m, Color c, float spec = 0.3f) const {
-        if (gHideSuit) return; gfx.draw(m, base, c, 0, spec); }
+        if (gHideSuit) return;
+        gfx.draw(m, base, c, 0, spec);
+    }
     // Cylinder centred on pos, along local Y before rotation; size = (diameter, length, diameter).
     void cyl(Vector3 pos, Vector3 size, Color c, Vector3 rot = {0, 0, 0}, float emissive = 0, float spec = 0.3f) const {
         if (gHideSuit) return;
