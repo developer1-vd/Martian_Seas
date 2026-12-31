@@ -1,4 +1,7 @@
-// Drives the game's Online class against a local Supabase stand-in (GoTrue + PostgREST).
+// Drives the game's Online class against a local Supabase stand-in (GoTrue + PostgREST),
+// or a real project: MS_TEST_URL=https://<id>.supabase.co MS_TEST_KEY=<publishable key>.
+// It makes two accounts (PilotNNNNN, AltNNNNN), one report and one crash report,
+// and deletes both accounts at the end.
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -20,6 +23,10 @@ int main(int argc, char** argv) {
     s.key = "wrong";
     check("wrong key noticed", !checkOnlineServer(s, err), err);
     s.key = "sb_publishable_TESTKEY123";
+    if (const char* url = std::getenv("MS_TEST_URL")) {  // a real project (its own key in MS_TEST_KEY)
+        check("parse the project's URL", parseServerAddress(url, s, err), err);
+        s.key = std::getenv("MS_TEST_KEY") ? std::getenv("MS_TEST_KEY") : "";
+    }
     check("server check", checkOnlineServer(s, err), err);
 
     Online a;
@@ -71,7 +78,8 @@ int main(int argc, char** argv) {
     check("delete: wrong password", !c.remove("nope12345", err) && err == "Wrong password.", err);
     check("delete alt", c.remove("altpass1234", err) && !c.loggedIn(), err);
     check("deleted account can't log in", c.login(s, alt, "altpass1234", err) == Online::REFUSED, err);
-    b.logout(); a.logout();
+    check("delete the main too (cleaning up)", b.remove("newpass1234", err), err);
+    a.logout();
     std::printf("%d failed\n", fails);
     return fails ? 1 : 0;
 }

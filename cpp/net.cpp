@@ -1,6 +1,7 @@
 #include "net.hpp"
 
 #include <cerrno>
+#include <cctype>
 #include <cstdlib>
 #include <chrono>
 #include <thread>
@@ -251,7 +252,7 @@ bool netHttp(const std::string& host, int port, const std::string& method, const
     Conn c;
     c.fd = netConnect(host, port, err);
     if (c.fd < 0) return false;
-    c.out = method + " " + path + " HTTP/1.0\r\nHost: " + host + ":" + std::to_string(port) + "\r\n";
+    c.out = method + " " + path + " HTTP/1.1\r\nHost: " + host + ":" + std::to_string(port) + "\r\n";
     for (auto& h : headers) c.out += h + "\r\n";
     c.out += "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(long(timeoutSec * 1000));
@@ -266,14 +267,42 @@ bool netHttp(const std::string& host, int port, const std::string& method, const
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     netClose(c);
-    // "HTTP/1.1 200 OK\r\n" headers "\r\n\r\n" body
-    size_t sp = c.in.find(' ');
-    size_t end = c.in.find("\r\n\r\n");
-    if (c.in.compare(0, 5, "HTTP/") != 0 || sp == std::string::npos || end == std::string::npos) {
-        err = c.in.empty() ? "the server closed the connection" : "the server's answer was not HTTP";
+    return parseHttpReply(c.in, reply, err);
+}
+
+// "HTTP/1.1 200 OK\r\n" headers "\r\n\r\n" body. HTTP/1.1 servers (Supabase,
+// behind Cloudflare, refuses 1.0) may send the body in chunks: "<hex size>\r\n
+// <data>\r\n" ... "0\r\n\r\n".
+bool parseHttpReply(const std::string& in, HttpReply& reply, std::string& err) {
+    size_t sp = in.find(' ');
+    size_t end = in.find("\r\n\r\n");
+    if (in.compare(0, 5, "HTTP/") != 0 || sp == std::string::npos || end == std::string::npos) {
+        err = in.empty() ? "the server closed the connection" : "the server's answer was not HTTP";
         return false;
     }
-    reply.status = std::atoi(c.in.c_str() + sp + 1);
-    reply.body = c.in.substr(end + 4);
-    return true;
+    reply.status = std::atoi(in.c_str() + sp + 1);
+    std::string head = in.substr(0, end);
+    for (auto& ch : head) ch = char(std::tolower((unsigned char)ch));
+    bool chunked = false;
+    for (size_t at = head.find("\r\ntransfer-encoding:"); at != std::string::npos; at = std::string::npos) {
+        size_t eol = head.find("\r\n", at + 2);
+        chunked = head.substr(at, eol == std::string::npos ? std::string::npos : eol - at).find("chunked") != std::string::npos;
+    }
+    if (!chunked) {
+        reply.body = in.substr(end + 4);
+        return true;
+    }
+    reply.body.clear();
+    size_t pos = end + 4;
+    for (;;) {
+        size_t eol = in.find("\r\n", pos);
+        if (eol == std::string::npos) { err = "the server's answer was cut short"; return false; }
+        char* stop = nullptr;
+        unsigned long size = std::strtoul(in.c_str() + pos, &stop, 16);  // (";extensions" after the size are ignored)
+        if (stop == in.c_str() + pos) { err = "the server's answer was not HTTP"; return false; }
+        if (size == 0) return true;
+        if (eol + 2 + size > in.size()) { err = "the server's answer was cut short"; return false; }
+        reply.body.append(in, eol + 2, size);
+        pos = eol + 2 + size + 2;  // the data, then its "\r\n"
+    }
 }

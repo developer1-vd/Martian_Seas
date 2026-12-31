@@ -149,7 +149,7 @@ bool netHttps(const std::string& host, int port, const std::string& method, cons
         if (late()) { err = "the server took too long to answer"; return false; }
     }
 
-    std::string req = method + " " + path + " HTTP/1.0\r\nHost: " + host + (port == 443 ? "" : ":" + std::to_string(port)) + "\r\n";
+    std::string req = method + " " + path + " HTTP/1.1\r\nHost: " + host + (port == 443 ? "" : ":" + std::to_string(port)) + "\r\n";
     for (auto& h : headers) req += h + "\r\n";
     req += "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     size_t sent = 0;
@@ -177,15 +177,7 @@ bool netHttps(const std::string& host, int port, const std::string& method, cons
     }
     mbedtls_ssl_close_notify(&ssl);
 
-    size_t sp = in.find(' ');
-    size_t end = in.find("\r\n\r\n");
-    if (in.compare(0, 5, "HTTP/") != 0 || sp == std::string::npos || end == std::string::npos) {
-        err = in.empty() ? "the server closed the connection" : "the server's answer was not HTTP";
-        return false;
-    }
-    reply.status = std::atoi(in.c_str() + sp + 1);
-    reply.body = in.substr(end + 4);
-    return true;
+    return parseHttpReply(in, reply, err);
 }
 
 #endif

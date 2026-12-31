@@ -346,6 +346,11 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
     if (res == REFUSED) {
         std::string code = r.code(), msg = lowerCase(r.message());
         if (r.status == 0) return REFUSED;  // the key
+        if (code == "email_provider_disabled" || code == "signup_disabled" || msg.find("signups are disabled") != std::string::npos ||
+            msg.find("logins are disabled") != std::string::npos) {
+            err = tr("The project has email sign-in turned off: turn Email on, with Confirm email off (Authentication -> Sign In / Providers -> Email).");
+            return REFUSED;
+        }
         if (create && (code == "user_already_exists" || code == "email_exists" || msg.find("already registered") != std::string::npos))
             err = tr("That name is taken.");
         else if (create && (r.status == 500 || msg.find("database error") != std::string::npos))
