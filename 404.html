@@ -5,121 +5,87 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Signal lost - Martian Seas</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#08070d">
+<meta name="theme-color" content="#0b0a0d">
 <style>
   :root {
-    --gold: #ffcd5a; --gold2: #ffa53c; --sea: #64beff; --ink: #f1eee8; --dim: #aba6b6; --faint: #6f6a7c;
-    --bg: #08070d; --glass: rgba(16, 13, 23, .66); --edge: rgba(255, 255, 255, .1); --edge2: rgba(255, 255, 255, .18);
-    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --bone: #f1ece2; --rust: #ec5c2e; --ash: #928c92; --dim: #b9b3b4; --ink: #0e0c10; --bg: #0b0a0d; --line: rgba(241, 236, 226, .16);
+    --display: "Anton", "Impact", "Haettenschweiler", "Arial Narrow Bold", sans-serif;
+    --text: "Fira XC", "Arial Narrow", "Roboto Condensed", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
-  a { color: var(--sea); text-decoration: none; }
+  body { margin: 0; background: var(--bg); color: var(--bone); font: 400 19px/1.5 var(--text); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  a { color: var(--bone); }
 
-  /* Mars at golden hour, slowly drifting, behind frosted glass */
-  .bg { position: fixed; inset: -4%; z-index: -3; background: #2a1408 center 40% / cover no-repeat; filter: saturate(1.1) brightness(.62); animation: drift 40s ease-in-out infinite alternate; }
-  .shade { position: fixed; inset: 0; z-index: -2; background: radial-gradient(ellipse at 50% 45%, rgba(8, 7, 13, .2), rgba(8, 7, 13, .9) 75%), linear-gradient(0deg, rgba(8, 7, 13, .8), transparent 50%); }
-  .scan { position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .18;
-    background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .06) 0 1px, transparent 1px 4px); }
-  .scan::after { content: ""; position: absolute; left: 0; right: 0; height: 22vh; top: -22vh; background: linear-gradient(180deg, transparent, rgba(255, 205, 90, .16), transparent); animation: sweep 6s linear infinite; }
-  @keyframes drift { to { transform: scale(1.08) translate(-2%, -1%); } }
-  @keyframes sweep { to { top: 100vh; } }
+  /* Mars at golden hour, darkened; hazard stripes along the top, as in the game */
+  .bg { position: fixed; inset: 0; z-index: -2; background: #1a0e08 62% 40% / cover no-repeat; filter: brightness(.5) saturate(1.05); }
+  .shade { position: fixed; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(11, 10, 13, .97) 0%, rgba(11, 10, 13, .85) 45%, rgba(11, 10, 13, .3) 100%); }
+  .stripes { position: fixed; inset: 0 0 auto; height: 18px; z-index: 5;
+    background: repeating-linear-gradient(-45deg, var(--rust) 0 18px, var(--ink) 18px 36px); background-size: 51px 100%; animation: slide 2s linear infinite; }
+  @keyframes slide { to { background-position: 51px 0; } }
 
-  main { min-height: 100%; display: grid; place-items: center; padding: 88px 20px 40px; }
-  .card { position: relative; width: min(640px, 100%); padding: 44px 44px 36px; border-radius: 24px; text-align: center;
-    background: var(--glass); border: 1px solid var(--edge2); backdrop-filter: blur(18px) saturate(1.2); -webkit-backdrop-filter: blur(18px) saturate(1.2);
-    box-shadow: 0 40px 120px -40px #000, inset 0 1px 0 rgba(255, 255, 255, .1); animation: rise .7s cubic-bezier(.2, .7, .2, 1) both; }
-  .card::before { content: ""; position: absolute; left: 40px; right: 40px; top: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--gold), transparent); }
-  @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.98); } }
+  header { position: fixed; top: 18px; left: 0; right: 0; display: flex; align-items: center; height: 64px; padding: 0 max(32px, calc((100% - 1240px) / 2)); }
+  .brand { font: 400 24px/1 var(--display); letter-spacing: .02em; color: var(--bone); text-decoration: none; display: flex; gap: 10px; align-items: center; }
+  .brand img { width: 30px; height: 30px; }
+  .brand span { color: var(--rust); }
 
-  /* a radar that has lost the page */
-  .radar { position: relative; width: 132px; height: 132px; margin: 0 auto 22px; border-radius: 50%;
-    background: radial-gradient(circle, transparent 0 31%, rgba(255, 205, 90, .2) 31.5% 32.5%, transparent 33% 64%, rgba(255, 205, 90, .2) 64.5% 65.5%, transparent 66%),
-                radial-gradient(circle, rgba(255, 205, 90, .08), rgba(255, 205, 90, .02) 70%);
-    border: 1px solid rgba(255, 205, 90, .35); box-shadow: 0 0 40px rgba(255, 165, 60, .18) inset, 0 0 30px rgba(255, 165, 60, .12); overflow: hidden; }
-  .radar::before, .radar::after { content: ""; position: absolute; background: rgba(255, 205, 90, .2); }
-  .radar::before { left: 50%; top: 0; bottom: 0; width: 1px; }
-  .radar::after { top: 50%; left: 0; right: 0; height: 1px; }
-  .beam { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, rgba(255, 205, 90, .55), rgba(255, 205, 90, 0) 70deg); animation: spin 2.8s linear infinite; }
-  .blip { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--sea); box-shadow: 0 0 12px var(--sea); left: 68%; top: 28%; animation: blip 2.8s ease-out infinite; }
-  .astro { position: absolute; width: 74px; right: -18px; top: -30px; animation: float 7s ease-in-out infinite; filter: drop-shadow(0 10px 18px #0009); }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes blip { 0%, 8% { opacity: 0; } 12% { opacity: 1; } 60%, 100% { opacity: 0; } }
-  @keyframes float { 0%, 100% { transform: translate(0, 0) rotate(-12deg); } 50% { transform: translate(-10px, 14px) rotate(12deg); } }
+  main { min-height: 100%; display: flex; align-items: center; padding: 120px max(32px, calc((100% - 1240px) / 2)) 60px; }
+  .inner { max-width: 760px; animation: rise .6s cubic-bezier(.2, .7, .2, 1) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
+  .kicker { font: 900 17px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--rust); }
+  h1 { margin: 14px 0 0; font: 400 clamp(150px, 30vw, 300px)/.82 var(--display); color: var(--bone); letter-spacing: .01em; }
+  h1 span { color: var(--rust); }
+  h2 { margin: 26px 0 0; font: 400 clamp(34px, 5vw, 56px)/.95 var(--display); text-transform: uppercase; border-top: 2px solid var(--bone); padding-top: 20px; }
+  p { margin: 16px 0 0; color: var(--dim); font-size: 21px; max-width: 600px; }
+  code { font: 600 17px var(--text); color: var(--ink); background: var(--bone); padding: 2px 8px; overflow-wrap: anywhere; }
 
-  .eyebrow { font: 700 13px/1 var(--mono); letter-spacing: 3px; color: var(--gold); }
-  h1 { margin: 10px 0 2px; font: 800 clamp(84px, 18vw, 132px)/1 var(--mono); letter-spacing: 6px;
-    background: linear-gradient(180deg, #ffe39a, var(--gold) 45%, var(--gold2)); -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 8px 30px rgba(255, 165, 60, .35)); }
-  h1 span { background: linear-gradient(180deg, #b8e4ff, var(--sea)); -webkit-background-clip: text; background-clip: text; }
-  h2 { margin: 0 0 10px; font-size: clamp(22px, 3.6vw, 28px); letter-spacing: -.2px; }
-  p { margin: 6px auto; max-width: 460px; color: var(--dim); }
-  code { display: inline-block; max-width: 100%; font: 13.5px var(--mono); color: var(--ink); background: rgba(0, 0, 0, .35); border: 1px solid var(--edge); padding: 3px 9px; border-radius: 7px; overflow-wrap: anywhere; }
-
-  .buttons { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 28px; }
-  .btn { display: inline-flex; align-items: center; gap: 9px; padding: 12px 20px; border-radius: 12px; font-weight: 650; font-size: 15.5px; color: var(--ink);
-    background: rgba(255, 255, 255, .06); border: 1px solid var(--edge2); transition: transform .18s, border-color .18s, background .18s, box-shadow .18s; }
-  .btn:hover { transform: translateY(-2px); border-color: var(--gold); background: rgba(255, 205, 90, .08); }
-  .btn.primary { color: #1a0d03; border: 0; background: linear-gradient(100deg, var(--gold2), var(--gold)); box-shadow: 0 10px 30px -10px #ffa53caa; }
-  .btn.primary:hover { box-shadow: 0 14px 38px -10px #ffa53cdd; }
-  .btn svg { width: 17px; height: 17px; }
-  .hints { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: center; font-size: 13.5px; color: var(--faint); }
-  kbd { font: 600 12px/1 var(--mono); color: var(--ink); padding: 5px 7px; border-radius: 6px; background: #1c1827; border: 1px solid #3a3450; box-shadow: 0 2px 0 #3a3450; margin-right: 6px; }
-  .coords { margin-top: 18px; font: 12.5px var(--mono); color: var(--faint); letter-spacing: .5px; }
-  .coords b { color: var(--dim); font-weight: 600; }
-
-  header { position: fixed; inset: 0 0 auto; display: flex; align-items: center; height: 68px; padding: 0 28px; }
-  .brand { display: flex; align-items: center; gap: 10px; font: 700 18px/1 var(--mono); letter-spacing: 1.5px; color: var(--gold); }
-  .brand img { width: 32px; height: 32px; }
-  .brand span { color: var(--sea); }
-
-  @media (max-width: 520px) { .card { padding: 36px 22px 28px; } .astro { width: 58px; right: -6px; } }
-  @media (prefers-reduced-motion: reduce) { .bg, .scan::after, .beam, .blip, .astro, .card { animation: none; } }
+  .buttons { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 36px; }
+  .btn { display: inline-flex; align-items: center; gap: 14px; padding: 14px 24px 14px 20px; font: 900 18px/1 var(--text); letter-spacing: .06em; text-transform: uppercase;
+    text-decoration: none; color: var(--bone); border: 1.5px solid var(--bone); transition: background .15s, color .15s, transform .15s; }
+  .btn:hover { background: rgba(241, 236, 226, .08); transform: translateX(3px); }
+  .btn.primary { background: var(--bone); color: var(--ink); box-shadow: inset 6px 0 0 var(--rust); padding-left: 28px; }
+  .btn.primary:hover { background: #fff; }
+  .btn .k { font-size: 13px; letter-spacing: .1em; color: var(--rust); }
+  .signal { margin-top: 34px; padding-top: 16px; border-top: 1px solid var(--line); font: 600 14px/1.6 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--ash); }
+  .signal b { color: var(--bone); font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { .stripes, .inner { animation: none; } }
 </style>
 </head>
 <body>
 <div class="bg" id="bg"></div>
 <div class="shade"></div>
-<div class="scan"></div>
+<div class="stripes" aria-hidden="true"></div>
 
 <header><a class="brand" id="brand" href="./"><img id="logo" alt="">MARTIAN <span>SEAS</span></a></header>
 
 <main>
-  <div class="card">
-    <svg class="astro" viewBox="0 0 60 80" aria-hidden="true">
-      <rect x="16" y="30" width="28" height="30" rx="8" fill="#ece8e0"/>
-      <rect x="20" y="34" width="20" height="10" rx="3" fill="#e8783c"/>
-      <circle cx="30" cy="20" r="16" fill="#ece8e0"/>
-      <ellipse cx="30" cy="21" rx="10" ry="8" fill="#ffb040"/>
-      <ellipse cx="26" cy="18" rx="3" ry="2" fill="#fff8"/>
-      <rect x="4" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(-25 10 38)"/>
-      <rect x="44" y="34" width="12" height="8" rx="4" fill="#ece8e0" transform="rotate(30 50 38)"/>
-      <rect x="18" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
-      <rect x="33" y="58" width="9" height="16" rx="4" fill="#ece8e0"/>
-      <rect x="16" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
-      <rect x="31" y="70" width="13" height="7" rx="3" fill="#7a5032"/>
-    </svg>
-    <div class="radar" aria-hidden="true"><div class="beam"></div><div class="blip"></div></div>
-    <div class="eyebrow">SIGNAL LOST</div>
+  <div class="inner">
+    <div class="kicker">Signal lost</div>
     <h1>4<span>0</span>4</h1>
     <h2>This page drifted off into the Martian seas</h2>
     <p>Nothing is here at <code id="path">this address</code>. Maybe a time paradox ate it.</p>
     <div class="buttons">
-      <a class="btn primary" id="play" href="play.html"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>Play the demo</a>
-      <a class="btn" id="home" href="./"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7M6 9.5V20h12V9.5"/></svg>Home page</a>
-      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas/releases/latest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>Download</a>
+      <a class="btn primary" id="play" href="play.html"><span class="k">Enter</span>Play the demo</a>
+      <a class="btn" id="home" href="./"><span class="k">H</span>Home page</a>
+      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas/releases/latest">Download</a>
     </div>
-    <div class="hints"><span><kbd>Enter</kbd>play</span><span><kbd>H</kbd>home</span><span><kbd>Esc</kbd>back</span></div>
-    <div class="coords" id="coords"></div>
+    <div class="signal" id="coords"></div>
   </div>
 </main>
 
 <script>
-  // On GitHub Pages the site lives under /<repository>/; links and pictures must work from any depth.
+  // On GitHub Pages the site lives under /<repository>/; links, pictures and fonts must work from any depth.
   (function () {
     var parts = location.pathname.split("/").filter(Boolean);
     var base = location.hostname.endsWith("github.io") && parts.length ? "/" + parts[0] + "/" : "/";
+    var faces = [["Anton", 400, "Anton-Regular"], ["Fira XC", 400, "FiraSansExtraCondensed-Regular"],
+                 ["Fira XC", 600, "FiraSansExtraCondensed-SemiBold"], ["Fira XC", 900, "FiraSansExtraCondensed-Black"]];
+    var css = faces.map(function (f) {
+      return '@font-face{font-family:"' + f[0] + '";font-weight:' + f[1] + ';src:url("' + base + 'fonts/' + f[2] + '.woff2") format("woff2");font-display:swap}';
+    }).join("");
+    var st = document.createElement("style");
+    st.textContent = css;
+    document.head.appendChild(st);
     document.getElementById("home").href = base;
     document.getElementById("brand").href = base;
     document.getElementById("play").href = base + "play.html";
@@ -127,7 +93,8 @@
     document.getElementById("bg").style.backgroundImage = "url('" + base + "img/golden-hour.jpg')";
     document.getElementById("path").textContent = location.pathname;
     var lat = Math.random() * 180 - 90, lon = Math.random() * 360;
-    document.getElementById("coords").innerHTML = "LAST SIGNAL <b>" + Math.abs(lat).toFixed(1) + (lat < 0 ? "S " : "N ") + lon.toFixed(1) + "E</b> &middot; SOL " + (Math.floor(Math.random() * 900) + 100);
+    document.getElementById("coords").innerHTML = "Last signal <b>" + Math.abs(lat).toFixed(1) + "&deg;" + (lat < 0 ? "S " : "N ") + lon.toFixed(1) +
+      "&deg;E</b> &middot; Sol <b>" + (Math.floor(Math.random() * 900) + 100) + "</b> &middot; Esc to go back";
     addEventListener("keydown", function (e) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "Enter") location.href = base + "play.html";
