@@ -86,6 +86,7 @@ const AnimClip* gunClipNow(const GunLook* look, int anim, float t);
 Matrix gunClipMatrix(const AnimClip* c, float t);
 void setGunMag(float out);  // for the next drawGunModel calls (0 when done)
 void drawDrop(int kind, Matrix base, float time, float fade);  // what a fallen player leaves (DropKind)
+void drawPiece(Matrix base, Color c, float fade);  // a placed barricade (kitbashing), one map cell
 // A gloved hand: wrist at the origin, fingers toward -Y, palm toward -Z... curled into a grip.
 void drawGlove(Matrix base, Color cuff, bool fine = true);
 void drawVehicle(const Vehicle& v, Matrix base, float time, bool wrecked);

@@ -763,8 +763,9 @@ std::vector<int> carried(const Player& me) {
 
 // 1-9 and 0 pick a carried gun; the mouse wheel, E and R go up and down the list.
 bool emoteWheelOpen();
+bool gKitOpen = false;  // the kitbash bar (K in a battle): the number keys snap parts on
 int gunInput(const Player* me) {
-    if (emoteWheelOpen() || IsKeyDown(KEY_H)) return -1;  // the number keys pick an emote
+    if (emoteWheelOpen() || IsKeyDown(KEY_H) || gKitOpen) return -1;  // the number keys pick an emote, or a part
     if (!me) return -1;
     std::vector<int> mine = carried(*me);
     if (mine.empty()) return -1;
@@ -949,6 +950,13 @@ Input readInput(Look& look, bool captured) {
     in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
     in.upgrade = IsKeyPressed(KEY_U) || touch::pressed(touch::UPGRADE);
     in.inspect = IsKeyPressed(KEY_I);  // look your gun over (a gun look's Inspect animation)
+    if (IsKeyPressed(KEY_K) && !chatTyping()) gKitOpen = !gKitOpen;  // kitbashing: snap parts on, put barricades up
+    if (gKitOpen) {
+        for (int i = 0; i < kBagSize; ++i)
+            if (IsKeyPressed(KEY_ONE + i)) in.kit = i, gKitOpen = false;
+        if (IsKeyPressed(KEY_FIVE)) in.kit = kKitPlace, gKitOpen = false;
+        if (IsKeyPressed(KEY_ESCAPE)) gKitOpen = false;
+    }
     if (pad::connected() && !wheel) {  // a controller: the usual shooter layout
         using namespace pad;
         if (!captured) {  // (the mouse is free: the sticks still look around)
@@ -1289,6 +1297,27 @@ struct Hud {
             above -= 30;
             gfx.text(rb, x + 4, above, 20, kSky, true);
             if (!more.empty()) gfx.text(more, x + 14 + gfx.textWidth(rb, 20, true), above, 20, me.helperCool > 0 ? kDim : kGold, me.helperCool <= 0);
+        }
+        {   // kitbashing: the gun parts you carry, and the bar K opens
+            int n = 0;
+            for (int b : me.bag) n += b >= 0;
+            if (n > 0 || gKitOpen) {
+                above -= 42;
+                float bx = x + 4;
+                gfx.text(gKitOpen ? std::string(tr("KITBASH")) : std::string(tr("PARTS")), bx, above + 6, 18, Color{90, 210, 255, 255}, true);
+                bx += 110;
+                for (int i = 0; i < kBagSize; ++i) {
+                    bool has = me.bag[i] >= 0;
+                    std::string label = has ? (gKitOpen ? std::to_string(i + 1) + "  " : "") + partName(me.bag[i]) : "-";
+                    float wdt = has ? gfx.textWidth(label, 16, true) + 22 : 30;
+                    rect(bx, above, wdt, 30, has ? Color{20, 44, 58, 220} : Color{0, 0, 0, 110});
+                    frame(bx, above, wdt, 30, has ? Color{90, 210, 255, 200} : Color{90, 210, 255, 60}, 1.2f);
+                    gfx.text(label, bx + 11, above + 6, 16, has ? kText : kDim, has);
+                    bx += wdt + 6;
+                }
+                std::string hint = gKitOpen ? std::string(tr("1-4 snap onto your gun   5 place a barricade   K close")) : std::string(tr("K  kitbash"));
+                gfx.text(hint, bx + 8, above + 6, 18, gKitOpen ? kGold : kDim, gKitOpen);
+            }
         }
         if (w.mode == Mode::LMS) {
             std::string lives = std::string(tr("Lives")) + "  ";
@@ -2273,6 +2302,10 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     if (const char* r = std::getenv("MARTIAN_SEAS_EMOTE_RECIPE")) w.setEmotes(0, {r});  // for screenshots: slot 1
     if (const char* r = std::getenv("MARTIAN_SEAS_BODY_RECIPE")) w.setBody(0, r);  // for screenshots
     if (const char* r = std::getenv("MARTIAN_SEAS_GUN_RECIPE")) w.setGunLooks(0, {r});  // for screenshots
+    if (const char* b = std::getenv("MARTIAN_SEAS_BAG")) {  // for screenshots: parts in the bag, e.g. "66 34 113 50"
+        std::istringstream is(b);
+        for (int& x : w.players[0].bag) if (!(is >> x)) x = -1;
+    }
     if (!greeting.empty()) w.addFeed(greeting, 6);
 
     int lfd = -1;
@@ -2439,8 +2472,9 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                             int f = 0, g = -1, up = 0, down = 0, glide = 0, use = 0, helper = 0, mel = 0, gren = 0, swp = 0, emo = 0, upg = 0;
                             float pitch = 0;
                             is >> r.input.move >> r.input.strafe >> r.input.angle >> f >> g >> pitch >> up >> down >> glide >> use >> helper;
-                            int insp = 0;
-                            is >> mel >> gren >> swp >> emo >> upg >> insp;  // older clients send none of these
+                            int insp = 0, kit = -1;
+                            is >> mel >> gren >> swp >> emo >> upg >> insp >> kit;  // older clients send none of these
+                            if ((kit >= 0 && kit < kBagSize) || kit == kKitPlace) r.input.kit = kit;
                             if (upg == 1) r.input.upgrade = true;
                             if (insp == 1) r.input.inspect = true;
                             if (emo > 0 && emo <= kMaxEmotes) r.input.emote = emo;
@@ -2553,6 +2587,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
                     r.input.glide = r.input.use = r.input.helper = r.input.melee = r.input.grenade = r.input.swap = false;
                     r.input.emote = 0;
                     r.input.inspect = false;
+                    r.input.kit = -1;
                 }
             w.step(dt, inputs);
             for (int id : w.cheaters)  // anti-cheat caught an aimbot (never the host: their game decides)
@@ -2867,10 +2902,10 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
             if (!look.set || (me->alive && !wasAlive)) { look.yaw = me->a; look.pitch = 0; look.set = true; }
             wasAlive = me->alive;
         }
-        char buf[176];
-        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
+        char buf[192];
+        std::snprintf(buf, sizeof buf, "IN %.2f %.2f %.4f %d %d %.4f %d %d %d %d %d %d %d %d %d %d %d %d\n", in.move, in.strafe, look.yaw, int(in.fire), wantGun,
                       look.pitch, int(in.up), int(in.down), int(in.glide), int(in.use), int(in.helper), int(in.melee), int(in.grenade), int(in.swap),
-                      in.emote, int(in.upgrade), int(in.inspect));
+                      in.emote, int(in.upgrade), int(in.inspect), in.kit);
         conn.out += buf;
         netPump(conn);
         return true;

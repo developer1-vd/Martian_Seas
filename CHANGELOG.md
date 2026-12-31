@@ -5,6 +5,14 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Kitbashing in the middle of a match.** Knocked-out players often drop a
+gun part off their gun (a glowing blue part on the ground). Walk over it
+and it goes in your bag (four at most). Press K, then 1-4 to snap a part
+onto the gun in your hands there and then: everyone sees the new look.
+Press 5 instead to spend a part on a barricade in front of you: real cover
+that stops people and shots, three at a time, for a minute, until a blast
+knocks it down. Bots kitbash too.
+
 **Custom modes.** A new Custom modes tile on the start screen. The Mode
 maker builds a mode from rules: what it is based on (teams, lives, Gun
 Game, King of the Hill or free for all), the score to win, lives, the time

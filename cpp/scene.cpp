@@ -1219,6 +1219,11 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
     for (const auto& d : w.drops)  // what fallen players left; blinks out at the end
         if (d.ttl > 3 || std::sin(time * 14) > 0)
             drawDrop(d.kind, place(d.x, d.y, w.terrain(d.x, d.y), d.x * 3), time + d.x, std::min(1.0f, (World::kDropLife - d.ttl) * 4 + 0.2f));
+    for (const auto& pc : w.pieces) {  // placed barricades: they face the one who put them up
+        float x = pc.x + 0.5f, y = pc.y + 0.5f, a = pc.side ? PI / 2 : 0;
+        if (pc.ttl > 3 || std::sin(time * 14) > 0)
+            drawPiece(place(x, y, w.terrain(x, y), a), {pc.r, pc.g, pc.b, 255}, (World::kPieceLife - pc.ttl) * 3 + 0.1f);
+    }
     if (w.mode == Mode::Survival) drawPumps(w, time);
     if (w.mode == Mode::Hill && !shadow) {  // the hill: a glowing ring and a beacon
         float gz = w.terrain(w.hillX, w.hillY);

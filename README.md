@@ -190,6 +190,8 @@ Change it and build again. Builds configured with `-DMARTIAN_SEAS_FORCE_GAME=ON`
 - **Procedural planets:** every launch into space makes a new solar system with
   5-7 randomly generated worlds: gas giants with storms and rings, rocky,
   icy, lava and ocean planets, each with its own name.
+- Kitbashing in a match: pick up parts knocked-out players drop, press K to
+  snap them onto your gun on the spot, or put up a barricade (K then 5).
 - Custom modes (start screen): make a mode from rules (teams, lives, score,
   time, gravity, damage, weapons, paradoxes), save it, play it or host it.
 - Guns of their own (Gun maker > Its own gun): set every number yourself, kept
@@ -1205,6 +1207,7 @@ behind, it drops back in beside you. In Explore Mars they just keep you company.
 | Q | swap to your pistol and back | | |
 | H (hold) | emote wheel | | |
 | I | inspect your gun (a gun look's Inspect animation) | | |
+| K | kitbash: then 1-4 snap a picked-up part onto your gun, 5 put up a barricade | | |
 | U | Survival: upgrade your weapons with oil | | |
 | 1-9, 0, wheel, E, R | pick a gun | | |
 | V | camera | camera | camera |

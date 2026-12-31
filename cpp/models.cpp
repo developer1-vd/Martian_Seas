@@ -1675,6 +1675,13 @@ void drawDrop(int kind, Matrix base, float t, float fade) {
     Rig r{base};
     float bob = std::sin(t * 3.0f) * 0.04f, s = 0.75f * std::min(1.0f, fade);
     Rig m = r.child({0, 0.2f + bob, 0}, {0, t * 1.4f, 0});
+    if (kind == DROP_PART) {  // a gun part, for kitbashing: a barrel piece and a bracket, glowing
+        m.cyl({0, 0.02f * s, 0}, {0.07f * s, 0.34f * s, 0.07f * s}, {150, 155, 165, 255}, {0, 0, 1.5708f}, 0.6f, 0.9f);
+        m.box({0, -0.03f * s, 0}, {0.16f * s, 0.1f * s, 0.13f * s}, {58, 60, 68, 255}, {0, 0, 0}, 0.2f);
+        m.box({0.12f * s, 0.06f * s, 0}, {0.05f * s, 0.05f * s, 0.15f * s}, {90, 210, 255, 255}, {0, 0, 0}, 0.9f);
+        r.ball({0, 0.02f, 0}, {0.5f * s, 0.01f, 0.5f * s}, {90, 210, 255, 255}, {0, 0, 0}, 0.7f);
+        return;
+    }
     if (kind == DROP_HEALTH) {  // a small field kit
         m.soft({0, 0, 0}, {0.3f * s, 0.2f * s, 0.22f * s}, {236, 236, 232, 255});
         m.box({0, 0, 0}, {0.31f * s, 0.06f * s, 0.12f * s}, {230, 40, 45, 255}, {0, 0, 0}, 0.5f);
@@ -1687,6 +1694,21 @@ void drawDrop(int kind, Matrix base, float t, float fade) {
             m.cyl({0.05f * i * s, 0.14f * s, 0}, {0.03f * s, 0.1f * s, 0.03f * s}, {220, 170, 70, 255}, {0, 0, 0}, 0.2f, 0.8f);  // rounds
     }
     r.ball({0, 0.02f, 0}, {0.5f * s, 0.01f, 0.5f * s}, kind == DROP_HEALTH ? Color{255, 80, 80, 255} : Color{255, 210, 90, 255}, {0, 0, 0}, 0.6f);
+}
+
+void drawPiece(Matrix base, Color c, float fade) {
+    Rig r{base};
+    float h = World::kPieceHeight * std::min(1.0f, fade);
+    const Color dark{52, 54, 60, 255}, steel{150, 152, 160, 255};
+    r.box({0, h * 0.5f, 0}, {0.92f, h, 0.18f}, c, {0, 0, 0}, 0.1f);              // the plate
+    r.box({0, h * 0.5f, 0.1f}, {0.96f, 0.08f, 0.04f}, dark);                      // bands
+    r.box({0, h * 0.85f, 0.1f}, {0.96f, 0.08f, 0.04f}, dark);
+    r.box({0, h * 0.15f, 0.1f}, {0.96f, 0.08f, 0.04f}, dark);
+    for (int s = -1; s <= 1; s += 2) {
+        r.box({0.44f * s, h * 0.5f, 0}, {0.08f, h + 0.04f, 0.26f}, steel, {0, 0, 0}, 0, 0.6f);  // posts
+        r.box({0.44f * s, 0.25f, -0.32f}, {0.06f, 0.06f, 0.6f}, steel, {0.7f, 0, 0}, 0, 0.6f);   // struts
+    }
+    r.box({0, h * 0.7f, 0.11f}, {0.3f, 0.06f, 0.02f}, {255, 200, 80, 255}, {0, 0, 0}, 0.8f);  // a light strip
 }
 
 void drawPickup(int gun, Matrix base, float t) {

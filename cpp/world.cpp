@@ -244,7 +244,7 @@ float World::terrain(float x, float y) const {
 
 float World::topAt(int x, int y) const {
     uint8_t c = cell(x, y);
-    if (c == EMPTY) return -1e9f;
+    if (c == EMPTY) return pieceTop_.empty() ? -1e9f : pieceTop_[size_t(y) * W + x];  // a barricade, or open ground
     if (c == BORDER) return 1e6f;
     return base_[size_t(y) * W + x] + wallTop(c);
 }
@@ -586,6 +586,94 @@ void World::setupPlayers(const std::string& humanName, bool ownerHere) {
     newMatch();
 }
 
+// ---------------------------------------------------------------------------
+// Kitbashing in a match: parts off knocked-out players' guns, snapped onto
+// your own gun there and then, and barricades placed into the world
+// ---------------------------------------------------------------------------
+int partCount(int slot) {
+    static const int n[kPartSlots] = {GB_COUNT, GBR_COUNT, GS_COUNT, GG_COUNT, GSI_COUNT, GM_COUNT, GMZ_COUNT, GX_COUNT};
+    return slot >= 0 && slot < kPartSlots ? n[slot] : 1;
+}
+
+std::string partName(int part) {
+    static const char* slotNames[kPartSlots] = {"body", "barrel", "stock", "grip", "sight", "magazine", "muzzle", "extra"};
+    static const char* const* names[kPartSlots] = {kGunBodyNames, kGunBarrelNames, kGunStockNames, kGunGripNames,
+                                                    kGunSightNames, kGunMagNames, kGunMuzzleNames, kGunExtraNames};
+    int slot = std::clamp(part >> 4, 0, kPartSlots - 1), v = std::clamp(part & 15, 0, partCount(slot) - 1);
+    return std::string(tr(names[slot][v])) + " (" + tr(slotNames[slot]) + ")";
+}
+
+void World::kitSnap(Player& p, int i) {
+    if (i < 0 || i >= kBagSize || p.bag[i] < 0 || !p.alive) return;
+    const int part = p.bag[i], slot = std::clamp(part >> 4, 0, kPartSlots - 1), v = std::clamp(part & 15, 0, partCount(slot) - 1);
+    GunLook g;
+    const GunLook* cur = p.gunLook.empty() ? nullptr : gunLookFor(p.gunLook);
+    if (cur) g = *cur;
+    else g.name = kGuns[p.gun].name;
+    if (!isCustomGun(p.gun)) g.gun = p.gun;
+    g.model.clear();  // the parts show, not an imported model
+    int* slots[kPartSlots] = {&g.body, &g.barrel, &g.stock, &g.grip, &g.sight, &g.mag, &g.muzzle, &g.extra};
+    *slots[slot] = v;
+    std::string recipe = encodeGunLook(g);
+    if (recipe.size() > kMaxGunLookRecipe || !gunLookFor(recipe)) return;
+    // this gun's own look is replaced; a look for every gun stays for the others
+    auto& list = p.gunLooks;
+    auto at = std::find(list.begin(), list.end(), p.gunLook);
+    if (cur && cur->gun == g.gun && at != list.end()) *at = recipe;
+    else list.insert(list.begin(), recipe);
+    if (list.size() > 16) list.resize(16);
+    p.gunLook = pickGunLook(list, p.gun);
+    p.bag[i] = -1;
+    p.gunAnim = GA_INSPECT, p.gunAnimT = 0;  // turn it over to admire it
+    if (p.human) addFeed(trf("{0} snapped a {1} onto the {2}", {p.name, partName(part), tr(kGuns[p.gun].name)}), 3);
+}
+
+void World::kitPlace(Player& p) {
+    if (!p.alive) return;
+    int i = kBagSize - 1;
+    while (i >= 0 && p.bag[i] < 0) --i;
+    if (i < 0) {
+        if (p.human) addFeed(tr("A barricade takes a part: knock someone out and pick one up."), 3);
+        return;
+    }
+    int cx = int(std::floor(p.x + std::cos(p.a) * 1.5f)), cy = int(std::floor(p.y + std::sin(p.a) * 1.5f));
+    if (cell(cx, cy) != EMPTY || topAt(cx, cy) > -1e8f) return;
+    float gz = terrain(cx + 0.5f, cy + 0.5f);
+    if (std::fabs(gz - p.z) > 1.2f) return;
+    for (auto& q : players)
+        if (q.alive && std::fabs(q.x - (cx + 0.5f)) < 0.85f && std::fabs(q.y - (cy + 0.5f)) < 0.85f) return;  // someone stands there
+    int mine = 0;
+    for (auto& pc : pieces) mine += pc.owner == p.id;
+    if (mine >= kMaxPieces)  // the oldest goes
+        for (size_t k = 0; k < pieces.size(); ++k)
+            if (pieces[k].owner == p.id) { pieces.erase(pieces.begin() + long(k)); break; }
+    unsigned char c[3] = {200, 200, 210};
+    if (const GunLook* g = p.gunLook.empty() ? nullptr : gunLookFor(p.gunLook)) c[0] = g->main[0], c[1] = g->main[1], c[2] = g->main[2];
+    pieces.push_back({cx, cy, p.id, kPieceLife, c[0], c[1], c[2], std::fabs(std::cos(p.a)) > std::fabs(std::sin(p.a)) ? 1 : 0});
+    p.bag[i] = -1;
+    piecesChanged();
+    if (p.human) addFeed(tr("Barricade up"), 2);
+}
+
+void World::breakPieces(float x, float y, float r) {
+    size_t n = pieces.size();
+    pieces.erase(std::remove_if(pieces.begin(), pieces.end(),
+                                [&](const Piece& pc) { return std::hypot(pc.x + 0.5f - x, pc.y + 0.5f - y) < r + 0.5f; }),
+                 pieces.end());
+    if (pieces.size() != n) {
+        effects.push_back({FX_BLAST, x, y, x, y, 0.4f, GUN_REGOLITH, terrain(x, y) + 0.7f, terrain(x, y) + 0.7f});
+        piecesChanged();
+    }
+}
+
+void World::piecesChanged() {
+    if (pieces.empty()) { pieceTop_.clear(); return; }
+    pieceTop_.assign(size_t(W) * size_t(H), -1e9f);
+    for (const Piece& pc : pieces)
+        if (pc.x >= 0 && pc.y >= 0 && pc.x < W && pc.y < H)
+            pieceTop_[size_t(pc.y) * W + pc.x] = terrain(pc.x + 0.5f, pc.y + 0.5f) + kPieceHeight;
+}
+
 bool rulesGunAllowed(int gun) { return gun >= 0 && gun < GUN_COUNT && gun != GUN_OWNER; }
 
 std::string encodeRules(const Rules& r) {
@@ -663,7 +751,10 @@ void World::newMatch() {
             if (d < bd) { bd = d; hillX = x; hillY = y; }
         }
     }
+    pieces.clear();
+    piecesChanged();
     for (auto& p : players) {
+        for (int& x : p.bag) x = -1;
         p.level = 0;
         p.hillTime = 0;
         p.streak = p.bobStreak = 0;
@@ -1088,6 +1179,7 @@ void World::fire(Player& p) {
         if (g.laser) effects.push_back({FX_BEAM, ex, ey, p.x, p.y, 0.25f, gun, ez, eye});
         if (g.blast > 0) {
             effects.push_back({gun == GUN_BLACKHOLE ? FX_IMPLODE : FX_BLAST, ex, ey, ex, ey, 0.6f, gun, ez, ez});
+            breakPieces(ex, ey, g.blast);
             for (auto& q : players) {
                 if (!q.alive || !enemies(p, q)) continue;
                 float d = std::sqrt((q.x - ex) * (q.x - ex) + (q.y - ey) * (q.y - ey) + (q.z + 0.5f - ez) * (q.z + 0.5f - ez));
@@ -1204,6 +1296,7 @@ void World::stepGrenades(float dt) {
 
 void World::explodeGrenade(const Grenade& g) {
     effects.push_back({FX_BLAST, g.x, g.y, g.x, g.y, 0.7f, GUN_REGOLITH, g.z, g.z});
+    breakPieces(g.x, g.y, kGrenadeRadius * 0.7f);
     if (g.owner < 0 || size_t(g.owner) >= players.size()) return;
     Player& by = players[size_t(g.owner)];
     for (auto& q : players) {
@@ -1255,6 +1348,14 @@ void World::kill(Player& v, Player* k, int gun) {
             float x = v.x + dx, y = v.y + dy;
             if (blockedAt(x, y, terrain(x, y), 0.15f)) x = v.x, y = v.y;
             drops.push_back({x, y, kDropLife, kind});
+        }
+        if (rng_.uni() < 0.6f) {  // a gun part off their gun, for kitbashing
+            int slot = rng_.range(0, kPartSlots - 1), value = rng_.range(0, partCount(slot) - 1);
+            if (const GunLook* g = v.gunLook.empty() ? nullptr : gunLookFor(v.gunLook); g && g->model.empty()) {
+                const int vals[kPartSlots] = {g->body, g->barrel, g->stock, g->grip, g->sight, g->mag, g->muzzle, g->extra};
+                value = std::clamp(vals[slot], 0, partCount(slot) - 1);
+            }
+            drops.push_back({v.x - std::cos(v.a) * 0.4f, v.y - std::sin(v.a) * 0.4f, kDropLife, DROP_PART, slot * 16 + value});
         }
         if (drops.size() > 24) drops.erase(drops.begin(), drops.begin() + 2);
     }
@@ -1688,6 +1789,12 @@ void World::step(float dt, std::vector<Input>& inputs) {
     }
     for (auto& e : effects) e.ttl -= dt;
     for (auto& d : drops) d.ttl -= dt;
+    if (!pieces.empty()) {
+        for (auto& pc : pieces) pc.ttl -= dt;
+        size_t n = pieces.size();
+        pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const Piece& pc) { return pc.ttl <= 0; }), pieces.end());
+        if (pieces.size() != n) piecesChanged();
+    }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [](const Drop& d) { return d.ttl <= 0; }), drops.end());
     if (paradox != PARA_FREEZE) stepGrenades(dt);  // a grenade hangs in the air while time stands still
     effects.erase(std::remove_if(effects.begin(), effects.end(), [](const Effect& e) { return e.ttl <= 0; }), effects.end());
@@ -1769,7 +1876,14 @@ void World::step(float dt, std::vector<Input>& inputs) {
         }
         for (auto& d : drops) {
             if (d.ttl <= 0 || std::hypot(d.x - p.x, d.y - p.y) > 0.7f || p.z > terrain(d.x, d.y) + 0.9f) continue;
-            if (d.kind == DROP_HEALTH) {
+            if (d.kind == DROP_PART) {  // into the bag, for kitbashing
+                int i = 0;
+                while (i < kBagSize && p.bag[i] >= 0) ++i;
+                if (i == kBagSize) continue;
+                p.bag[i] = d.part;
+                if (p.human) addFeed(trf("{0} picked up a part: {1}", {p.name, partName(d.part)}), 3);
+                else if (rng_.uni() < 0.7f) kitSnap(p, i);  // bots bolt it on there and then
+            } else if (d.kind == DROP_HEALTH) {
                 if (p.hp >= 100) continue;
                 p.hp = std::min(100, p.hp + 35);
             } else {
@@ -1798,6 +1912,8 @@ void World::step(float dt, std::vector<Input>& inputs) {
         }
         if (in.fire && p.cooldown <= 0 && mode != Mode::Explore) fire(p);
         if (in.melee && p.meleeCool <= 0 && p.vehicle < 0 && mode != Mode::Explore) melee(p);
+        if (in.kit >= 0 && in.kit < kBagSize) kitSnap(p, in.kit);
+        else if (in.kit == kKitPlace && mode != Mode::Explore && p.vehicle < 0) kitPlace(p);
         if (in.grenade && p.grenades > 0 && p.throwCool <= 0 && p.vehicle < 0 && mode != Mode::Explore && !(rules.on() && !rules.grenades)) throwGrenade(p);
 
         for (auto& pk : pickups) {
@@ -2160,9 +2276,18 @@ std::string World::snapshot() const {
         }
     }
     for (auto& d : drops) {
-        std::snprintf(buf, sizeof buf, "J %.2f %.2f %.1f %d\n", d.x, d.y, d.ttl, d.kind);
+        std::snprintf(buf, sizeof buf, "J %.2f %.2f %.1f %d %d\n", d.x, d.y, d.ttl, d.kind, d.part);
         s += buf;
     }
+    for (auto& pc : pieces) {
+        std::snprintf(buf, sizeof buf, "k %d %d %d %.1f %d %d %d %d\n", pc.x, pc.y, pc.owner, pc.ttl, pc.r, pc.g, pc.b, pc.side);
+        s += buf;
+    }
+    for (auto& p : players)
+        if (p.bag[0] >= 0 || p.bag[1] >= 0 || p.bag[2] >= 0 || p.bag[3] >= 0) {
+            std::snprintf(buf, sizeof buf, "b %d %d %d %d %d\n", p.id, p.bag[0], p.bag[1], p.bag[2], p.bag[3]);
+            s += buf;
+        }
     for (auto& p : players)
         if (p.suit || p.hidden) {
             std::snprintf(buf, sizeof buf, "U %d %d %d\n", p.id, p.suit, p.hidden);
@@ -2205,6 +2330,9 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
     helpers.clear();
     grenades.clear();
     drops.clear();
+    std::vector<Piece> hadPieces;
+    hadPieces.swap(pieces);
+    for (auto& p : players) for (int& x : p.bag) x = -1;  // a 'b' line for each bag with parts
     for (auto& p : players) p.suit = p.hidden = 0;  // a 'U' line below for each suit worn
     for (auto& p : players) p.gunAnim = -1;          // an 'A' line for each gun animation playing
     doomT = -1;
@@ -2352,7 +2480,9 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             case 'J': {  // a dropped kit
                 Drop d{};
                 in >> d.x >> d.y >> d.ttl >> d.kind;
-                if (!in.fail()) drops.push_back(d);
+                if (in.fail()) break;
+                if (!(in >> d.part)) d.part = -1;  // (older hosts send no part)
+                drops.push_back(d);
                 break;
             }
             case 'U': {
@@ -2393,6 +2523,23 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
                 if (q.custom[0] != r[0] || q.custom[1] != r[1] || q.custom[2] != r[2]) setCustom(id, r[0], r[1], r[2]);
                 break;
             }
+            case 'k': {  // a placed barricade
+                Piece pc{};
+                int r = 0, g = 0, b = 0;
+                in >> pc.x >> pc.y >> pc.owner >> pc.ttl >> r >> g >> b >> pc.side;
+                if (!in.fail() && pieces.size() < size_t(kMaxPlayers * kMaxPieces)) {
+                    pc.r = (unsigned char)r, pc.g = (unsigned char)g, pc.b = (unsigned char)b;
+                    pieces.push_back(pc);
+                }
+                break;
+            }
+            case 'b': {  // the parts in someone's bag
+                int id = -1;
+                in >> id;
+                if (id < 0 || size_t(id) >= players.size()) break;
+                for (int& x : players[size_t(id)].bag) { if (!(in >> x)) x = -1; x = std::clamp(x, -1, kPartSlots * 16 - 1); }
+                break;
+            }
             case 'G': {
                 Grenade g;
                 in >> g.x >> g.y >> g.z >> g.fuse >> g.owner;
@@ -2410,6 +2557,11 @@ void World::applySnapshot(const std::vector<std::string>& lines) {
             }
             default: break;
         }
+    }
+    {   // barricades: walls and shots see them (only when they change)
+        bool same = hadPieces.size() == pieces.size();
+        for (size_t i = 0; same && i < pieces.size(); ++i) same = hadPieces[i].x == pieces[i].x && hadPieces[i].y == pieces[i].y;
+        if (!same) piecesChanged();
     }
     remember();  // echoes of the past need a guest to remember too
 }

@@ -118,6 +118,7 @@ struct VehicleInfo {
 };
 extern const VehicleInfo kVehicles[VEH_COUNT];
 
+constexpr int kPartSlots = 8, kBagSize = 4;  // kitbashing in a match (see DropKind)
 struct Input {
     float move = 0, strafe = 0, turn = 0;
     float angle = 0;
@@ -136,7 +137,9 @@ struct Input {
     int emote = 0;         // pressed: play the emote in this slot, 1 to kMaxEmotes (emotes.hpp)
     bool upgrade = false;  // pressed: spend oil on a weapon upgrade (Survival)
     bool inspect = false;  // pressed: look your gun over (a gun look's Inspect animation)
+    int kit = -1;          // pressed: snap bag part 0..3 onto the held gun, or kKitPlace: place a barricade
 };
+constexpr int kKitPlace = 9;
 
 struct Player {
     int id = 0;
@@ -170,6 +173,7 @@ struct Player {
     std::string custom[3]; // Workshop and add-on recipes (addons.hpp): gun, suit, skin ("" none)
     int streak = 0;        // knockouts since you last went down
     int bobStreak = 0;     // knockouts in a row with the Bob Gun
+    int bag[kBagSize] = {-1, -1, -1, -1};  // gun kit parts picked up in this match (kitbashing)
     int level = 0;         // Gun Game: place on the gun ladder
     float hillTime = 0;    // King of the Hill: seconds held
     float regenT = 0;      // health comes back: +1 every 5 seconds
@@ -221,8 +225,15 @@ struct Player {
 };
 
 // Dropped where someone went down: a health kit or an ammo reload, for a while.
-enum DropKind { DROP_HEALTH, DROP_AMMO };
-struct Drop { float x, y, ttl; int kind; };
+enum DropKind { DROP_HEALTH, DROP_AMMO, DROP_PART };
+struct Drop { float x, y, ttl; int kind; int part = -1; };  // part: a gun kit part (DROP_PART)
+
+// Kitbashing in a match: a gun kit part (gunlook.hpp) is slot * 16 + value;
+// slots are body, barrel, stock, grip, sight, magazine, muzzle, extra.
+int partCount(int slot);           // how many values a slot has
+std::string partName(int part);    // "Scope (sight)", in the player's language
+// Placed kit pieces: a barricade on one open map cell, for a while.
+struct Piece { int x, y, owner; float ttl; unsigned char r, g, b; int side = 0; };  // side 1: the plate runs along y
 
 struct Pickup {
     float x, y;
@@ -305,6 +316,13 @@ public:
     std::vector<Player> players;
     std::vector<Pickup> pickups;
     std::vector<Drop> drops;
+    std::vector<Piece> pieces;  // placed barricades
+    static constexpr int kMaxPieces = 3;   // each
+    static constexpr float kPieceLife = 60, kPieceHeight = 1.4f;
+    void kitSnap(Player& p, int i);  // snap bag part i onto the gun in their hands
+    void kitPlace(Player& p);        // spend a part on a barricade in front of them
+    void breakPieces(float x, float y, float r);
+    void piecesChanged();            // after pieces changes: walls and shots see them
     float hillX = 0, hillY = 0;  // King of the Hill: the hill's centre
     static constexpr float kHillRadius = 3.5f, kHillTarget = 45, kDropLife = 25, kRegenEvery = 5;
     std::vector<Effect> effects;
@@ -392,6 +410,7 @@ public:
     float wallBase(int x, int y) const { return (x < 0 || y < 0 || x >= W || y >= H) ? 0 : base_[size_t(y) * W + x]; }
     // top of whatever stands in cell (x, y): -1e9 for none, 1e6 for the border
     float topAt(int x, int y) const;
+    std::vector<float> pieceTop_;  // per cell: a barricade's top (-1e9 none), empty when there are none
     // Player 0 is the local person, the rest bots. ownerHere: player 0 is the owner.
     void setupPlayers(const std::string& humanName, bool ownerHere = false);
     void newMatch();
