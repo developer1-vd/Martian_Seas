@@ -65,6 +65,33 @@ struct Core {
 Core C;
 
 double now() { return glfwGetTime(); }
+struct Pad {
+    GLFWgamepadstate st{};
+    unsigned char prev[15]{};
+    bool ok = false;
+};
+Pad gPads[4];
+// raylib's GamepadButton to GLFW's (-1: none)
+int glfwButton(int b) {
+    switch (b) {
+        case GAMEPAD_BUTTON_LEFT_FACE_UP: return GLFW_GAMEPAD_BUTTON_DPAD_UP;
+        case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: return GLFW_GAMEPAD_BUTTON_DPAD_RIGHT;
+        case GAMEPAD_BUTTON_LEFT_FACE_DOWN: return GLFW_GAMEPAD_BUTTON_DPAD_DOWN;
+        case GAMEPAD_BUTTON_LEFT_FACE_LEFT: return GLFW_GAMEPAD_BUTTON_DPAD_LEFT;
+        case GAMEPAD_BUTTON_RIGHT_FACE_UP: return GLFW_GAMEPAD_BUTTON_Y;
+        case GAMEPAD_BUTTON_RIGHT_FACE_RIGHT: return GLFW_GAMEPAD_BUTTON_B;
+        case GAMEPAD_BUTTON_RIGHT_FACE_DOWN: return GLFW_GAMEPAD_BUTTON_A;
+        case GAMEPAD_BUTTON_RIGHT_FACE_LEFT: return GLFW_GAMEPAD_BUTTON_X;
+        case GAMEPAD_BUTTON_LEFT_TRIGGER_1: return GLFW_GAMEPAD_BUTTON_LEFT_BUMPER;
+        case GAMEPAD_BUTTON_RIGHT_TRIGGER_1: return GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER;
+        case GAMEPAD_BUTTON_MIDDLE_LEFT: return GLFW_GAMEPAD_BUTTON_BACK;
+        case GAMEPAD_BUTTON_MIDDLE: return GLFW_GAMEPAD_BUTTON_GUIDE;
+        case GAMEPAD_BUTTON_MIDDLE_RIGHT: return GLFW_GAMEPAD_BUTTON_START;
+        case GAMEPAD_BUTTON_LEFT_THUMB: return GLFW_GAMEPAD_BUTTON_LEFT_THUMB;
+        case GAMEPAD_BUTTON_RIGHT_THUMB: return GLFW_GAMEPAD_BUTTON_RIGHT_THUMB;
+        default: return -1;
+    }
+}
 
 void onKey(GLFWwindow*, int key, int, int action, int) {
     if (key < 0 || key >= 512) return;
@@ -123,6 +150,13 @@ void pollInput() {
     C.wheelNext = 0;
     glfwPollEvents();
     C.wheel = C.wheelNext;
+    // controllers (GLFW's gamepad mappings: Xbox and PlayStation pads alike)
+    for (int j = 0; j < 4; ++j) {
+        Pad& p = gPads[j];
+        std::memcpy(p.prev, p.st.buttons, sizeof p.prev);
+        p.ok = glfwJoystickIsGamepad(GLFW_JOYSTICK_1 + j) && glfwGetGamepadState(GLFW_JOYSTICK_1 + j, &p.st);
+        if (!p.ok) std::memset(&p.st, 0, sizeof p.st);
+    }
 }
 
 GLFWmonitor* monitor(int m) {
@@ -444,6 +478,28 @@ void UnloadDroppedFiles(FilePathList l) {
 }
 bool IsKeyPressed(int key) { return key > 0 && key < 512 && C.keys[key] && !C.prevKeys[key]; }
 bool IsKeyPressedRepeat(int key) { return key > 0 && key < 512 && C.repeat[key]; }
+bool IsGamepadAvailable(int g) { return g >= 0 && g < 4 && gPads[g].ok; }
+const char* GetGamepadName(int g) { return IsGamepadAvailable(g) ? glfwGetGamepadName(GLFW_JOYSTICK_1 + g) : ""; }
+static bool padTrigger(int g, int b, bool prev) {  // the triggers, read as buttons
+    int ax = b == GAMEPAD_BUTTON_LEFT_TRIGGER_2 ? GLFW_GAMEPAD_AXIS_LEFT_TRIGGER : GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER;
+    (void)prev;
+    return gPads[g].st.axes[ax] > 0.3f;
+}
+bool IsGamepadButtonDown(int g, int b) {
+    if (!IsGamepadAvailable(g)) return false;
+    if (b == GAMEPAD_BUTTON_LEFT_TRIGGER_2 || b == GAMEPAD_BUTTON_RIGHT_TRIGGER_2) return padTrigger(g, b, false);
+    int k = glfwButton(b);
+    return k >= 0 && gPads[g].st.buttons[k] == GLFW_PRESS;
+}
+bool IsGamepadButtonPressed(int g, int b) {
+    if (!IsGamepadAvailable(g)) return false;
+    int k = glfwButton(b);
+    return k >= 0 && gPads[g].st.buttons[k] == GLFW_PRESS && gPads[g].prev[k] != GLFW_PRESS;
+}
+float GetGamepadAxisMovement(int g, int axis) {
+    if (!IsGamepadAvailable(g) || axis < 0 || axis > 5) return 0;
+    return gPads[g].st.axes[axis];  // raylib's axes are in GLFW's order
+}
 bool IsKeyReleased(int key) { return key > 0 && key < 512 && !C.keys[key] && C.prevKeys[key]; }
 bool IsKeyUp(int key) { return !IsKeyDown(key); }
 int GetKeyPressed() { return C.keyRead < C.keyCount ? C.keyQueue[C.keyRead++] : 0; }

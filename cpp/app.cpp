@@ -50,6 +50,11 @@ static const char* const kGameVersion = MARTIAN_SEAS_VERSION;
 #include "space.hpp"
 #include "world.hpp"
 #include "shop.hpp"
+#include "pad.hpp"
+
+// Every screen reads keys through these, so a controller works them too (pad.hpp).
+#define IsKeyPressed msKeyPressed
+#define IsKeyDown msKeyDown
 
 namespace {
 
@@ -315,7 +320,7 @@ void afterFrame() {
     ++frame;
 }
 }  // namespace clicks
-#define EndDrawing() (EndDrawing(), clicks::afterFrame())
+#define EndDrawing() (msEndDrawing(), clicks::afterFrame())  // (msEndDrawing also reads the controller)
 
 // Mouse look. In a browser with the pointer locked, raylib counts only the last
 // mouse movement of each frame and drops the rest, so turning felt slow and
@@ -337,7 +342,10 @@ EM_JS(double, webLookTake, (int axis), {
 });
 #endif
 // How far the mouse moved this frame, for turning the camera.
-Vector2 lookDelta() {
+Vector2 mouseLookDelta();
+Vector2 padLook();
+Vector2 lookDelta() { Vector2 d = mouseLookDelta(), p = padLook(); return {d.x + p.x, d.y + p.y}; }
+Vector2 mouseLookDelta() {
 #if defined(__EMSCRIPTEN__)
     static unsigned taken = 0;
     static Vector2 d{};
@@ -766,8 +774,8 @@ int gunInput(const Player* me) {
     }
     int step = 0;
     float wheel = GetMouseWheelMove();
-    if (wheel > 0 || IsKeyPressed(KEY_E) || touch::pressed(touch::GUN)) step = 1;
-    if (wheel < 0 || IsKeyPressed(KEY_R)) step = -1;
+    if (wheel > 0 || IsKeyPressed(KEY_E) || touch::pressed(touch::GUN) || pad::pressed(GAMEPAD_BUTTON_LEFT_FACE_RIGHT)) step = 1;
+    if (wheel < 0 || IsKeyPressed(KEY_R) || pad::pressed(GAMEPAD_BUTTON_LEFT_FACE_LEFT)) step = -1;
     if (!step) return -1;
     int at = int(std::find(mine.begin(), mine.end(), me->gun) - mine.begin());
     int n = int(mine.size());
@@ -894,7 +902,19 @@ struct EmoteWheel {
 EmoteWheel gWheel;
 bool emoteWheelOpen() { return gWheel.open; }
 
+// The right stick turns you, faster the further it is pushed (in mouse pixels,
+// so the sensitivity setting scales it too).
+Vector2 padLook() {
+    if (!pad::playing()) return {0, 0};
+    Vector2 r = pad::rightStick();
+    float dt = std::min(GetFrameTime(), 0.05f);
+    auto curve = [](float v) { return v * std::fabs(v) * 0.6f + v * 0.4f; };  // fine aim near the middle
+    const float speed = 3.2f / 0.0025f;  // radians a second at full tilt, at the usual sensitivity
+    return {curve(r.x) * speed * dt, curve(r.y) * speed * 0.7f * dt};
+}
+
 Input readInput(Look& look, bool captured) {
+    pad::gameplay();
     Input in;
     in.emote = gWheel.update(captured);
     const bool wheel = gWheel.open;
@@ -929,6 +949,32 @@ Input readInput(Look& look, bool captured) {
     in.swap = IsKeyPressed(KEY_Q) || touch::pressed(touch::PISTOL);
     in.upgrade = IsKeyPressed(KEY_U) || touch::pressed(touch::UPGRADE);
     in.inspect = IsKeyPressed(KEY_I);  // look your gun over (a gun look's Inspect animation)
+    if (pad::connected() && !wheel) {  // a controller: the usual shooter layout
+        using namespace pad;
+        if (!captured) {  // (the mouse is free: the sticks still look around)
+            Vector2 d = padLook();
+            look.yaw = wrapAngle(look.yaw + d.x * settings.sensitivity);
+            look.pitch = std::clamp(look.pitch - d.y * settings.sensitivity * (settings.invertY ? -1 : 1), -1.45f, 1.45f);
+            in.angle = look.yaw, in.pitch = look.pitch;
+        }
+        Vector2 l = leftStick();
+        in.move = std::clamp(in.move - l.y, -1.0f, 1.0f);
+        in.strafe = std::clamp(in.strafe + l.x, -1.0f, 1.0f);
+        in.fire |= trigger(true) > 0.4f;                                 // RT / R2
+        in.up |= down(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);                   // A / Cross: jump, jetpack
+        in.down |= down(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);                // B / Circle: down, brake
+        static bool ltWas = false;                                      // LT / L2: the wingsuit
+        bool lt = trigger(false) > 0.5f;
+        in.glide |= lt && !ltWas;
+        ltWas = lt;
+        in.use |= pressed(GAMEPAD_BUTTON_RIGHT_FACE_LEFT);               // X / Square: vehicles
+        in.swap |= pressed(GAMEPAD_BUTTON_RIGHT_FACE_UP);                // Y / Triangle: pistol
+        in.grenade |= pressed(GAMEPAD_BUTTON_LEFT_TRIGGER_1);            // LB / L1
+        in.helper |= pressed(GAMEPAD_BUTTON_RIGHT_TRIGGER_1);            // RB / R1: rover bot
+        in.melee |= pressed(GAMEPAD_BUTTON_RIGHT_THUMB);                 // RS / R3
+        in.upgrade |= pressed(GAMEPAD_BUTTON_LEFT_FACE_UP);              // D-pad up: upgrade (Survival)
+        in.inspect |= pressed(GAMEPAD_BUTTON_LEFT_FACE_UP);              //   or inspect the gun
+    }
     return in;
 }
 
@@ -6946,6 +6992,7 @@ bool particleMaker(GunLook& look) {
     return false;
 }
 
+void controllerScreen();
 void gunMaker(Profile& prof, int slot) {
     GunLook g;
     auto looks = prof.gunLooks();
@@ -7347,6 +7394,7 @@ void shopMenu(Profile& prof) {
         std::string name = "Screenshot", out;
         modelEditor(prof, em, name, out, "");
     }
+    if (std::getenv("MARTIAN_SEAS_CONTROLLER")) controllerScreen();  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_PARTICLE_MAKER")) {  // for screenshots: a preset to start from
         GunLook g;
         g.name = "Screenshot";
@@ -8613,6 +8661,61 @@ void onlineServerMenu() {
     Menu::tell(n.on() ? trf("Online accounts now use {0}. Log in to use them.", {n.label()}) : std::string(tr("Online accounts are off.")));
 }
 
+// Settings > Controller: the buttons, named for the controller you have.
+void controllerScreen() {
+    using namespace pad;
+    struct Row { int b; const char* play; const char* menus; };
+    static const Row kRows[] = {
+        {-1, "Left stick: move", "Left stick or D-pad: choose"},
+        {-2, "Right stick: look", ""},
+        {GAMEPAD_BUTTON_RIGHT_TRIGGER_2, "Fire", ""},
+        {GAMEPAD_BUTTON_LEFT_TRIGGER_2, "Wingsuit", ""},
+        {GAMEPAD_BUTTON_RIGHT_FACE_DOWN, "Jump and jetpack", "Pick"},
+        {GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, "Down and brake", "Back"},
+        {GAMEPAD_BUTTON_RIGHT_FACE_LEFT, "Get in and out", ""},
+        {GAMEPAD_BUTTON_RIGHT_FACE_UP, "Pistol", "Next tab"},
+        {GAMEPAD_BUTTON_LEFT_TRIGGER_1, "Grenade", "Tab left"},
+        {GAMEPAD_BUTTON_RIGHT_TRIGGER_1, "Rover bot", "Tab right"},
+        {GAMEPAD_BUTTON_RIGHT_THUMB, "Melee", ""},
+        {GAMEPAD_BUTTON_LEFT_THUMB, "Camera", ""},
+        {GAMEPAD_BUTTON_LEFT_FACE_LEFT, "Previous gun", ""},
+        {GAMEPAD_BUTTON_LEFT_FACE_RIGHT, "Next gun", ""},
+        {GAMEPAD_BUTTON_LEFT_FACE_UP, "Inspect, or upgrade (Survival)", ""},
+        {GAMEPAD_BUTTON_LEFT_FACE_DOWN, "Emotes (hold, aim with the right stick)", ""},
+        {GAMEPAD_BUTTON_MIDDLE_LEFT, "Scores (hold)", ""},
+        {GAMEPAD_BUTTON_MIDDLE_RIGHT, "Pause", "Back"},
+    };
+    freshFrame();
+    while (!closing()) {
+        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER) || (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) return;
+        gBack->draw();
+        gfx.text(tr("CONTROLLER"), 90, 70, 50, kGold, true);
+        std::string what = connected() ? trf("Connected: {0}", {std::string(GetGamepadName(0) ? GetGamepadName(0) : "")})
+                                       : std::string(tr("Plug in an Xbox or PlayStation controller (or pair it by Bluetooth)."));
+        gfx.text(what, 90, 132, 22, connected() ? Color{120, 220, 120, 255} : kDim);
+        float y = 190;
+        gfx.text(tr("Button"), 90, y, 20, kGold, true);
+        gfx.text(tr("Playing"), 420, y, 20, kGold, true);
+        gfx.text(tr("Menus"), 1100, y, 20, kGold, true);
+        y += 40;
+        rect(70, y - 12, 1520, 18 * 42 + 16, {8, 6, 12, 225});
+        for (const Row& r : kRows) {
+            std::string b = r.b == -1 ? std::string(brand() == PLAYSTATION ? "L stick" : "Left stick")
+                          : r.b == -2 ? std::string(brand() == PLAYSTATION ? "R stick" : "Right stick")
+                                      : std::string(name(r.b));
+            rect(80, y - 4, 1500, 38, {20, 16, 24, 255});
+            gfx.text(tr(b.c_str()), 90, y, 22, kText, true);
+            std::string pl = r.play, mn = r.menus;
+            if (r.b < 0) pl = pl.substr(pl.find(':') + 2);
+            gfx.text(tr(pl.c_str()), 420, y, 22, kDim);
+            if (!mn.empty()) gfx.text(r.b == -1 ? tr("Choose") : tr(mn.c_str()), 1100, y, 22, kDim);
+            y += 42;
+        }
+        gfx.text(tr("Press any button to go back"), 90, 1080 - 60, 20, kDim);
+        EndDrawing();
+    }
+}
+
 void settingsMenu() {
     int sel = 0;
     for (;;) {
@@ -8634,12 +8737,14 @@ void settingsMenu() {
                 OnlineServer o = loadOnlineServer();
                 return o.on() ? o.label() : std::string(tr("off"));
             }()),
+            tr("Controller"),
             tr("Back"),
         };
         if (kWebDemo) items.erase(items.begin() + 12, items.begin() + 14);  // no multiplayer in the browser demo
         int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 12 ? sel - 2 : sel);
         if (kWebDemo && c >= 12) c += 2;
-        if (c < 0 || c == 14) return;
+        if (c < 0 || c == 15) return;
+        if (c == 14) { controllerScreen(); sel = c; continue; }
         sel = c;
         switch (c) {
             case 0: languageMenu(); break;

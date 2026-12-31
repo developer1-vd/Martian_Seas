@@ -5,6 +5,11 @@ says so when you try to join.
 
 ## v1.2.0
 
+**Controllers.** Xbox and PlayStation controllers work everywhere: in games
+(the usual shooter layout) and in every menu, the shop and the makers. Button
+names follow your controller, and Settings > Controller shows the layout.
+The web version plays with a controller in the Xbox's Edge browser.
+
 **Golden hour.** In Explore, after sunrise and before sunset the light turns
 deep gold, shadows stretch long and the horizon glows; the clock says when.
 

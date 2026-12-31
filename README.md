@@ -664,6 +664,46 @@ you next sign in online. The owner's game says "Sorry Boss!" instead, and
 calls the owner Boss on the menu, the daily reward, name tags and the
 scoreboard.
 
+## Controllers, Xbox and PlayStation
+
+Plug in (or pair by Bluetooth) an Xbox or PlayStation controller and play with
+it: every menu, the shop and the makers work with it, and the game names the
+buttons for the controller you have (A or Cross, LB or L1...). Settings >
+Controller shows the layout:
+
+| Button (Xbox / PlayStation) | Playing | Menus |
+|---|---|---|
+| Left stick | Move | Choose |
+| Right stick | Look | |
+| RT / R2 | Fire | |
+| LT / L2 | Wingsuit | |
+| A / Cross | Jump and jetpack | Pick |
+| B / Circle | Down and brake | Back |
+| X / Square | Get in and out | |
+| Y / Triangle | Pistol | Next tab |
+| LB / L1 | Grenade | Tab left |
+| RB / R1 | Rover bot | Tab right |
+| RS / R3 | Melee | |
+| LS / L3 | Camera | |
+| D-pad left / right | Previous / next gun | Choose |
+| D-pad up | Inspect, or upgrade (Survival) | Choose |
+| D-pad down (hold) | Emotes: aim with the right stick | Choose |
+| View / Create (hold) | Scores | |
+| Menu / Options | Pause | Back |
+
+**On an Xbox:** open the web version in the Xbox's Microsoft Edge browser
+and play it with the controller.
+
+**Native console versions** (a game you install from the Xbox or PlayStation
+store) need Microsoft's and Sony's own developer programmes: ID@Xbox for Xbox
+and PlayStation Partners for PlayStation. They give approved developers the
+console development kits, the closed SDKs and the certification process, and
+none of that is public. The game is ready for a port: it runs on its own
+renderer layer (OpenGL and Vulkan already), plays fully on a controller, and
+reads well on a TV. A port would add a renderer for the console's graphics
+API and the store's sign-in, and would go through each platform's
+certification.
+
 ## Accounts
 
 When the game starts you can **log in**, **create an account** or **play as a
