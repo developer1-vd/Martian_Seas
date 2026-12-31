@@ -5,6 +5,15 @@ says so when you try to join.
 
 ## v1.2.0
 
+**A better UI.** Every menu is now a frosted glass panel: the highlight
+glides to the row you pick, settings show their value in a chip on the
+right, long lists scroll smoothly instead of shrinking their text, and a
+description of the row picked sits under the list. Screens slide and fade
+in, the start screen's tiles are rounded and lift and glow when picked,
+text boxes have a proper caret and a length count, waiting shows a
+spinner, and the hints at the bottom are keycaps (or the controller's
+buttons when you play with one).
+
 **Kitbashing in the middle of a match.** Knocked-out players often drop a
 gun part off their gun (a glowing blue part on the ground). Walk over it
 and it goes in your bag (four at most). Press K, then 1-4 to snap a part

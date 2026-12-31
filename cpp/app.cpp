@@ -403,40 +403,174 @@ void freshFrame() {
     while (GetCharPressed() > 0) {}
 }
 
+// ---------------------------------------------------------------------------
+// The look of every menu: a frosted glass panel, a soft gold highlight that
+// glides to the row you pick, values in chips, and key hints as keycaps
+// (controller buttons when a controller is in use).
+// ---------------------------------------------------------------------------
+namespace ui {
+const Color kGlass{12, 10, 18, 214}, kEdge{255, 255, 255, 30}, kChip{255, 255, 255, 20};
+float ease(float t) { t = std::clamp(t, 0.0f, 1.0f); return 1 - (1 - t) * (1 - t) * (1 - t); }
+void round(float x, float y, float w, float h, float r, Color c) {
+    float m = std::min(w, h);
+    if (m <= 0) return;
+    DrawRectangleRounded({x * K(), y * K(), w * K(), h * K()}, std::min(1.0f, 2 * r / m), 8, c);
+}
+// The glass panel: dark, a hairline edge, a gold line along the top.
+void panel(float x, float y, float w, float h, float a = 1) {
+    round(x - 1.5f, y - 1.5f, w + 3, h + 3, 18, fade(kEdge, a));
+    round(x, y, w, h, 17, fade(kGlass, a));
+    DrawRectangleGradientH(int((x + 24) * K()), int(y * K()), int((w - 48) * K()), std::max(1, int(2 * K())), fade(kGold, a * 0.9f), fade(kGold, 0));
+}
+// A key or button, drawn as a keycap; returns its width.
+float keycap(const std::string& k, float x, float y, float a = 1) {
+    float w = std::max(30.0f, gfx.textWidth(k, 17, true) + 18);
+    round(x, y, w, 30, 7, fade({255, 255, 255, 34}, a));
+    round(x + 1, y + 1, w - 2, 26, 6, fade({24, 22, 30, 255}, a));
+    gfx.textCentered(k, x + w / 2, y + 6, 17, fade(kText, a), true);
+    return w;
+}
+// The hints at the bottom: pairs of key and what it does.
+void hints(const std::vector<std::pair<std::string, std::string>>& h, float x = 90, float y = 1080 - 74) {
+    for (const auto& [k, what] : h) {
+        x += keycap(k, x, y) + 10;
+        gfx.text(what, x, y + 5, 19, kDim);
+        x += gfx.textWidth(what, 19) + 30;
+    }
+}
+std::string selectKey() { return pad::active() ? pad::name(GAMEPAD_BUTTON_RIGHT_FACE_DOWN) : std::string("Enter"); }
+std::string backKey() { return pad::active() ? pad::name(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT) : std::string("Esc"); }
+// Words wrapped to a width, at most `lines` lines.
+std::vector<std::string> wrap(const std::string& text, float size, float width, int lines = 3) {
+    std::vector<std::string> out;
+    std::string cur, word;
+    auto flush = [&]() {
+        if (word.empty()) return;
+        std::string t = cur.empty() ? word : cur + " " + word;
+        if (!cur.empty() && gfx.textWidth(t, size) > width) { out.push_back(cur); cur = word; }
+        else cur = t;
+        word.clear();
+    };
+    for (char ch : text) { if (ch == ' ') flush(); else word += ch; }
+    flush();
+    if (!cur.empty()) out.push_back(cur);
+    if (int(out.size()) > lines) { out.resize(size_t(lines)); out.back() += "..."; }
+    return out;
+}
+// Text cut to a width with "..." (whole UTF-8 letters).
+std::string fit(const std::string& t, float size, float width, bool bold = false) {
+    if (gfx.textWidth(t, size, bold) <= width) return t;
+    std::string s = t;
+    while (!s.empty() && gfx.textWidth(s + "...", size, bold) > width) {
+        s.pop_back();
+        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back();
+        if (!s.empty() && (static_cast<unsigned char>(s.back()) & 0x80)) s.pop_back();
+    }
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    return s + "...";
+}
+// A spinner, for waiting.
+void spinner(float cx, float cy, float r) {
+    float t = float(GetTime());
+    DrawRing({cx * K(), cy * K()}, (r - 4) * K(), r * K(), 0, 360, 48, {255, 255, 255, 30});
+    DrawRing({cx * K(), cy * K()}, (r - 4) * K(), r * K(), t * 300, t * 300 + 100, 24, kGold);
+}
+}  // namespace ui
+
 struct Menu {
     // Returns the chosen index, or -1 to go back.
-    // notes: an optional line per item, shown beside the one picked
+    // notes: an optional line per item, shown under the list for the one picked.
+    // An item "Label: value" shows its value in a chip on the right.
     static int choose(const std::string& title, const std::vector<std::string>& items, int sel = 0,
                       const std::vector<std::string>& notes = {}) {
         EnableCursor();
         freshFrame();
+        const int n = int(items.size());
+        if (n == 0) return -1;
+        sel = std::clamp(sel, 0, n - 1);
+        const double opened = GetTime();
+        bool anyNote = false;
+        for (const auto& t : notes) anyNote |= !t.empty();
+        float hiY = -1, scroll = -1;
         while (!closing()) {
-            int n = int(items.size());
-            if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) sel = (sel + n - 1) % n;
-            if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) sel = (sel + 1) % n;
+            if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W) || IsKeyPressedRepeat(KEY_UP)) sel = (sel + n - 1) % n;
+            if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S) || IsKeyPressedRepeat(KEY_DOWN)) sel = (sel + 1) % n;
+            if (IsKeyPressed(KEY_PAGE_UP)) sel = std::max(0, sel - 8);
+            if (IsKeyPressed(KEY_PAGE_DOWN)) sel = std::min(n - 1, sel + 8);
+            if (IsKeyPressed(KEY_HOME)) sel = 0;
+            if (IsKeyPressed(KEY_END)) sel = n - 1;
             if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_KP_ENTER)) return sel;
             for (int i = 0; i < n && i < 9; ++i) if (IsKeyPressed(KEY_ONE + i)) return i;
             if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) return -1;
             gBack->draw();
-            float x = 90, y = 300;
-            gfx.text(title, x, y, 40, kText, true);
-            y += 70;
-            // Rows 62 apart, closer when there are many, so the last stays above the footer.
-            float step = std::min(62.0f, (1080 - 110 - y) / float(n));
+            const float dt = std::min(0.05f, GetFrameTime());
+            const float in = ui::ease(float(GetTime() - opened) / 0.28f);
+            // the panel
+            const float px = 70, py = 220, pw = 720, noteH = anyNote ? 96 : 0;
+            const float listTop = py + 104, listBot = 1080 - 120 - noteH;
+            const float rowH = n > 14 ? 50 : 58;
+            const int visible = std::max(1, int((listBot - listTop) / rowH));
+            const float ph = std::min(1080 - 110 - py, (listTop - py) + std::min(n, visible) * rowH + 22 + noteH);
+            ui::panel(px - (1 - in) * 24, py, pw, ph, in);
+            gfx.text(title, px + 32 - (1 - in) * 24, py + 32, fitSize(title, 38, pw - 64, true), fade(kText, in), true);
+            rect(px + 32, py + 88, pw - 64, 1, fade(ui::kEdge, in));
+            // scrolling keeps the pick in view, gliding
+            float want = std::clamp(std::floor(float(sel) - (visible - 1) / 2.0f), 0.0f, float(std::max(0, n - visible)));
+            if (n <= visible) want = 0;
+            float wheel = GetMouseWheelMove();
+            if (wheel != 0 && mouseIn(px, py, pw, ph)) sel = std::clamp(sel - int(wheel), 0, n - 1);
+            scroll = scroll < 0 ? want : scroll + (want - scroll) * std::min(1.0f, dt * 14);
+            BeginScissorMode(int(px * K()), int(listTop * K()), int(pw * K()), int(visible * rowH * K()));
+            float target = listTop + (sel - scroll) * rowH;
+            hiY = hiY < 0 ? target : hiY + (target - hiY) * std::min(1.0f, dt * 18);
+            // the highlight glides to the row picked
+            DrawRectangleGradientH(int((px + 20) * K()), int((hiY + 4) * K()), int((pw - 40) * K()), int((rowH - 8) * K()), fade(kGold, 0.2f * in), fade(kGold, 0.02f * in));
+            rect(px + 20, hiY + 10, 4, rowH - 20, fade(kGold, in));
             for (int i = 0; i < n; ++i) {
-                float ry = y + i * step;
-                bool hover = mouseIn(x - 10, ry - 6, 620, step - 6);
+                float ry = listTop + (i - scroll) * rowH;
+                if (ry < listTop - rowH || ry > listTop + visible * rowH) continue;
+                float stagger = ui::ease(float(GetTime() - opened - 0.02 * std::min(i, 12)) / 0.3f);
+                float ox = (1 - stagger) * 30;
+                bool hover = mouseIn(px + 20, ry + 4, pw - 40, rowH - 8) && ry >= listTop - 1 && ry + rowH <= listTop + visible * rowH + 1;
                 if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
-                if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { EndDrawing(); return i; }
+                if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { EndScissorMode(); EndDrawing(); return i; }
                 bool on = i == sel;
-                if (on) {
-                    rect(x - 10, ry - 6, 620, step - 6, {255, 210, 90, 40});
-                    rect(x - 10, ry - 6, 6, step - 6, kGold);
+                const std::string& it = items[size_t(i)];
+                Color tc = fade(on ? kGold : kText, stagger);
+                size_t colon = it.find(": ");
+                float fs = rowH > 52 ? 28 : 25;
+                float ty = ry + (rowH - fs) / 2 - 2;
+                if (colon != std::string::npos && colon > 0 && colon < 44) {  // "Label: value": the value in a chip
+                    std::string label = it.substr(0, colon), value = it.substr(colon + 2);
+                    float vs = fitSize(value, fs - 4, 300, on), vw = gfx.textWidth(value, vs, on) + 26;
+                    float vx = px + pw - 44 - vw;
+                    ui::round(vx, ry + 10, vw, rowH - 20, 9, fade(on ? Color{255, 210, 90, 46} : ui::kChip, stagger));
+                    gfx.text(value, vx + 13, ry + (rowH - vs) / 2 - 2, vs, on ? fade(kGold, stagger) : fade(kText, stagger * 0.9f), on);
+                    gfx.text(label, px + 44 + ox, ty, fitSize(label, fs, vx - px - 60, on), on ? tc : fade(kDim, stagger * 1.2f), on);
+                } else {
+                    gfx.text(it, px + 44 + ox, ty, fitSize(it, fs, pw - 90, on), tc, on);
                 }
-                gfx.text(items[size_t(i)], x + 16, ry, fitSize(items[size_t(i)], std::min(34.0f, step - 22), 590, on), on ? kGold : kText, on);
-                if (on && size_t(i) < notes.size()) gfx.text(notes[size_t(i)], x + 650, ry + 8, 26, kDim);
             }
-            gfx.text(tr("Up/Down or mouse to choose    Enter select    Esc back"), 90, 1080 - 70, 22, kDim);
+            EndScissorMode();
+            // more above or below
+            auto arrow = [&](float y, bool up) {  // more above or below
+                float cx = (px + pw / 2) * K(), cy = y * K(), r = 7 * K();
+                if (up) DrawTriangle({cx, cy - r}, {cx - r, cy + r * 0.6f}, {cx + r, cy + r * 0.6f}, fade(kDim, in));
+                else DrawTriangle({cx - r, cy - r * 0.6f}, {cx, cy + r}, {cx + r, cy - r * 0.6f}, fade(kDim, in));
+            };
+            if (scroll > 0.05f) arrow(listTop - 6, true);
+            if (scroll < n - visible - 0.05f && n > visible) arrow(listTop + visible * rowH + 8, false);
+            if (anyNote && size_t(sel) < notes.size() && !notes[size_t(sel)].empty()) {  // what the pick is
+                float ny = py + ph - noteH - 4;
+                rect(px + 32, ny, pw - 64, 1, fade(ui::kEdge, in));
+                auto lines = ui::wrap(notes[size_t(sel)], 22, pw - 64, 3);
+                for (size_t l = 0; l < lines.size(); ++l) gfx.text(lines[l], px + 32, ny + 16 + l * 26, 22, fade(kDim, in * 1.3f));
+            }
+            if (n > 1) {
+                std::string count = std::to_string(sel + 1) + " / " + std::to_string(n);
+                gfx.text(count, px + pw - 32 - gfx.textWidth(count, 18), py + 44, 18, fade(kDim, in));
+            }
+            ui::hints({{pad::active() ? "D-pad" : tr("Up/Down"), tr("choose")}, {ui::selectKey(), tr("select")}, {ui::backKey(), tr("back")}});
             EndDrawing();
         }
         return -1;
@@ -446,6 +580,7 @@ struct Menu {
     static bool ask(const std::string& label, std::string& value, bool secret = false, size_t maxLen = 40) {
         EnableCursor();
         freshFrame();
+        const double opened = GetTime();
         while (!closing()) {
             for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
                 if (ch >= 32 && ch < 127 && value.size() < maxLen) value += char(ch);
@@ -454,15 +589,20 @@ struct Menu {
             if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) return true;
             if (IsKeyPressed(KEY_ESCAPE) || k < 0) return false;
             gBack->draw();
-            gfx.text(label, 90, 330, 36, kText, true);
-            rect(90, 400, 760, 70, {0, 0, 0, 160});
-            frame(90, 400, 760, 70, kGold);
+            float in = ui::ease(float(GetTime() - opened) / 0.25f);
+            ui::panel(70, 270, 860, 230, in);
+            gfx.text(label, 102, 300, fitSize(label, 32, 790, true), fade(kText, in), true);
+            ui::round(100, 370, 800, 76, 12, fade({0, 0, 0, 150}, in));
+            ui::round(100, 370, 800, 76, 12, fade({255, 210, 90, 26}, in));
+            frame(100, 370, 800, 76, fade(kGold, in * 0.8f), 1.5f);
             std::string shown = secret ? std::string(value.size(), '*') : value;
-            while (shown.size() > 34 && gfx.textWidth(shown, 38) > 720) shown.erase(0, 1);  // long paths: show the end
-            if (std::fmod(GetTime(), 1.0) < 0.5) shown += "_";
-            gfx.text(shown, 110, 414, 38, kGold);
+            while (shown.size() > 34 && gfx.textWidth(shown, 36) > 750) shown.erase(0, 1);  // long paths: show the end
+            gfx.text(shown, 124, 388, 36, kGold);
+            if (std::fmod(GetTime(), 1.0) < 0.55) rect(126 + gfx.textWidth(shown, 36), 386, 3, 42, kGold);  // the caret
+            std::string count = std::to_string(value.size()) + " / " + std::to_string(maxLen);
+            gfx.text(count, 900 - gfx.textWidth(count, 17), 456, 17, kDim);
             if (touch::active()) touch::drawKeyboard();
-            else gfx.text(tr("Type, then Enter    Esc cancel"), 90, 1080 - 70, 22, kDim);
+            else ui::hints({{tr("Type"), ""}, {"Enter", tr("done")}, {"Esc", tr("cancel")}});
             EndDrawing();
         }
         return false;
@@ -473,7 +613,10 @@ struct Menu {
     static void busy(const std::string& text) {
         freshFrame();
         gBack->draw();
-        gfx.text(text, 90, 330, 36, kText, true);
+        float w = std::min(RW() - 140, gfx.textWidth(text, 30, true) + 140);
+        ui::panel(70, 300, w, 110);
+        ui::spinner(122, 355, 20);
+        gfx.text(text, 164, 338, fitSize(text, 30, w - 120, true), kText, true);
         EndDrawing();
     }
 
@@ -481,21 +624,24 @@ struct Menu {
     static void show(const std::vector<std::string>& lines) {
         EnableCursor();
         freshFrame();
+        const double opened = GetTime();
         while (!closing()) {
-            if (GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return;
+            if (GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || pad::pressed(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) return;
             gBack->draw();
-            float y = 320;
-            float h = 60 + 46.0f * lines.size();
+            float in = ui::ease(float(GetTime() - opened) / 0.25f);
             float w = 900;  // wider for long lines (a file path), up to the screen's edge
-            for (size_t i = 0; i < lines.size(); ++i) w = std::max(w, gfx.textWidth(lines[i], i == 0 ? 36 : 30, i == 0) + 60);
+            for (size_t i = 0; i < lines.size(); ++i) w = std::max(w, gfx.textWidth(lines[i], i == 0 ? 34 : 26, i == 0) + 80);
             w = std::min(w, RW() - 140);
-            rect(70, y - 30, w, h, {0, 0, 0, 150});
+            float h = 70 + 44.0f * lines.size() + (lines.size() > 1 ? 14 : 0);
+            float y = std::max(200.0f, 470 - h / 2);
+            ui::panel(70 - (1 - in) * 20, y, w, h, in);
             for (size_t i = 0; i < lines.size(); ++i) {
-                float size = i == 0 ? 36 : 30;
-                while (size > 16 && gfx.textWidth(lines[i], size, i == 0) > w - 60) size -= 1;
-                gfx.text(lines[i], 100, y + i * 46, size, i == 0 ? kGold : kText, i == 0);
+                float size = i == 0 ? 34 : 26;
+                while (size > 16 && gfx.textWidth(lines[i], size, i == 0) > w - 70) size -= 1;
+                float ly = y + 34 + i * 44 + (i > 0 ? 14 : 0);
+                gfx.text(lines[i], 104 - (1 - in) * 20, ly, size, fade(i == 0 ? kGold : kText, in), i == 0);
             }
-            gfx.text(tr("Press any key"), 90, 1080 - 70, 22, kDim);
+            ui::hints({{pad::active() ? ui::selectKey() : tr("Any key"), tr("continue")}});
             EndDrawing();
         }
     }
@@ -9189,6 +9335,7 @@ Start startScreen(const Profile& prof, int& sel) {
     freshFrame();
     struct Restore { ~Restore() { gBack->start = false; } } restore;
     const float rowW = 1260, tileH = 92, gap = 18;
+    const double shownAt = GetTime();  // the tiles come in, one after another
     while (!closing()) {
         int r = idx[size_t(sel)].first, c = idx[size_t(sel)].second;
         auto pick = [&](int rr, int cc) {
@@ -9230,12 +9377,17 @@ Start startScreen(const Profile& prof, int& sel) {
                 if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { clicked = true; clickedAct = tile.act; }
                 bool on = idx[size_t(sel)].first == rr && idx[size_t(sel)].second == cc;
                 float pulse = 0.5f + 0.5f * std::sin(t * 4);
-                rect(tx, y, tw, tileH, on ? Color{40, 28, 30, 225} : Color{16, 11, 15, 200});
-                if (on) rect(tx, y, tw, tileH, fade(tile.accent, 0.10f + 0.06f * pulse));
-                rect(tx, y, 6, tileH, tile.accent);
-                frame(tx, y, tw, tileH, on ? kGold : Color{255, 255, 255, 28}, on ? 2.5f : 1.5f);
-                gfx.text(tile.title, tx + 26, y + 14, fitSize(tile.title, 32, tw - 40, true), on ? kGold : kText, true);
-                gfx.text(tile.sub, tx + 27, y + 56, fitSize(tile.sub, 20, tw - 40), on ? kText : kDim);
+                // the tile picked lifts a little and glows in its colour
+                float tileIn = ui::ease(float(GetTime() - shownAt - 0.04 * (rr * 2 + cc * 0.5)) / 0.35f);
+                float lift = on ? 4 : 0, ty = y - lift + (1 - tileIn) * 18;
+                if (on) ui::round(tx - 6, ty - 6, tw + 12, tileH + 12, 18, fade(tile.accent, (0.16f + 0.08f * pulse) * tileIn));
+                ui::round(tx - 1.5f, ty - 1.5f, tw + 3, tileH + 3, 14, fade(on ? kGold : ui::kEdge, tileIn));
+                ui::round(tx, ty, tw, tileH, 13, fade(on ? Color{34, 26, 30, 236} : Color{14, 11, 17, 214}, tileIn));
+                DrawRectangleGradientH(int(tx * K()), int(ty * K()), int(tw * 0.6f * K()), int(tileH * K()), fade(tile.accent, (on ? 0.22f : 0.1f) * tileIn), fade(tile.accent, 0));
+                ui::round(tx + 10, ty + 14, 5, tileH - 28, 2.5f, fade(tile.accent, tileIn));
+                gfx.text(tile.title, tx + 28, ty + 15, fitSize(tile.title, 30, tw - 44, true), fade(on ? kGold : kText, tileIn), true);
+                float subSize = std::max(14.5f, fitSize(tile.sub, 19, tw - 44));
+                gfx.text(ui::fit(tile.sub, subSize, tw - 44), tx + 29, ty + 56, subSize, fade(on ? kText : kDim, tileIn));
             }
             y += tileH + gap + 6;
         }
@@ -9249,7 +9401,12 @@ Start startScreen(const Profile& prof, int& sel) {
             rect(tx, 1080 - 60, tw, 32, {255, 120, 200, 230});
             gfx.text(tm, tx + 10, 1080 - 54, 18, {30, 10, 20, 255}, true);
         }
-        gfx.textCentered(tr("Arrows or mouse to choose    Enter to start"), W / 2, 1080 - 56, 22, kDim);
+        {
+            std::vector<std::pair<std::string, std::string>> h = {{pad::active() ? "D-pad" : tr("Arrows"), tr("choose")}, {ui::selectKey(), tr("start")}};
+            float hw = 0;
+            for (auto& [k, what] : h) hw += std::max(30.0f, gfx.textWidth(k, 17, true) + 18) + 10 + gfx.textWidth(what, 19) + 30;
+            ui::hints(h, W / 2 - hw / 2 + 15, 1080 - 60);
+        }
 #ifdef MARTIAN_SEAS_VULKAN
         std::string ver = std::string("v") + kGameVersion + "  -  Vulkan";
 #else
