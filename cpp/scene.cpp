@@ -1035,7 +1035,7 @@ void SurfaceView::drawEffects(const World& w) {
     EndBlendMode();
 }
 
-void SurfaceView::updateParticles(const World& w, float dt) {
+void SurfaceView::updateParticles(const World& w, float dt, int viewId, int camMode) {
     puff_ += dt;
     bool emit = puff_ > 1.0f / 40;
     if (emit) puff_ = 0;
@@ -1100,30 +1100,47 @@ void SurfaceView::updateParticles(const World& w, float dt) {
                     1.0f, 1.0f, {175, 115, 80, 90}, false);
         }
     }
-    for (auto& q : particles_) {
-        q.life -= dt;
-        q.p = Vector3Add(q.p, Vector3Scale(q.v, dt));
-        q.v = Vector3Scale(q.v, 1 - 1.5f * dt);
+    // gun looks' particles (the Particle maker): a new shot shows as the muzzle flash starting again
+    for (const auto& p : w.players) {
+        int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
+        bool shot = p.flash > lastFlash_[id] + 0.01f;
+        lastFlash_[id] = p.flash;
+        if (!p.alive || p.gliding || w.mode == Mode::Explore) { heldAcc_[id] = 0; continue; }
+        const GunLook* look = gunLookFor(p.gunLook);
+        if (!look || !look->fx.any()) continue;
+        float cp = std::cos(p.pitch);
+        Vector3 dir = Vector3Normalize(to3(std::cos(p.a) * cp, std::sin(p.a) * cp, std::sin(p.pitch)));
+        if (dir.x == 0 && dir.y == 0 && dir.z == 0) continue;
+        Vector3 muzzle;
+        if (p.id == viewId && camMode == CAM_FIRST) {  // where your own gun is on the screen
+            Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+            Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+            Vector3 up = Vector3CrossProduct(right, fwd);
+            muzzle = Vector3Add(camera.position, Vector3Add(Vector3Scale(fwd, 0.75f), Vector3Add(Vector3Scale(right, 0.13f), Vector3Scale(up, -0.1f))));
+        } else {
+            muzzle = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
+        }
+        if (shot) {
+            const float eye = p.z + kEye;
+            float range = 80, d = w.castShot(p.x, p.y, eye, p.a, p.pitch, range);
+            bool hit = d < range - 0.1f;
+            float dx = std::cos(p.a) * cp, dy = std::sin(p.a) * cp, dz = std::sin(p.pitch);
+            for (const auto& q : w.players) {  // the first player in the way
+                if (q.id == p.id || !q.alive) continue;
+                float ox = q.x - p.x, oy = q.y - p.y, oz = q.z + 0.5f - eye;
+                float t = ox * dx + oy * dy + oz * dz;
+                if (t <= 0 || t >= d) continue;
+                float m2 = ox * ox + oy * oy + oz * oz - t * t;
+                if (m2 < 0.45f * 0.45f) d = t, hit = true;
+            }
+            emitGunShot(look->fx, muzzle, to3(p.x + dx * d, p.y + dy * d, eye + dz * d), hit, particles_);
+        }
+        emitGunHeld(look->fx, muzzle, dir, dt, heldAcc_[id], particles_);
     }
-    particles_.erase(std::remove_if(particles_.begin(), particles_.end(), [](const Particle& q) { return q.life <= 0; }), particles_.end());
+    stepParticles(particles_, dt);
 }
 
-void SurfaceView::drawParticles() {
-    rlDisableDepthMask();
-    for (int pass = 0; pass < 2; ++pass) {
-        BeginBlendMode(pass == 0 ? BLEND_ALPHA : BLEND_ADDITIVE);
-        for (auto& q : particles_) {
-            if (q.additive != (pass == 1)) continue;
-            float k = q.life / q.maxLife;
-            Color c = q.c;
-            c.a = (unsigned char)(c.a * (q.additive ? k : k * (1 - k) * 4 > 1 ? 1 : k * (1 - k) * 4));
-            float size = q.additive ? q.size * (0.5f + k * 0.5f) : q.size * (1.5f - k);
-            DrawBillboard(camera, gfx.glow, q.p, size, c);
-        }
-        EndBlendMode();
-    }
-    rlEnableDepthMask();
-}
+void SurfaceView::drawParticles() { drawParticleList(particles_, camera); }
 
 void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     const Player& p = w.players[size_t(viewId)];
@@ -1234,7 +1251,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         camera.position = Vector3Add(camera.position, off);
         camera.target = Vector3Add(camera.target, Vector3Scale(off, 0.5f));
     }
-    updateParticles(w, dt);
+    updateParticles(w, dt, viewId, camMode);
     for (const auto& p : w.players)  // stopped in time: stopped mid-stride too
         if (!w.frozen(p)) anim_[std::clamp(p.id, 0, World::kMaxPlayers - 1)].update(p, w.groundAt(p.x, p.y), dt);
 

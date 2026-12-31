@@ -93,7 +93,7 @@ private:
 
 std::string sha256Hex(const std::string& data);
 constexpr int kMaxGunLooks = 16, kMaxAnims = 24;  // what an account keeps (Stats::guns, Stats::anims)
-constexpr size_t kMaxGunLookText = 400, kMaxAnimText = 5000;
+constexpr size_t kMaxGunLookText = 600, kMaxAnimText = 5000;
 void addAccountItem(std::vector<std::string>& list, const std::string& item, bool gun);
 bool passwordMatches(const Account& a, const std::string& password);
 void setPassword(Account& a, const std::string& password);  // new salt and hash

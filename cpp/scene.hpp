@@ -7,6 +7,7 @@
 #include "space.hpp"
 #include "world.hpp"
 #include "anim.hpp"
+#include "gunfx.hpp"
 
 enum CamMode { CAM_FIRST, CAM_SHOULDER, CAM_CHASE, CAM_ORBIT, CAM_TOP, CAM_COUNT };
 constexpr int CAM_EMOTE = 50;  // in front of you, looking back, while you emote (not in the camera cycle)
@@ -14,12 +15,6 @@ const char* camName(int mode);
 enum SpaceCam { SCAM_COCKPIT, SCAM_CHASE, SCAM_ORBIT, SCAM_COUNT };
 const char* spaceCamName(int mode);
 
-struct Particle {
-    Vector3 p, v;
-    float life, maxLife, size;
-    Color c;
-    bool additive;
-};
 
 // How a world looks from its surface.
 struct WorldLook {
@@ -74,7 +69,9 @@ private:
     void drawEchoes(const World& w, float time);  // a time paradox: everyone as they were a few seconds ago
     void drawSolids(const World& w, int viewId, int camMode, float time, bool shadow);
     void drawEffects(const World& w);
-    void updateParticles(const World& w, float dt);
+    void updateParticles(const World& w, float dt, int viewId, int camMode);
+    float lastFlash_[World::kMaxPlayers]{};  // to see a new shot (gun look particles)
+    float heldAcc_[World::kMaxPlayers]{};
     void drawParticles();
     void drawViewModel(const World& w, int viewId, float time);
     void drawSkyBodies(const World& w, float time);

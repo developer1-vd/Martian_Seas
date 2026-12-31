@@ -5,6 +5,12 @@ says so when you try to join.
 
 ## v1.2.0
 
+**The Particle maker.** Gun looks get particles: a muzzle flash, a trail, a
+hit and an effect while held, each with its own shape, colours, speed,
+spread, size, life, gravity and glow, and ten presets to start from. A live
+firing range shows them as you change them, and everyone in your games sees
+them.
+
 **Linked alt accounts.** Link an alt to your main account (Account > Linked
 accounts) and they share MarsCoin, MarsGems and items; the online server checks
 it. Online servers need the new `server/modules`.

@@ -557,6 +557,24 @@ dresses. You can keep 16 looks.
 Everyone in your games sees and hears your looks, and their animations travel
 with them like an imported model does.
 
+#### Particles: the Particle maker
+
+**Particles** in the Gun maker opens the Particle maker, with a firing range
+that shoots on its own (or with Space) so you see each change at once. A look
+has four emitters:
+
+- **Muzzle**: every shot, at the end of the barrel.
+- **Trail**: along the shot, from the muzzle to where it lands.
+- **Hit**: where the shot lands.
+- **While held**: all the time, at the muzzle (a burning tip, a little steam).
+
+Each one has a shape (spray, burst, ring, spiral, fountain, sparks, smoke or
+confetti), how many, speed, spread, size, life, gravity (smoke rises with a
+negative one), drag, a colour it starts in and one it fades to, and whether it
+glows. Start from Fire, Plasma, Ice, Lightning, Toxic, Confetti, Smoke, Stars
+or Void and change anything. Save the look to keep them: they travel with it,
+so everyone in your games sees them.
+
 ### The Animator
 
 The **Animator** is a small Blender-style editor for keyframe animation. It

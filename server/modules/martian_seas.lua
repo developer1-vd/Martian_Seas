@@ -250,7 +250,7 @@ local function check(old, new, bank, t)
     end
     return kept
   end
-  out.guns = keep_list(new.guns, old.guns, 16, 400)
+  out.guns = keep_list(new.guns, old.guns, 16, 600)
   out.anims = keep_list(new.anims, old.anims, 24, 5000)
 
   local rentals = set_of(old.rentals)

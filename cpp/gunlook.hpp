@@ -35,6 +35,38 @@ inline const char* kGunExtraNames[GX_COUNT] = {"None", "Blade", "Fins", "Spikes"
 inline const char* kShotSoundNames[SND_COUNT] = {"The gun's own", "Bang", "Pew", "Zap", "Boom", "Pop", "Thump", "Chirp", "Crack", "Silent"};
 inline const char* kGunAnimNames[GA_COUNT] = {"Fire", "Equip", "Reload", "Inspect"};
 
+// Particles a gun look makes (the Particle maker): one emitter each for the
+// muzzle (every shot), the trail (along the shot), the hit (where it lands) and
+// while held (all the time, at the muzzle).
+enum FxEmitterKind { FXE_MUZZLE, FXE_TRAIL, FXE_HIT, FXE_HELD, FXE_COUNT };
+enum FxShape { FXS_OFF, FXS_SPRAY, FXS_BURST, FXS_RING, FXS_SPIRAL, FXS_FOUNTAIN, FXS_SPARKS, FXS_SMOKE, FXS_CONFETTI, FXS_COUNT };
+inline const char* kFxEmitterNames[FXE_COUNT] = {"Muzzle", "Trail", "Hit", "While held"};
+inline const char* kFxShapeNames[FXS_COUNT] = {"Off", "Spray", "Burst", "Ring", "Spiral", "Fountain", "Sparks", "Smoke", "Confetti"};
+struct FxEmitter {
+    int shape = FXS_OFF;
+    int count = 12;        // 1 .. 120 (while held: a second)
+    float speed = 3;       // 0 .. 25 m/s
+    float spread = 30;     // 0 .. 180 degrees
+    float size = 0.12f;    // 0.02 .. 1.5 m
+    float life = 0.5f;     // 0.05 .. 4 s
+    float gravity = 0;     // -10 .. 10 (up is negative: smoke rises)
+    float drag = 1.5f;     // 0 .. 6
+    unsigned char a[3] = {255, 210, 120}, b[3] = {255, 80, 30};  // colour from a to b over its life
+    bool glow = true;      // adds light (else a soft puff, like smoke)
+};
+struct GunFx {
+    FxEmitter e[FXE_COUNT];
+    bool any() const {
+        for (auto& x : e) if (x.shape != FXS_OFF) return true;
+        return false;
+    }
+};
+constexpr int kFxPresetCount = 10;
+inline const char* kFxPresetNames[kFxPresetCount] = {"None", "Fire", "Plasma", "Ice", "Lightning", "Toxic", "Confetti", "Smoke", "Stars", "Void"};
+GunFx fxPreset(int i);
+std::string encodeGunFx(const GunFx& f);  // "" when it makes none
+bool decodeGunFx(const std::string& s, GunFx& f);
+
 struct GunLook {
     int gun = 0;              // the built-in gun it dresses (guns.hpp), -1: every gun without its own look
     std::string name = "My gun";
@@ -50,9 +82,10 @@ struct GunLook {
     int sound = SND_GAME;
     float pitch = 1;      // 0.5 .. 2
     std::string anim[GA_COUNT];  // Animator clips (clip.hpp hashes), "" none
+    GunFx fx;             // the Particle maker's particles
 };
 
-constexpr size_t kMaxGunLookRecipe = 400;
+constexpr size_t kMaxGunLookRecipe = 600;
 std::string encodeGunLook(const GunLook& g);
 bool decodeGunLook(const std::string& recipe, GunLook& g);
 const GunLook* gunLookFor(const std::string& recipe);  // decoded and kept (nullptr: broken)

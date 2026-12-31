@@ -6548,6 +6548,201 @@ static void gunPreview(const GunLook& g, const AnimClip* clip, float t, float vi
     gfx.endScene();
 }
 
+// ---------------------------------------------------------------------------
+// The Particle maker (Gun maker > Particles): what a gun look's shots give off
+// at the muzzle, along the trail, where they hit, and while it is held.
+// ---------------------------------------------------------------------------
+bool particleMaker(GunLook& look) {
+    GunFx fx = look.fx;
+    const GunFx original = fx;
+    int tab = FXE_MUZZLE, preset = -1;
+    std::vector<Particle> parts;
+    float heldAcc = 0, autoT = 0, flash = 0;
+    bool autoFire = true;
+    std::string note;
+    double noteAt = -10;
+    auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
+    // the range: the gun on the left, a target on the right
+    const Vector3 gunAt{-2.2f, 1.0f, 0}, target{3.6f, 1.0f, 0};
+    const Vector3 muzzle{gunAt.x + 1.25f * look.size * (0.6f + 0.4f * look.barrelLen), gunAt.y + 0.1f, 0};
+    float aimWobble = 0;
+    struct Slider { const char* name; float FxEmitter::*f; float lo, hi; const char* l; const char* r; };
+    static const Slider kSliders[] = {
+        {"Speed", &FxEmitter::speed, 0, 25, "still", "fast"},       {"Spread", &FxEmitter::spread, 0, 180, "narrow", "wide"},
+        {"Size", &FxEmitter::size, 0.02f, 1.5f, "tiny", "big"},      {"Life", &FxEmitter::life, 0.05f, 4, "short", "long"},
+        {"Gravity", &FxEmitter::gravity, -10, 10, "rises", "falls"}, {"Drag", &FxEmitter::drag, 0, 6, "flies on", "slows"},
+    };
+    int dragging = -1;
+    EnableCursor();
+    freshFrame();
+    while (!closing()) {
+        const float dt = std::min(GetFrameTime(), 0.05f);
+        Vector2 m = GetMousePosition();
+        m = {m.x / K(), m.y / K()};
+        const bool pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT), down = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        if (!down) dragging = -1;
+        if (IsKeyPressed(KEY_ESCAPE)) {
+            if (memcmp(&fx, &original, sizeof fx) == 0) return false;
+            int c = Menu::choose(tr("Keep these particles?"), {tr("Keep them"), tr("Throw them away"), tr("Keep editing")});
+            EnableCursor();
+            freshFrame();
+            if (c == 0) { look.fx = fx; return true; }
+            if (c == 1) return false;
+            continue;
+        }
+        if (IsKeyPressed(KEY_TAB)) tab = (tab + 1) % FXE_COUNT;
+        FxEmitter& e = fx.e[tab];
+        // shooting: Space, or by itself every so often
+        bool fire = IsKeyPressed(KEY_SPACE);
+        autoT += dt;
+        if (autoFire && autoT > 0.7f) fire = true;
+        if (fire) {
+            autoT = 0;
+            aimWobble = float(GetRandomValue(-100, 100)) / 100.0f;
+            Vector3 end{target.x - 0.16f, target.y + aimWobble * 0.4f, aimWobble * 0.3f};
+            emitGunShot(fx, muzzle, end, true, parts);
+            flash = 1;
+        }
+        flash = std::max(0.0f, flash - dt * 8);
+        emitGunHeld(fx, muzzle, {1, 0, 0}, dt, heldAcc, parts);
+        stepParticles(parts, dt);
+
+        // ---- the preview ----
+        const float panelW = 700;
+        Rectangle box{panelW + 30, 150, RW() - panelW - 60, 700};
+        {
+            const float fovy = 30, d = 12.5f;
+            float aspect = float(GetScreenWidth()) / float(std::max(1, GetScreenHeight()));
+            float cx = (box.x + box.width / 2) / RW() * 2 - 1, cy = 1 - (box.y + box.height / 2) / 1080 * 2;
+            float th = std::tan(fovy * DEG2RAD / 2);
+            Vector3 at{0.7f, 1.0f, 0}, eye{0.4f, 2.4f, d};
+            Vector3 fwd = Vector3Normalize(Vector3Subtract(at, eye));
+            Vector3 right = Vector3Normalize(Vector3CrossProduct(fwd, {0, 1, 0}));
+            Vector3 up = Vector3CrossProduct(right, fwd);
+            Vector3 shift = Vector3Add(Vector3Scale(right, -cx * th * aspect * d), Vector3Scale(up, -cy * th * d));
+            Camera3D cam{};
+            cam.position = Vector3Add(eye, shift);
+            cam.target = Vector3Add(at, shift);
+            cam.up = {0, 1, 0};
+            cam.fovy = fovy;
+            cam.projection = CAMERA_PERSPECTIVE;
+            SceneLight L;
+            L.fogDensity = 0.01f;
+            L.sunDir = Vector3Normalize(Vector3{-0.4f, -1, -0.5f});
+            gfx.beginScene(BLACK);
+            BeginMode3D(cam);
+            gfx.applyLight(L, cam.position);
+            gfx.drawSky(cam.position, L);
+            gfx.draw(gfx.cube, TRS({0.7f, -0.05f, 0}, {0, 0, 0}, {14, 0.1f, 6}), {150, 82, 52, 255});  // the ground
+            gfx.draw(gfx.cube, TRS(target, {0, 0, 0}, {0.3f, 1.8f, 1.6f}), {90, 92, 100, 255});        // the target
+            gfx.draw(gfx.cube, TRS({0.7f, 2.5f, -3.5f}, {0, 0, 0}, {16, 6, 0.2f}), {26, 22, 30, 255});  // a dark wall: the glow shows up
+            gfx.draw(gfx.cube, TRS({target.x - 0.16f, target.y, 0}, {0, 0, 0}, {0.02f, 0.5f, 0.5f}), {230, 70, 50, 255}, 0.4f);
+            Matrix gm = MatrixMultiply(MatrixScale(1.5f, 1.5f, 1.5f), MatrixTranslate(gunAt.x, gunAt.y, gunAt.z));
+            drawGunModel(look.gun >= 0 ? look.gun : GUN_REGOLITH, gm, float(GetTime()), flash, 0, &look);
+            drawParticleList(parts, cam);
+            EndMode3D();
+            gfx.endScene();
+        }
+        BeginDrawing();
+        ClearBackground(BLACK);
+        gfx.present();
+        rect(0, 0, panelW + 20, 1080, {8, 6, 12, 235});
+        rect(panelW + 20, 0, RW(), box.y - 6, {8, 6, 12, 235});
+        rect(panelW + 20, box.y + box.height + 6, RW(), 1080, {8, 6, 12, 235});
+        frame(box.x, box.y, box.width, box.height, {70, 60, 70, 255}, 1.5f);
+        gfx.text(tr("PARTICLE MAKER"), 40, 40, 46, kGold, true);
+        gfx.text(look.name, 44, 96, fitSize(look.name, 22, panelW - 60), kDim, true);
+        auto button = [&](const std::string& label, float x, float y, float w, bool on, float h = 46) {
+            bool hot = mouseIn(x, y, w, h);
+            rect(x, y, w, h, on ? Color{60, 46, 22, 255} : hot ? Color{40, 34, 46, 255} : Color{22, 18, 28, 255});
+            frame(x, y, w, h, on ? kGold : hot ? Color{140, 120, 90, 255} : Color{70, 60, 70, 255}, on ? 2 : 1.2f);
+            gfx.textCentered(label, x + w / 2, y + h / 2 - 11, fitSize(label, 20, w - 12, true), on ? kGold : kText, true);
+            return hot && pressed;
+        };
+        // the four emitters
+        float x = 40, y = 140;
+        for (int k = 0; k < FXE_COUNT; ++k) {
+            std::string label = tr(kFxEmitterNames[k]);
+            if (fx.e[k].shape != FXS_OFF) label += " *";
+            if (button(label, x + k * 160, y, 150, tab == k)) tab = k;
+        }
+        y += 64;
+        // what it looks like
+        gfx.text(tr("Shape"), 40, y + 10, 20, kDim, true);
+        for (int sIdx = 0; sIdx < FXS_COUNT; ++sIdx) {
+            float bx = 160 + (sIdx % 5) * 104, by = y + (sIdx / 5) * 52;
+            if (button(tr(kFxShapeNames[sIdx]), bx, by, 98, e.shape == sIdx)) e.shape = sIdx;
+        }
+        y += 116;
+        bool off = e.shape == FXS_OFF;
+        // count
+        {
+            std::string lab = tab == FXE_HELD ? tr("A second") : tab == FXE_TRAIL ? tr("Thickness") : tr("How many");
+            gfx.text(lab, 40, y + 4, 20, off ? fade(kDim, 0.5f) : kDim, true);
+            float bx = 240, bw = panelW - 300;
+            rect(bx, y + 12, bw, 6, {255, 255, 255, 40});
+            if (mouseIn(bx - 10, y, bw + 20, 32) && pressed) dragging = 100;
+            if (dragging == 100) e.count = std::clamp(int(std::lround(1 + (m.x - bx) / bw * 119)), 1, 120);
+            DrawCircleV({(bx + bw * (e.count - 1) / 119.0f) * K(), (y + 15) * K()}, 9 * K(), dragging == 100 ? kGold : kText);
+            gfx.text(std::to_string(e.count), bx + bw + 16, y + 4, 20, kText, true);
+        }
+        y += 44;
+        for (int i = 0; i < 6; ++i) {
+            const Slider& sl = kSliders[i];
+            gfx.text(tr(sl.name), 40, y + 4, 20, off ? fade(kDim, 0.5f) : kDim, true);
+            float bx = 240, bw = panelW - 300;
+            rect(bx, y + 12, bw, 6, {255, 255, 255, 40});
+            if (mouseIn(bx - 10, y, bw + 20, 32) && pressed) dragging = i;
+            float& v = e.*(sl.f);
+            if (dragging == i) v = sl.lo + std::clamp((m.x - bx) / bw, 0.0f, 1.0f) * (sl.hi - sl.lo);
+            DrawCircleV({(bx + bw * (v - sl.lo) / (sl.hi - sl.lo)) * K(), (y + 15) * K()}, 9 * K(), dragging == i ? kGold : kText);
+            gfx.text(tr(sl.l), bx, y + 22, 13, kDim);
+            gfx.text(tr(sl.r), bx + bw - gfx.textWidth(tr(sl.r), 13), y + 22, 13, kDim);
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.2g", v);
+            gfx.text(buf, bx + bw + 16, y + 4, 20, kText, true);
+            y += 48;
+        }
+        // colours: from, to
+        for (int which = 0; which < 2; ++which) {
+            unsigned char* c = which == 0 ? e.a : e.b;
+            gfx.text(which == 0 ? tr("Colour from") : tr("Colour to"), 40, y + 6, 20, kDim, true);
+            rect(200, y, 34, 34, {c[0], c[1], c[2], 255});
+            frame(200, y, 34, 34, {255, 255, 255, 120}, 1.5f);
+            for (int i = 0; i < kPaletteSize && i < 16; ++i) {
+                float sx = 250 + i * 27, sy = y + 4;
+                Color pc{kPalette[i].c.r, kPalette[i].c.g, kPalette[i].c.b, 255};
+                rect(sx, sy, 24, 26, pc);
+                frame(sx, sy, 24, 26, {255, 255, 255, 50}, 1);
+                if (mouseIn(sx, sy, 24, 26) && pressed) c[0] = pc.r, c[1] = pc.g, c[2] = pc.b;
+            }
+            y += 44;
+        }
+        if (button(e.glow ? tr("Glows: on") : tr("Glows: off (soft, like smoke)"), 40, y, 330, e.glow)) e.glow = !e.glow;
+        if (button(tr("Turn this one off"), 390, y, 270, false)) e.shape = FXS_OFF;
+        y += 64;
+        // presets
+        gfx.text(tr("Start from"), 40, y + 10, 20, kDim, true);
+        for (int p = 0; p < kFxPresetCount; ++p) {
+            float bx = 160 + (p % 5) * 104, by = y + (p / 5) * 52;
+            if (button(tr(kFxPresetNames[p]), bx, by, 98, preset == p)) { preset = p, fx = fxPreset(p), parts.clear(); tell(trf("{0}: change anything you like.", {tr(kFxPresetNames[p])})); }
+        }
+        y += 116;
+        if (button(tr("Done"), 40, 1080 - 80, 200, true)) { look.fx = fx; return true; }
+        if (button(tr("Cancel"), 260, 1080 - 80, 200, false)) return false;
+        // under the preview
+        if (button(autoFire ? tr("Firing by itself") : tr("Fires with Space"), box.x, box.y + box.height + 20, 280, autoFire)) autoFire = !autoFire;
+        gfx.text(tr("Space fires. Tab: the next emitter. Everyone in your games sees these."), box.x + 300, box.y + box.height + 32, 19, kDim);
+        if (GetTime() - noteAt < 3) {
+            float w = gfx.textWidth(note, 24, true) + 50;
+            rect(box.x + box.width / 2 - w / 2, box.y + 20, w, 50, {0, 0, 0, 215});
+            gfx.textCentered(note, box.x + box.width / 2, box.y + 32, 24, kGold, true);
+        }
+        EndDrawing();
+    }
+    return false;
+}
+
 void gunMaker(Profile& prof, int slot) {
     GunLook g;
     auto looks = prof.gunLooks();
@@ -6562,10 +6757,10 @@ void gunMaker(Profile& prof, int slot) {
     double noteAt = -10;
     auto tell = [&](const std::string& t) { note = t; noteAt = GetTime(); };
     static const char* kA[] = {"Name", "For", "Import a model", "Make a model", "Model faces", "Remove the model", "Sound", "Pitch",
-                               "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
+                               "Particles", "Fire", "Equip", "Reload", "Inspect", "Save", "Delete"};
     static const char* kB[] = {"Body", "Barrel", "Stock", "Grip", "Sight", "Magazine", "Muzzle", "Extra",
                                "Body length", "Barrel length", "Size", "Glow", "Main colour", "Dark colour", "Light colour"};
-    const int nA = 14, nB = 15, total = nA + nB;
+    const int nA = 15, nB = 15, total = nA + nB;
     int sel = 0, colorIdx[3] = {-1, -1, -1};
     float viewYaw = -0.5f, playT = 0, flash = 0;
     int playing = -1;  // the animation shown in the preview
@@ -6688,7 +6883,7 @@ void gunMaker(Profile& prof, int slot) {
         }
         flash = std::max(0.0f, flash - dt * 8);
 
-        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 48, rhB = 44;
+        const float colA = 60, wA = 440, colB = colA + wA + 20, wB = 480, top = 200, rhA = 46, rhB = 44;
         const float pxL = colB + wB + 30, pw = RW() - 50 - pxL;
         Rectangle prevBox{pxL, top - 30, pw, 560};
         gunPreview(g, clip, std::min(playT, clip ? clip->length : 0.0f), viewYaw, prevBox, flash);
@@ -6708,7 +6903,7 @@ void gunMaker(Profile& prof, int slot) {
         Vector2 m = GetMousePosition();
         m = {m.x / K(), m.y / K()};
         for (int i = 0; i < total; ++i) {
-            Rectangle b = i < nA ? Rectangle{colA, top + i * (rhA + 8), wA, rhA} : Rectangle{colB, top + (i - nA) * (rhB + 6), wB, rhB};
+            Rectangle b = i < nA ? Rectangle{colA, top + i * (rhA + 5), wA, rhA} : Rectangle{colB, top + (i - nA) * (rhB + 6), wB, rhB};
             std::string r = i < nA ? kA[i] : kB[i - nA];
             bool on = i == sel, hover = mouseIn(b.x, b.y, b.width, b.height);
             if (hover && (GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) sel = i;
@@ -6723,6 +6918,11 @@ void gunMaker(Profile& prof, int slot) {
             if (r == "Import a model") off = true;
 #endif
             int a = animOf(r);
+            if (r == "Particles") {
+                std::string label = g.fx.any() ? tr("Edit the particles (Particle maker)") : tr("Add particles (Particle maker)");
+                gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{255, 170, 90, 255}, true);
+                continue;
+            }
             if (r == "Make a model") {
                 std::string label = haveModel ? tr("Edit the model (Model editor)") : tr("Make a model (Model editor)");
                 gfx.textCentered(label, b.x + b.width / 2, ty, fitSize(label, fs, b.width - 20, true), on ? kGold : Color{150, 200, 255, 255}, true);
@@ -6771,7 +6971,8 @@ void gunMaker(Profile& prof, int slot) {
         }
         // under the preview: what the selected row does
         {
-            std::string h = selName == "Import a model" ? tr("Drag a .glb or .obj file onto the window, or choose this to type where it is.")
+            std::string h = selName == "Particles" ? tr("Enter: muzzle, trail, hit and held particles, with a live firing range.")
+                          : selName == "Import a model" ? tr("Drag a .glb or .obj file onto the window, or choose this to type where it is.")
                           : animOf(selName) >= 0 ? tr("Enter: keyframe it in the Animator. Move the gun, and the magazine out and in.")
                           : selName == "For" ? tr("Pick a gun, or \"Every gun\" for any gun without a look of its own.")
                           : selName == "Sound" || selName == "Pitch" ? tr("Left and right to hear it. Space fires.")
@@ -6798,6 +6999,11 @@ void gunMaker(Profile& prof, int slot) {
             freshFrame();
         } else if (r == "Model faces" && !g.model.empty()) g.modelTurn = (g.modelTurn + 1) % 4;
         else if (r == "Remove the model") g.model.clear();
+        else if (r == "Particles") {
+            if (particleMaker(g)) tell(tr("Particles on. Save the look to keep them."));
+            EnableCursor();
+            freshFrame();
+        }
         else if (r == "Make a model") {
             std::string err, h = editModelFor(prof, EDIT_GUN, g.model, err);
             if (!h.empty()) g.model = h, g.modelTurn = 0, tell(tr("Your model is on. Save the look to keep it."));
@@ -6884,6 +7090,12 @@ void shopMenu(Profile& prof) {
         EditModel em = templateModel(std::atoi(k) == 1 ? EDIT_GUN : EDIT_BODY);
         std::string name = "Screenshot", out;
         modelEditor(prof, em, name, out, "");
+    }
+    if (const char* m = std::getenv("MARTIAN_SEAS_PARTICLE_MAKER")) {  // for screenshots: a preset to start from
+        GunLook g;
+        g.name = "Screenshot";
+        g.fx = fxPreset(std::clamp(std::atoi(m), 0, kFxPresetCount - 1));
+        particleMaker(g);
     }
     if (const char* m = std::getenv("MARTIAN_SEAS_GUN_MAKER")) gunMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxGunLooks - 1));  // for screenshots
     if (const char* m = std::getenv("MARTIAN_SEAS_EMOTE_MAKER")) emoteMaker(prof, std::clamp(std::atoi(m) - 1, 0, kMaxEmotes - 1));  // for screenshots
