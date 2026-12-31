@@ -464,18 +464,6 @@ std::vector<std::string> wrap(const std::string& text, float size, float width, 
     if (int(out.size()) > lines) { out.resize(size_t(lines)); out.back() += "..."; }
     return out;
 }
-// Text cut to a width with "..." (whole UTF-8 letters).
-[[maybe_unused]] std::string fit(const std::string& t, float size, float width, bool bold = false) {
-    if (gfx.textWidth(t, size, bold) <= width) return t;
-    std::string s = t;
-    while (!s.empty() && gfx.textWidth(s + "...", size, bold) > width) {
-        s.pop_back();
-        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back();
-        if (!s.empty() && (static_cast<unsigned char>(s.back()) & 0x80)) s.pop_back();
-    }
-    while (!s.empty() && s.back() == ' ') s.pop_back();
-    return s + "...";
-}
 // A spinner, for waiting.
 void spinner(float cx, float cy, float r) {
     float t = float(GetTime());
