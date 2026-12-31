@@ -771,8 +771,7 @@ spend and earn from the same wallet and own the same things. Each keeps its own
 stats, what it wears, emotes, body and gun looks. A main can have up to 10
 alts; an alt can't have alts of its own. **Unlink** (from either side) stops the
 sharing; what was bought stays with the main. Local accounts link to local
-ones, online accounts to online ones on the same server (the server needs this
-version's `server/modules`).
+ones, online accounts to online ones on the same server.
 
 ### Moving an account to the cloud
 
@@ -803,28 +802,32 @@ Documents, Downloads, Desktop and your home folder, or you can type a path.
 
 ### Online accounts
 
-With an online server, one account works on every computer: log in on Windows,
+With online accounts, one account works on every computer: log in on Windows,
 macOS or Linux and you have the same name and the same stats, and nobody else
-can take your name. The server is [Nakama](https://heroiclabs.com/nakama), an
-open-source game server; `server/` has everything needed to run one.
+can take your name. They're kept in a [Supabase](https://supabase.com) project
+(its free plan is plenty); `server/supabase/` has everything it needs.
 
-**Start a server** on one of your computers. It needs
-[Docker](https://docs.docker.com/get-docker/):
+**Set up the project** (once, about five minutes):
 
-```bash
-cd server
-docker compose up -d
-```
+1. Make a project at [supabase.com](https://supabase.com/dashboard) (New
+   project). Any region close to your players.
+2. **SQL Editor** → New query: paste all of `server/supabase/schema.sql`, Run.
+   Then the same with `server/supabase/prices.sql`. Running them again later
+   (after an update) is safe: accounts are kept.
+3. **Authentication → Sign In / Providers → Email**: turn **Confirm email**
+   off and save. The game gives every account a made-up address
+   (`<name>@players.martianseas.invalid`) that can't receive mail, so a
+   confirmation could never arrive.
+4. **Project Settings → API Keys**: copy the **publishable** key (or the
+   legacy `anon` key). It's meant to be public: it only lets players log in
+   and call the game's functions. Never give out the `secret` or
+   `service_role` key.
 
-That starts Nakama and its database, and they start again with Docker. Your
-accounts are kept when you stop it with `docker compose down`. The admin page
-is at <http://127.0.0.1:7351> (user `admin`, password `martianseas`).
-
-**Point the game at it**: Settings → Online server, then type `127.0.0.1:7350`
-on the computer running the server, or that computer's home-network address
-(like `192.168.1.20:7350`) on the others. Leave the key as `defaultkey`. From
-then on **Log in** and **Create account** use the server. Online passwords
-need at least 8 characters.
+**Point the game at it**: Settings → Online server, paste the project URL
+(`https://<project id>.supabase.co`, or just the project id), then the
+publishable key (Ctrl+V pastes). The game checks that it can reach the
+project before saving. From then on **Log in** and **Create account** use it.
+Online passwords need at least 8 characters.
 
 - **Your stats from before**: when you create an online account, the game
   offers to add the stats of a same-named account on this computer.
@@ -833,71 +836,43 @@ need at least 8 characters.
 - **Account menu**: My stats, Change password, Log out, Delete account, Stay
   logged in and Export to a file all work on the online account, and *Add
   stats from a file* adds an exported account's stats to it. Deleting removes
-  it and its stats from the server for good.
-- **When the server can't be reached**: logging in offers an account on this
-  computer instead. Stats earned while the server is away are kept on this
-  computer and sent the next time you log in.
+  it and its stats for good.
+- **When the project can't be reached**: logging in offers an account on this
+  computer instead. Stats earned meanwhile are kept on this computer and sent
+  the next time you log in.
 - **The owner account**: create `developer1xd` online before anyone else, so
-  nobody else can claim the name on your server. Online names are not case
-  sensitive: `Developer1xd` and `developer1xd` are the same account.
+  nobody else can claim the name. Online names are not case sensitive:
+  `Developer1xd` and `developer1xd` are the same account. To make a different
+  name the owner, in the SQL editor:
+  `update ms_private.config set value = 'newname' where key = 'owner';`
+- **Admin**: the dashboard's **Table Editor** shows `profiles` (every
+  account's stats), `reports` and `crash_reports`; **Authentication → Users**
+  lists the accounts and can ban or delete one. What the checks below took
+  back is logged in `ms_private.cheat_log`.
 
-A server on this computer or your home network (`localhost`, `192.168.x.x`,
-`10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or a `.local` name)
-can be reached without encryption, as above. Any other server must use
-**HTTPS**, so passwords never cross the internet in the clear: the game refuses
-`http://` for it.
-
-### Players anywhere: an internet server
-
-`server/` can also run the server for players outside your home network. Caddy
-sits in front of Nakama and gets a free HTTPS certificate for you from
-[Let's Encrypt](https://letsencrypt.org), and renews it by itself.
-
-You need:
-
-- **A computer that stays on**: one at home, or a small cloud server (any
-  Linux VPS with 1 GB of memory and Docker will do).
-- **A domain name pointing at it**, like `martianseas.example.com`. A free one
-  from [DuckDNS](https://www.duckdns.org) works (`yourname.duckdns.org`);
-  at home, run DuckDNS's updater so the name follows your home address.
-- **Ports 80 and 443 open to it.** At home, forward both in your router to the
-  server computer. Don't forward 7350 or 7351.
-
-Then, in `server/`:
-
-```bash
-cp public.env.example .env
-```
-
-Edit `.env`: put your domain in `MARTIAN_SEAS_DOMAIN`, and pick your own
-`MARTIAN_SEAS_SERVER_KEY` and `MARTIAN_SEAS_ADMIN_PASSWORD`. Then start it
-(or restart it, if it was running) with Caddy:
-
-```bash
-docker compose --profile public up -d
-```
-
-The first start takes a minute while Caddy gets the certificate. Check it by
-opening `https://<your domain>/healthcheck` in a browser: it shows `{}`.
-
-**Players** go to Settings → Online server and type `https://<your domain>`
-(the `https://` may be left out), then the server key from `.env`. The game
-checks that it can reach the server and that the certificate is real before
-saving it. On the server computer itself, `127.0.0.1:7350` keeps working.
-
-If the game says the certificate isn't trusted, the domain doesn't point at
-the server yet, or ports 80 and 443 aren't reaching it, so Caddy couldn't get
-a certificate: `docker compose logs caddy` says why. A server with a
-certificate from your own certificate authority works too: start the game with
-`MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
+A self-hosted Supabase on this computer or your home network (`localhost`,
+`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or
+a `.local` name) can be reached without encryption (`http://`, port 54321
+unless given). Anything else must use **HTTPS**, so passwords never cross the
+internet in the clear: the game refuses `http://` for it. A server with a
+certificate from your own certificate authority works too: start the game
+with `MARTIAN_SEAS_CA_FILE` set to that authority's certificate (PEM).
 
 ### Official match servers
 
-`server/` also runs **match servers**: `martian_seas_server`, the game with no
+`server/` runs **match servers**: `martian_seas_server`, the game with no
 window, hosting one mode around the clock with bots in the empty places. Nobody
 plays on the machine, so nobody can cheat as the host, and anti-cheat covers
-everyone. `docker compose up -d` starts four next to Nakama (the first start
-builds them from the source, a few minutes):
+everyone. On any computer that stays on (one at home, or a small cloud server)
+with [Docker](https://docs.docker.com/get-docker/):
+
+```bash
+cd server
+docker compose up -d
+```
+
+That starts four (the first start builds them from the source, a few
+minutes), and they start again with Docker:
 
 | Port  | Mode            |
 |-------|-----------------|
@@ -906,9 +881,11 @@ builds them from the source, a few minutes):
 | 47102 | Survival        |
 | 47103 | Gun Game        |
 
-Players who use this machine as their online server see them under **Join a
-game**, with the map and how many people are on, above *Enter an address*. At
-home, forward ports 47100-47103 in your router too.
+Players type that machine's address (an IP or a name, like
+`play.example.com`) under **Settings → Online server → Official match
+servers**, and then see them under **Join a game**, with the map and how many
+people are on, above *Enter an address*. At home, forward ports 47100-47103 in
+your router.
 
 - **Logs**: `docker compose logs match-ffa` (joins, leaves, reports, removals).
 - **Reports and anti-cheat removals**: `docker compose exec match-ffa cat /data/reports.txt`.
@@ -916,8 +893,7 @@ home, forward ports 47100-47103 in your router too.
   `docker compose exec match-ffa sh -c 'echo name:somename >> /data/bans.txt'`, or
   `ip:<address>`.
 - **After a new version of the game**: `git pull`, then
-  `docker compose --profile public up -d --build`. Players need the same
-  version as the servers.
+  `docker compose up -d --build`. Players need the same version as the servers.
 - On a computer without Docker: `cmake -B build -DMARTIAN_SEAS_SERVER_ONLY=ON`,
   `cmake --build build`, then `build/martian_seas_server --mode ffa --port 47100`
   (`--help` lists the options). It needs only a C++ compiler and CMake.
@@ -925,8 +901,9 @@ home, forward ports 47100-47103 in your router too.
 ### What the online server checks
 
 A changed copy of the game could save any MarsCoin or items to its account, so
-the online server checks every save (`server/modules/martian_seas.lua`) and
-keeps only what is allowed:
+players can't write to the database at all: every save goes through a
+database function (`ms_save_stats` in `server/supabase/schema.sql`) that keeps
+only what is allowed:
 
 - **Earning**: MarsCoin, MarsGems, knockouts, matches and time played come out
   of allowances that fill up with time on the server's clock: 2 MarsCoin a
@@ -938,23 +915,26 @@ keeps only what is allowed:
   can't be paid for isn't kept. You can't wear or carry what you don't own.
 - Stats can't be deleted to start over. The owner's account isn't limited.
 
-Honest players don't notice. Two things are capped that weren't before: a
-local account moved to the cloud, and stats kept on a computer while the server
-was away, both bring at most half an hour's worth of earnings.
+Honest players don't notice. Two things are capped: a local account moved to
+the cloud, and stats kept on a computer while the project was unreachable,
+both bring at most half an hour's worth of earnings.
 
-After changing a price or adding an item in `cpp/shop.hpp`, update the
-server's price list:
+After changing a price or adding an item in `cpp/shop.hpp`, make a new price
+list and run it in the SQL editor:
 
 ```bash
-g++ -std=c++17 -Icpp tools/export_prices.cpp -o /tmp/export_prices && /tmp/export_prices > server/modules/prices.lua
+g++ -std=c++17 -Icpp tools/export_prices.cpp -o /tmp/export_prices && /tmp/export_prices --sql > server/supabase/prices.sql
 ```
 
-`server/tests/check_accounts.py` tests the checks against a running server.
+`server/supabase/tests/run.sh` tests the whole thing (sign up, saves, the
+checks, alts, reports, deleting) with the game's own client code, against
+Supabase's login service and database API running in Docker.
 
 ### Free on Oracle Cloud
 
 Oracle's **Always Free** tier includes an ARM server with up to 4 cores and
-24 GB of memory, enough for Nakama and all four match servers, at no cost.
+24 GB of memory, enough for all four match servers, at no cost. (Accounts stay
+on Supabase; this is only for the matches.)
 
 1. **Sign up** at [cloud.oracle.com](https://cloud.oracle.com) (Start for
    free). It asks for a card to check you're a person; Always Free resources
@@ -971,7 +951,7 @@ Oracle's **Always Free** tier includes an ARM server with up to 4 cores and
      try again later: free ARM servers are popular.
 3. **Open the ports** in Oracle's firewall: on the instance's page, click its
    subnet → the *Default Security List* → Add Ingress Rules, source
-   `0.0.0.0/0`, TCP, destination ports `80,443` and again `47100-47103`.
+   `0.0.0.0/0`, TCP, destination ports `47100-47103`.
 4. **Log in** with the key (its public IP is on the instance's page):
 
    ```bash
@@ -982,7 +962,7 @@ Oracle's **Always Free** tier includes an ARM server with up to 4 cores and
    but SSH), and keep the rule after restarts:
 
    ```bash
-   sudo iptables -I INPUT 5 -p tcp -m multiport --dports 80,443,47100:47103 -j ACCEPT && sudo netfilter-persistent save
+   sudo iptables -I INPUT 5 -p tcp -m multiport --dports 47100:47103 -j ACCEPT && sudo netfilter-persistent save
    ```
 
 6. **Install Docker and Git**, then log out and back in:
@@ -991,39 +971,21 @@ Oracle's **Always Free** tier includes an ARM server with up to 4 cores and
    curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker ubuntu && sudo apt-get install -y git
    ```
 
-7. **A name for it**: at [DuckDNS](https://www.duckdns.org) make a name (say
-   `martianseas.duckdns.org`) and set its address to the server's public IP.
-8. **Start everything**:
+7. **Start the match servers** (the first start takes several minutes while
+   it builds them):
 
    ```bash
-   git clone https://github.com/developer1-vd/Martian_Seas.git && cd Martian_Seas/server && cp public.env.example .env
+   git clone https://github.com/developer1-vd/Martian_Seas.git && cd Martian_Seas/server && docker compose up -d --build
    ```
 
-   Edit `.env` (`nano .env`): your DuckDNS name, your own server key and admin
-   password. Then:
+8. **In the game**: Settings → Online server → Official match servers → the
+   server's public IP (or a name pointing at it, like a free
+   [DuckDNS](https://www.duckdns.org) one). Join a game now lists them.
 
-   ```bash
-   docker compose --profile public up -d --build
-   ```
-
-   The first start takes several minutes (it builds the match servers).
-   `https://<your name>.duckdns.org/healthcheck` shows `{}` when it's up.
-9. **In the game**: Settings → Online server → `https://<your name>.duckdns.org`
-   and the server key. Join a game now lists the official servers.
-
-Good to know:
-
-- **Keep it from being taken back**: Oracle may reclaim an Always Free server
-  that sits nearly idle for a week. Upgrading the account to *Pay As You Go*
-  (Billing → Upgrade) stops that and still costs nothing while you stay within
-  the Always Free limits; setting a budget alert of $1 tells you if anything
-  ever would cost money.
-- **The admin page** (Nakama's console) isn't open to the internet. Reach it
-  through SSH: `ssh -i key -L 7351:127.0.0.1:7351 ubuntu@<public IP>`, then
-  open `http://127.0.0.1:7351` on your computer.
-- **Backups**: the accounts are in Docker's `accounts` volume;
-  `docker compose exec postgres pg_dump -U postgres nakama > backup.sql` saves
-  them to a file.
+Good to know: Oracle may reclaim an Always Free server that sits nearly idle
+for a week. Upgrading the account to *Pay As You Go* (Billing → Upgrade) stops
+that and still costs nothing while you stay within the Always Free limits;
+setting a budget alert of $1 tells you if anything ever would cost money.
 
 ## Other star systems
 
@@ -1067,8 +1029,8 @@ has unlimited MarsCoin and MarsGems; **Account -> Account settings** turns
 that off to play with normal balances.
 
 Everything is part of your account, so it is saved where the account is: on
-this computer, or on the online (Nakama) server (in the account's
-`stats/profile` storage object). Guests earn nothing, since nothing of theirs
+this computer, or on the online server (the account's row in the Supabase project's `profiles`
+table). Guests earn nothing, since nothing of theirs
 is kept.
 
 - **Suits**: eight colours and finishes, and eight designs with pieces of
@@ -1293,8 +1255,9 @@ it works wherever multiplayer works, with no extra ports.
 - **The host** can also **mute for everyone**, **kick** and **ban**. A ban
   covers the player's name and their network address in all games you host;
   lift it in **Settings → Chat and voice → Banned players**.
-- The server admin can ban an online account in the Nakama console; the game
-  then tells the player the account is banned.
+- The project's admin can ban an online account (Supabase dashboard →
+  Authentication → Users → Ban user); the game then tells the player the
+  account is banned.
 
 ## Anti-cheat
 

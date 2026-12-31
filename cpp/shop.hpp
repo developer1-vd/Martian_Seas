@@ -3,7 +3,7 @@
 // MarsCoin earned by playing. Unreleased and owner-only items are not for
 // sale: a MarsGem lets you own one for a day. What you own and wear is part of
 // your account's stats (accounts.hpp), so it is saved on this computer or on
-// the online (Nakama) server with the rest.
+// the online server with the rest.
 #include <cstring>
 #include <string>
 

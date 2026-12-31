@@ -1,13 +1,14 @@
 #pragma once
-// Online accounts on a Nakama server (https://heroiclabs.com/nakama): one login
-// and one set of stats on every computer. The server is set under
-// Settings -> Online server and saved in online.txt next to the local accounts.
+// Online accounts on a Supabase project (https://supabase.com): one login and
+// one set of stats on every computer. The project is set under Settings ->
+// Online server and saved in online.txt next to the local accounts.
 //
-// Server-side, an account is a Nakama user whose username is the account name
-// in lower case (so "Dev" and "dev" can never be two accounts), with the name as
-// typed as its display name. Its stats are the storage object stats/profile.
-// Nakama logs in by email or username; the game uses the username, and gives
-// each account a made-up email address that is never used to send mail.
+// Logging in is Supabase Auth: each account is a user whose email is made up
+// from its name, <name in lower case>@players.martianseas.invalid (never mailed),
+// so "Dev" and "dev" can never be two accounts; the name as typed is kept too.
+// Everything else goes through the database functions in
+// server/supabase/schema.sql, which check every save (MarsCoin, MarsGems,
+// purchases) before keeping it.
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -18,20 +19,22 @@
 #include "accounts.hpp"
 
 struct OnlineServer {
-    std::string host;  // empty: online accounts are off
-    int port = 7350;
-    std::string key = "defaultkey";  // the server's socket.server_key
-    bool tls = false;                // HTTPS: required for a server outside the home network
+    std::string host;  // the project's host, like abcd.supabase.co; empty: online accounts are off
+    int port = 443;
+    std::string key;   // the project's publishable (anon) key: public, the same for every player
+    bool tls = true;   // HTTPS: required for a project outside the home network
+    std::string matchHost;  // the machine running the official match servers ("": none)
     bool on() const { return !host.empty(); }
-    std::string label() const;  // "host:port", or "https://host" (":port" when not 443)
+    std::string label() const;  // "https://host" (":port" when not 443), or "http://host:port" at home
 };
 
 OnlineServer loadOnlineServer();
 bool saveOnlineServer(const OnlineServer& s, std::string& err);
-// Reads "host", "host:port" or "https://host[:port]" into out (an empty text
-// turns online accounts off). A server on this computer or the home network may
-// use plain HTTP (port 7350 unless given); any other server must use HTTPS (port
-// 443 unless given), so passwords never cross the internet unencrypted.
+// Reads a project URL ("https://abcd.supabase.co", "abcd.supabase.co", or just
+// the project's id "abcd") into out (an empty text turns online accounts off).
+// A self-hosted Supabase on this computer or the home network may use plain
+// HTTP (port 54321 unless given); anything else must use HTTPS (port 443 unless
+// given), so passwords never cross the internet unencrypted.
 bool parseServerAddress(const std::string& text, OnlineServer& out, std::string& err);
 // Asks the server whether it is up (and, over HTTPS, that its certificate is good).
 bool checkOnlineServer(const OnlineServer& s, std::string& err);
@@ -66,8 +69,8 @@ public:
     void queueStats(const Stats& delta);
     bool changePassword(const std::string& oldPw, const std::string& newPw, std::string& err);
     bool remove(const std::string& password, std::string& err);
-    // Stores a report on the server (storage collection "reports", readable only
-    // by the server's admins in its console), with the chat lines around it.
+    // Stores a report (table public.reports, which only the project's admins can
+    // read), with the chat lines around it.
     bool report(const std::string& target, const std::string& reason, const std::deque<std::string>& chat, std::string& err);
     // A crash report (a JSON object), kept on the server for its admins.
     bool sendCrashReport(const std::string& json, std::string& err);
@@ -86,7 +89,7 @@ private:
     mutable std::mutex m_;      // guards everything below except the worker's own use of call()
     std::mutex callM_;          // one request at a time
     OnlineServer server_;
-    std::string token_, refresh_, userId_, username_, display_;
+    std::string token_, refresh_, username_, display_;
     std::string main_;          // linked alt: the main's name
     Stats queued_;              // waiting to be sent
     bool hasQueued_ = false, stop_ = false;
@@ -98,11 +101,13 @@ private:
     Result call(const std::string& method, const std::string& path, const std::string& body, bool asUser, Reply& r,
                 std::string& err);
     bool refreshSession(bool* reached = nullptr);
+    void takeSession(const Reply& r);
     Result loadAccount(std::string& err);
-    Result loadAccountOnly(std::string& err);
-    bool readStats(Stats& out, std::string& version, std::string& err);
-    Result rpc(const std::string& id, const std::string& payload, std::string& out, std::string& err);
+    bool passwordOk(const std::string& password, int& status, std::string& err);
+    bool readStats(Stats& out, long long& version, std::string& err);
+    Result rpc(const std::string& fn, const std::string& args, Reply& r, std::string& err);
     bool readLinks(std::string& main, std::vector<std::string>& alts, Stats* wallet, std::string& err);
+    void takeLinks(const Reply& account, std::string& main, std::vector<std::string>& alts, Stats* wallet);
     bool sendStats(const Stats& delta, std::string& err);
     void startWorker();
     void stopWorker();

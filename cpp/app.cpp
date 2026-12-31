@@ -580,6 +580,11 @@ struct Menu {
             for (int ch = GetCharPressed(); ch > 0; ch = GetCharPressed())
                 if (ch >= 32 && ch < 127 && value.size() < maxLen) value += char(ch);
             if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !value.empty()) value.pop_back();
+            bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER);
+            if (ctrl && IsKeyPressed(KEY_V))  // paste (a long key or address)
+                if (const char* clip = GetClipboardText())
+                    for (const char* c = clip; *c && value.size() < maxLen; ++c)
+                        if (*c >= 32 && *c < 127) value += *c;
             int k = touch::keyboard(value, int(maxLen), secret);  // touch screens: the on-screen keyboard
             if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || k > 0) return true;
             if (IsKeyPressed(KEY_ESCAPE) || k < 0) return false;
@@ -597,7 +602,7 @@ struct Menu {
             std::string count = std::to_string(value.size()) + " / " + std::to_string(maxLen);
             gfx.text(count, 900 - gfx.textWidth(count, 17), 456, 17, kDim);
             if (touch::active()) touch::drawKeyboard();
-            else ui::hints({{tr("Type"), ""}, {"Enter", tr("done")}, {"Esc", tr("cancel")}});
+            else ui::hints({{tr("Type"), ""}, {"Ctrl+V", tr("paste")}, {"Enter", tr("done")}, {"Esc", tr("cancel")}});
             EndDrawing();
         }
         return false;
@@ -2835,8 +2840,8 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
 // ---------------------------------------------------------------------------
 // Joining someone else's game
 // ---------------------------------------------------------------------------
-// Official servers (server/README.md): match servers on the same machine as the
-// online accounts server, on ports from kOfficialPort up. Each answers "INFO"
+// Official servers (server/README.md): match servers on the machine set under
+// Settings -> Online server, on ports from kOfficialPort up. Each answers "INFO"
 // with its version, mode, people, places, map and name.
 constexpr int kOfficialPort = 47100, kOfficialCount = 6;
 struct OfficialServer {
@@ -2844,7 +2849,7 @@ struct OfficialServer {
     int port = 0, mode = 0, people = 0, places = 0, site = 0;
 };
 std::vector<OfficialServer> findOfficialServers() {
-    std::string host = loadOnlineServer().host;
+    std::string host = loadOnlineServer().matchHost;
     if (const char* h = std::getenv("MARTIAN_SEAS_OFFICIAL")) host = h;  // for testing
     std::vector<OfficialServer> found;
 #if defined(__EMSCRIPTEN__)
@@ -8906,7 +8911,7 @@ bool onlineAccountMenu(Profile& prof) {
 bool moveToCloud(Profile& prof) {
     OnlineServer server = loadOnlineServer();
     if (!server.on()) {
-        Menu::show({tr("No online server is set"), tr("Settings -> Online server: enter the address of a Nakama server first.")});
+        Menu::show({tr("No online server is set"), tr("Settings -> Online server: enter your Supabase project's URL first.")});
         return false;
     }
     std::string localName = prof.name, err;
@@ -9043,15 +9048,21 @@ bool accountMenu(Profile& prof) {
 void onlineServerMenu() {
     OnlineServer s = loadOnlineServer();
     std::string addr = s.on() ? s.label() : "";
-    if (!Menu::ask(tr("Online server: like https://game.example.com, or 192.168.1.20:7350 at home (empty: off)"), addr, false, 200)) return;
+    if (!Menu::ask(tr("Online server: your Supabase project's URL, like https://abcd.supabase.co (empty: off)"), addr, false, 200)) return;
     OnlineServer n = s;
     std::string err;
     if (!parseServerAddress(addr, n, err)) { Menu::tell(err); return; }
     if (n.on()) {
         std::string key = n.key;
-        if (!Menu::ask(tr("Server key (the server's socket.server_key)"), key)) return;
-        n.key = key.empty() ? "defaultkey" : key;
+        if (!Menu::ask(tr("The project's publishable key (Supabase: Project Settings -> API Keys)"), key, false, 400)) return;
+        n.key.clear();
+        for (char c : key) if (!std::isspace((unsigned char)c)) n.key += c;
+        if (n.key.empty()) { Menu::tell(tr("The project's key is wrong: use its publishable (anon) key.")); return; }
     }
+    std::string match = n.matchHost;
+    if (!Menu::ask(tr("Official match servers: the machine running them, like play.example.com (empty: none)"), match, false, 200)) return;
+    n.matchHost.clear();
+    for (char c : match) if (std::isalnum((unsigned char)c) || c == '.' || c == '-' || c == ':') n.matchHost += c;
     if (n.on()) {
         Menu::busy(trf("Connecting to {0}...", {n.label()}));
         if (!checkOnlineServer(n, err) &&

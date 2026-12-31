@@ -1,58 +1,13 @@
-# A Martian Seas online server: Nakama and its database, and the official
-# match servers (ports 47100-47103), in Docker.
-#   docker compose up -d      start it (the first time downloads about 200 MB)
-#   docker compose down       stop it (accounts and stats are kept)
-# Then in the game: Settings -> Online server -> 127.0.0.1:7350 on this
-# computer, or this computer's home-network address (like 192.168.1.20:7350)
-# on your other computers.
-#
-# For players anywhere (not just your home network), put your settings in a
-# file called .env next to this one (see public.env.example) and start it with
-#   docker compose --profile public up -d
-# That adds Caddy, which gets a free HTTPS certificate for your domain from
-# Let's Encrypt and passes the game's requests on to Nakama. Players then type
-# https://<your domain> in Settings -> Online server. README.md has the steps.
+# The official Martian Seas match servers (ports 47100-47103), in Docker.
+# (Online accounts live in a Supabase project instead: server/supabase/.)
+#   docker compose up -d      start them (the first time builds them from the source)
+#   docker compose down       stop them (reports and bans are kept)
+# Players then type this machine's address under Settings -> Online server ->
+# Official match servers, and see them under Join a game.
 name: martian-seas-server
 
 services:
-  postgres:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: nakama
-      POSTGRES_PASSWORD: martianseas
-    volumes:
-      - accounts:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "nakama"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    restart: unless-stopped
-
-  nakama:
-    image: heroiclabs/nakama:3.43.0
-    depends_on:
-      postgres:
-        condition: service_healthy
-    entrypoint: /bin/sh -ec
-    command:
-      - >
-        /nakama/nakama migrate up --database.address postgres:martianseas@postgres:5432/nakama &&
-        exec /nakama/nakama --config /nakama/data/martian-seas.yml
-        --database.address postgres:martianseas@postgres:5432/nakama
-        --socket.server_key "${MARTIAN_SEAS_SERVER_KEY:-defaultkey}"
-        --console.password "${MARTIAN_SEAS_ADMIN_PASSWORD:-martianseas}"
-    volumes:
-      - ./nakama.yml:/nakama/data/martian-seas.yml:ro
-      - ./modules:/nakama/data/modules:ro   # the server-side checks (modules/martian_seas.lua)
-    ports:
-      - "7350:7350"            # the game: reachable from your home network
-      - "127.0.0.1:7351:7351"  # the admin page: this computer only
-    restart: unless-stopped
-
-  # Official match servers (cpp/server/main.cpp): one mode each, bots fill the
-  # empty places. The game lists them under Join a game when its online server
-  # is this machine. Ports 47100 and up must be open (server/README.md).
+  # cpp/server/main.cpp: one mode each, bots fill the empty places.
   match-ffa:
     build: {context: .., dockerfile: server/Dockerfile.match}
     image: martian-seas-match
@@ -85,25 +40,5 @@ services:
     volumes: ["matches:/data"]
     restart: unless-stopped
 
-  # HTTPS for players outside your home network (only with --profile public).
-  caddy:
-    image: caddy:2.8
-    profiles: ["public"]
-    depends_on:
-      - nakama
-    environment:
-      # set in .env (see public.env.example). Not required here, or the home
-      # server (without --profile public) would not start either.
-      MARTIAN_SEAS_DOMAIN: ${MARTIAN_SEAS_DOMAIN:-}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - certificates:/data
-    ports:
-      - "80:80"    # Let's Encrypt checks the domain here, and visitors are sent on to https
-      - "443:443"  # the game
-    restart: unless-stopped
-
 volumes:
-  accounts:
   matches:
-  certificates:

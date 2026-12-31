@@ -478,6 +478,7 @@ void UnloadDroppedFiles(FilePathList l) {
 }
 bool IsKeyPressed(int key) { return key > 0 && key < 512 && C.keys[key] && !C.prevKeys[key]; }
 bool IsKeyPressedRepeat(int key) { return key > 0 && key < 512 && C.repeat[key]; }
+const char* GetClipboardText(void) { return C.win ? glfwGetClipboardString(C.win) : nullptr; }
 bool IsGamepadAvailable(int g) { return g >= 0 && g < 4 && gPads[g].ok; }
 const char* GetGamepadName(int g) { return IsGamepadAvailable(g) ? glfwGetGamepadName(GLFW_JOYSTICK_1 + g) : ""; }
 static bool padTrigger(int g, int b, bool prev) {  // the triggers, read as buttons

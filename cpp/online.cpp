@@ -14,39 +14,11 @@
 
 namespace {
 
-const char* kCollection = "stats";
-const char* kKey = "profile";
 const char* kEmailDomain = "@players.martianseas.invalid";  // never mailed: .invalid is reserved
 
 std::string lowerCase(std::string s) {
     for (auto& c : s) c = char(std::tolower((unsigned char)c));
     return s;
-}
-
-std::string base64(const std::string& in) {
-    static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    size_t i = 0;
-    for (; i + 2 < in.size(); i += 3) {
-        unsigned v = (unsigned char)in[i] << 16 | (unsigned char)in[i + 1] << 8 | (unsigned char)in[i + 2];
-        out += t[v >> 18];
-        out += t[(v >> 12) & 63];
-        out += t[(v >> 6) & 63];
-        out += t[v & 63];
-    }
-    if (i + 1 == in.size()) {
-        unsigned v = (unsigned char)in[i] << 16;
-        out += t[v >> 18];
-        out += t[(v >> 12) & 63];
-        out += "==";
-    } else if (i + 2 == in.size()) {
-        unsigned v = (unsigned char)in[i] << 16 | (unsigned char)in[i + 1] << 8;
-        out += t[v >> 18];
-        out += t[(v >> 12) & 63];
-        out += t[(v >> 6) & 63];
-        out += '=';
-    }
-    return out;
 }
 
 std::string settingsPath() { return dataDir() + "/online.txt"; }
@@ -167,7 +139,7 @@ bool statsEmpty(const Stats& s) {
 // ---------------------------------------------------------------------------
 std::string OnlineServer::label() const {
     if (tls) return "https://" + host + (port == 443 ? "" : ":" + std::to_string(port));
-    return host + ":" + std::to_string(port);
+    return "http://" + host + ":" + std::to_string(port);
 }
 
 namespace {
@@ -182,6 +154,7 @@ OnlineServer loadOnlineServer() {
     OnlineServer s;
     std::ifstream in(settingsPath());
     std::string line;
+    bool supabase = false;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         size_t eq = line.find('=');
@@ -191,8 +164,14 @@ OnlineServer loadOnlineServer() {
         else if (k == "port") s.port = std::atoi(v.c_str());
         else if (k == "key") s.key = v;
         else if (k == "tls") s.tls = v == "1";
+        else if (k == "match") s.matchHost = v;
+        else if (k == "kind") supabase = v == "supabase";
     }
-    if (s.port <= 0 || s.port > 65535) s.port = 7350;
+    if (!supabase) {  // an online.txt from before v1.3 (another kind of server): its accounts can't be reached any more
+        if (s.matchHost.empty()) s.matchHost = s.host;  // but its match servers can
+        s.host.clear();
+    }
+    if (s.port <= 0 || s.port > 65535) s.port = s.tls ? 443 : 54321;
     if (s.on() && !s.tls && !privateHost(s.host)) s.host.clear();  // never plain HTTP across the internet
     return s;
 }
@@ -201,20 +180,25 @@ bool saveOnlineServer(const OnlineServer& s, std::string& err) {
     makeDirs(dataDir());
     std::ofstream out(settingsPath(), std::ios::trunc);
     if (!out) { err = trf("could not write {0}", {settingsPath()}); return false; }
-    out << "# Martian Seas online server (Settings -> Online server). Empty host: off.\n"
-        << "host=" << s.host << "\nport=" << s.port << "\nkey=" << s.key << "\ntls=" << (s.tls ? 1 : 0) << "\n";
+    out << "# Martian Seas online accounts (Settings -> Online server): a Supabase project. Empty host: off.\n"
+        << "kind=supabase\nhost=" << s.host << "\nport=" << s.port << "\nkey=" << s.key << "\ntls=" << (s.tls ? 1 : 0)
+        << "\nmatch=" << s.matchHost << "\n";
     return bool(out);
 }
 
 bool checkOnlineServer(const OnlineServer& s, std::string& err) {
     HttpReply r;
     std::string netErr;
-    if (!serverHttp(s, "GET", "/healthcheck", {"Accept: application/json"}, "", r, netErr)) {
+    if (!serverHttp(s, "GET", "/auth/v1/health", {"Accept: application/json", "apikey: " + s.key}, "", r, netErr)) {
         err = trf("Could not reach the online server {0}: {1}", {s.label(), netErr});
         return false;
     }
+    if (r.status == 401 || r.status == 403) {
+        err = tr("The project's key is wrong: use its publishable (anon) key.");
+        return false;
+    }
     if (r.status != 200) {
-        err = trf("{0} answered, but it does not look like a Martian Seas server.", {s.label()});
+        err = trf("{0} answered, but it does not look like a Supabase project.", {s.label()});
         return false;
     }
     return true;
@@ -226,7 +210,8 @@ bool parseServerAddress(const std::string& text, OnlineServer& out, std::string&
     int scheme = 0;  // 1: http://, 2: https://
     if (lowerCase(t).compare(0, 8, "https://") == 0) { scheme = 2; t.erase(0, 8); }
     else if (lowerCase(t).compare(0, 7, "http://") == 0) { scheme = 1; t.erase(0, 7); }
-    if (!t.empty() && t.back() == '/') t.pop_back();
+    size_t slash = t.find('/');
+    if (slash != std::string::npos) t.erase(slash);  // a pasted dashboard or API link: the host is enough
     if (t.empty()) { out.host.clear(); return true; }
     int port = 0;
     size_t colon = t.rfind(':');
@@ -238,14 +223,18 @@ bool parseServerAddress(const std::string& text, OnlineServer& out, std::string&
     for (char c : t)
         if (!std::isalnum((unsigned char)c) && c != '.' && c != '-') { err = tr("That server address is not right."); return false; }
     bool home = privateHost(t);
+    if (scheme == 0 && t.find('.') == std::string::npos && t.size() == 20) {  // just the project's id
+        t = lowerCase(t) + ".supabase.co";
+        home = false;
+    }
     bool tls = scheme == 2 || (scheme == 0 && !home);
     if (!tls && !home) {
         err = tr("A server outside your home network needs https:// (see the server's README).");
         return false;
     }
-    out.host = t;
+    out.host = lowerCase(t);
     out.tls = tls;
-    out.port = port ? port : tls ? 443 : 7350;
+    out.port = port ? port : tls ? 443 : 54321;
     return true;
 }
 
@@ -255,7 +244,13 @@ bool parseServerAddress(const std::string& text, OnlineServer& out, std::string&
 struct Online::Reply {
     int status = 0;
     Json json;
-    std::string message() const { return json["message"].text("HTTP " + std::to_string(status)); }
+    // Supabase Auth says what went wrong in msg (or error_description), the database in message.
+    std::string message() const {
+        for (const char* k : {"msg", "message", "error_description", "error"})
+            if (json[k].type == Json::String && !json[k].str.empty()) return json[k].str;
+        return "HTTP " + std::to_string(status);
+    }
+    std::string code() const { return json["error_code"].text(json["code"].text()); }
 };
 
 Online::~Online() { stopWorker(); }
@@ -270,8 +265,8 @@ Online::Result Online::call(const std::string& method, const std::string& path, 
             server = server_;
             token = token_;
         }
-        std::vector<std::string> headers = {"Content-Type: application/json", "Accept: application/json",
-                                            asUser ? "Authorization: Bearer " + token : "Authorization: Basic " + base64(server.key + ":")};
+        std::vector<std::string> headers = {"Content-Type: application/json", "Accept: application/json", "apikey: " + server.key};
+        if (asUser) headers.push_back("Authorization: Bearer " + token);
         HttpReply http;
         std::string netErr;
         if (!serverHttp(server, method, path, headers, body, http, netErr)) {
@@ -279,12 +274,17 @@ Online::Result Online::call(const std::string& method, const std::string& path, 
             return UNREACHABLE;
         }
         r.status = http.status;
+        r.json = Json();
         Json::parse(http.body, r.json);
         if (asUser && r.status == 401 && attempt == 0 && refreshSession()) continue;  // the session ran out: renew it once
         if (r.status >= 200 && r.status < 300) return OK;
-        if (!asUser && r.status == 401 && r.message() == "Server key invalid") {
-            err = tr("The server key is wrong: check Settings -> Online server.");
+        if (r.status == 401 && (r.message().find("API key") != std::string::npos || r.message().find("apikey") != std::string::npos)) {
+            err = tr("The project's key is wrong: check Settings -> Online server.");
             r.status = 0;  // not a wrong password
+            return REFUSED;
+        }
+        if (r.status == 404 && path.compare(0, 13, "/rest/v1/rpc/") == 0) {
+            err = tr("The project isn't set up for Martian Seas yet: run server/supabase/schema.sql in its SQL editor.");
             return REFUSED;
         }
         err = trf("The online server said: {0}", {r.message()});
@@ -292,6 +292,12 @@ Online::Result Online::call(const std::string& method, const std::string& path, 
     }
     err = tr("Your online session has ended. Log in again.");
     return REFUSED;
+}
+
+void Online::takeSession(const Reply& r) {
+    std::lock_guard<std::mutex> g(m_);
+    token_ = r.json["access_token"].text();
+    if (!r.json["refresh_token"].text().empty()) refresh_ = r.json["refresh_token"].text();
 }
 
 bool Online::refreshSession(bool* reached) {
@@ -305,17 +311,14 @@ bool Online::refreshSession(bool* reached) {
     if (refresh.empty()) return false;
     HttpReply http;
     std::string err;
-    if (!serverHttp(server, "POST", "/v2/account/session/refresh",
-                 {"Content-Type: application/json", "Authorization: Basic " + base64(server.key + ":")},
-                 "{\"token\":" + jsonQuote(refresh) + "}", http, err))
+    if (!serverHttp(server, "POST", "/auth/v1/token?grant_type=refresh_token",
+                    {"Content-Type: application/json", "apikey: " + server.key}, "{\"refresh_token\":" + jsonQuote(refresh) + "}", http, err))
         return false;
     if (reached) *reached = true;
     if (http.status != 200) return false;
-    Json j;
-    if (!Json::parse(http.body, j) || j["token"].text().empty()) return false;
-    std::lock_guard<std::mutex> g(m_);
-    token_ = j["token"].text();
-    if (!j["refresh_token"].text().empty()) refresh_ = j["refresh_token"].text();
+    Reply r;
+    if (!Json::parse(http.body, r.json) || r.json["access_token"].text().empty()) return false;
+    takeSession(r);
     return true;
 }
 
@@ -325,60 +328,61 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
     if (create && isTestAccountName(name)) { err = tr("test and demo are only for local test accounts. Pick another name."); return REFUSED; }
     if (password.size() < 8) { err = tr("Online passwords must be at least 8 characters."); return REFUSED; }
     std::lock_guard<std::mutex> calls(callM_);
-    std::string user = lowerCase(name);
+    std::string email = lowerCase(name) + kEmailDomain;
     {
         std::lock_guard<std::mutex> g(m_);
         server_ = server;
+        token_.clear();
+        refresh_.clear();
     }
-    // Logging in sends no email: Nakama then looks the account up by username.
-    std::string body = create ? "{\"email\":" + jsonQuote(user + kEmailDomain) + ",\"password\":" + jsonQuote(password) + "}"
-                              : "{\"password\":" + jsonQuote(password) + "}";
     Reply r;
-    Result res = call("POST", std::string("/v2/account/authenticate/email?create=") + (create ? "true" : "false") + "&username=" + user,
-                      body, false, r, err);
+    Result res = create ? call("POST", "/auth/v1/signup",
+                               "{\"email\":" + jsonQuote(email) + ",\"password\":" + jsonQuote(password) +
+                                   ",\"data\":{\"username\":" + jsonQuote(name) + "}}",
+                               false, r, err)
+                        : call("POST", "/auth/v1/token?grant_type=password",
+                               "{\"email\":" + jsonQuote(email) + ",\"password\":" + jsonQuote(password) + "}", false, r, err);
     if (res == UNREACHABLE) return res;
     if (res == REFUSED) {
-        if (create && r.status == 409) err = tr("That name is taken.");
-        else if (!create && (r.status == 401 || r.status == 404)) err = tr("Wrong name or password.");  // the same either way
-        else if (r.status == 403) err = tr("This account is banned from the online server.");
+        std::string code = r.code(), msg = lowerCase(r.message());
+        if (r.status == 0) return REFUSED;  // the key
+        if (create && (code == "user_already_exists" || code == "email_exists" || msg.find("already registered") != std::string::npos))
+            err = tr("That name is taken.");
+        else if (create && (r.status == 500 || msg.find("database error") != std::string::npos))
+            err = tr("That name is not allowed. Pick another.");  // the project's own name check (schema.sql)
+        else if (code == "user_banned" || msg.find("banned") != std::string::npos)
+            err = tr("This account is banned from the online server.");
+        else if (!create && (code == "invalid_credentials" || r.status == 400))
+            err = tr("Wrong name or password.");
+        else if (code == "over_request_rate_limit" || code == "over_email_send_rate_limit" || r.status == 429)
+            err = tr("Too many tries: wait a minute and try again.");
         return REFUSED;
     }
-    if (create && !r.json["created"].b) {  // the made-up email already had an account: treat it as taken
-        err = tr("That name is taken.");
+    if (r.json["access_token"].text().empty()) {  // the project wants the email confirmed, which can never happen
+        err = tr("The project needs \"Confirm email\" turned off (Authentication -> Sign In / Providers -> Email).");
         return REFUSED;
     }
-    {
-        std::lock_guard<std::mutex> g(m_);
-        token_ = r.json["token"].text();
-        refresh_ = r.json["refresh_token"].text();
-    }
-    if (create) {
-        Reply ignore;
-        std::string e;
-        call("PUT", "/v2/account", "{\"display_name\":" + jsonQuote(name) + "}", true, ignore, e);
-    }
+    takeSession(r);
     return loadAccount(err);
 }
 
+// The account's name and links (ms_account in schema.sql).
 Online::Result Online::loadAccount(std::string& err) {
-    Result res0 = loadAccountOnly(err);
-    if (res0 != OK) return res0;
-    std::string m, e;
-    std::vector<std::string> alts;
-    readLinks(m, alts, nullptr, e);  // an older server without links: not an alt
-    return OK;
-}
-
-Online::Result Online::loadAccountOnly(std::string& err) {
     Reply acct;
-    Result res = call("GET", "/v2/account", "", true, acct, err);
-    if (res != OK) return res;
+    Result res = rpc("ms_account", "{}", acct, err);
+    if (res != OK) {
+        std::lock_guard<std::mutex> g(m_);
+        if (res == REFUSED) token_.clear();
+        return res;
+    }
+    std::string m;
+    std::vector<std::string> alts;
+    takeLinks(acct, m, alts, nullptr);
     std::lock_guard<std::mutex> g(m_);
-    userId_ = acct.json["user"]["id"].text();
-    username_ = acct.json["user"]["username"].text();
-    display_ = acct.json["user"]["display_name"].text(username_);
+    username_ = acct.json["username"].text();
+    display_ = acct.json["display_name"].text(username_);
     if (display_.empty()) display_ = username_;
-    if (userId_.empty() || username_.empty()) {
+    if (username_.empty()) {
         token_.clear();
         err = tr("Your online session has ended. Log in again.");
         return REFUSED;
@@ -443,7 +447,6 @@ void Online::logout() {
     std::lock_guard<std::mutex> g(m_);
     token_.clear();
     refresh_.clear();
-    userId_.clear();
     username_.clear();
     main_.clear();
     display_.clear();
@@ -466,65 +469,60 @@ std::string Online::serverLabel() const {
     return server_.label();
 }
 
+Online::Result Online::rpc(const std::string& fn, const std::string& args, Reply& r, std::string& err) {
+    return call("POST", "/rest/v1/rpc/" + fn, args, true, r, err);
+}
+
+// Checks the account's password without touching this session (a separate login).
+bool Online::passwordOk(const std::string& password, int& status, std::string& err) {
+    std::string user;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        user = username_;
+    }
+    Reply check;
+    Result res = call("POST", "/auth/v1/token?grant_type=password",
+                      "{\"email\":" + jsonQuote(user + kEmailDomain) + ",\"password\":" + jsonQuote(password) + "}", false, check, err);
+    status = res == REFUSED && check.status == 400 ? 400 : 0;
+    return res == OK;
+}
+
 // ---------------------------------------------------------------------------
 // Stats
 // ---------------------------------------------------------------------------
-bool Online::readStats(Stats& out, std::string& version, std::string& err) {
-    std::string id;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        id = userId_;
-    }
+bool Online::readStats(Stats& out, long long& version, std::string& err) {
     Reply r;
-    std::string body = std::string("{\"object_ids\":[{\"collection\":\"") + kCollection + "\",\"key\":\"" + kKey +
-                       "\",\"user_id\":" + jsonQuote(id) + "}]}";
-    if (call("POST", "/v2/storage", body, true, r, err) != OK) return false;
-    out = Stats();
-    version.clear();
-    const Json& objs = r.json["objects"];
-    if (objs.type == Json::Array && !objs.arr.empty()) {
-        Json value;
-        Json::parse(objs.arr[0]["value"].text(), value);
-        out = statsFrom(value);
-        version = objs.arr[0]["version"].text();
-    }
-    bool linked;
+    if (rpc("ms_get_stats", "{}", r, err) != OK) return false;
+    out = statsFrom(r.json["value"]);
+    version = (long long)r.json["version"].number();
+    std::string m = r.json["main"].text();
     {
         std::lock_guard<std::mutex> g(m_);
-        linked = !main_.empty();
+        main_ = m;
     }
-    if (linked) {  // a linked alt: MarsCoin, MarsGems and items are the main's
-        std::string m;
-        std::vector<std::string> alts;
-        Stats w;
-        if (!readLinks(m, alts, &w, err)) return false;
-        if (!m.empty()) overlayShared(out, w);
-    }
+    if (!m.empty()) overlayShared(out, statsFrom(r.json["wallet"]));  // a linked alt: MarsCoin, MarsGems and items are the main's
     return true;
 }
 
 bool Online::sendStats(const Stats& delta, std::string& err) {
-    // Read, add, then write back only if nobody else wrote in between (the
-    // version check); another computer playing at the same time just means a retry.
+    // Read, add, then save only if nobody else saved in between (the version
+    // check); another computer playing at the same time just means a retry.
     for (int attempt = 0; attempt < 5; ++attempt) {
         Stats now;
-        std::string version;
+        long long version = 0;
         if (!readStats(now, version, err)) return false;
         addStatsTo(now, delta);
-        std::string body = std::string("{\"objects\":[{\"collection\":\"") + kCollection + "\",\"key\":\"" + kKey +
-                           "\",\"value\":" + jsonQuote(statsJson(now)) + ",\"version\":" + jsonQuote(version.empty() ? "*" : version) +
-                           ",\"permission_read\":1,\"permission_write\":1}]}";
         Reply r;
-        Result res = call("PUT", "/v2/storage", body, true, r, err);
-        if (res == OK) return true;
-        if (res == UNREACHABLE || r.json["code"].number() != 9) return false;  // 9: someone else wrote first
+        Result res = rpc("ms_save_stats", "{\"p_value\":" + statsJson(now) + ",\"p_version\":" + std::to_string(version) + "}", r, err);
+        if (res != OK) return false;
+        if (!r.json["conflict"].b) return true;
     }
     err = tr("The online server was too busy to save your stats.");
     return false;
 }
 
 bool Online::fetchStats(Stats& out, std::string& err) {
-    std::string version;
+    long long version = 0;
     {
         std::lock_guard<std::mutex> calls(callM_);
         if (!readStats(out, version, err)) return false;
@@ -546,43 +544,26 @@ void Online::queueStats(const Stats& delta) {
 
 bool Online::changePassword(const std::string& oldPw, const std::string& newPw, std::string& err) {
     if (newPw.size() < 8) { err = tr("Online passwords must be at least 8 characters."); return false; }
-    std::string user;
-    OnlineServer server;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        user = username_;
-        server = server_;
-    }
     std::lock_guard<std::mutex> calls(callM_);
-    // Check the current password by logging in with it.
-    Reply check;
-    if (call("POST", "/v2/account/authenticate/email?create=false&username=" + user, "{\"password\":" + jsonQuote(oldPw) + "}",
-             false, check, err) != OK) {
-        if (check.status == 401) err = tr("Current password is wrong.");
+    int status = 0;
+    if (!passwordOk(oldPw, status, err)) {
+        if (status == 400) err = tr("Current password is wrong.");
         return false;
     }
-    // Linking the account's own email again with a new password changes the password.
     Reply r;
-    return call("POST", "/v2/account/link/email", "{\"email\":" + jsonQuote(user + kEmailDomain) + ",\"password\":" + jsonQuote(newPw) + "}",
-                true, r, err) == OK;
+    if (call("PUT", "/auth/v1/user", "{\"password\":" + jsonQuote(newPw) + "}", true, r, err) == OK) return true;
+    if (r.code() == "same_password") err = tr("That is the password you have now.");
+    return false;
 }
 
 bool Online::remove(const std::string& password, std::string& err) {
-    std::string user;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        user = username_;
-    }
     {
         std::lock_guard<std::mutex> calls(callM_);
-        Reply check;
-        if (call("POST", "/v2/account/authenticate/email?create=false&username=" + user, "{\"password\":" + jsonQuote(password) + "}",
-                 false, check, err) != OK) {
-            if (check.status == 401) err = tr("Wrong password.");
+        Reply r;
+        if (rpc("ms_delete_account", "{\"p_password\":" + jsonQuote(password) + "}", r, err) != OK) {
+            if (r.message() == "Wrong password.") err = tr("Wrong password.");
             return false;
         }
-        Reply r;
-        if (call("DELETE", "/v2/account", "", true, r, err) != OK) return false;
     }
     {
         std::lock_guard<std::mutex> g(m_);
@@ -598,43 +579,33 @@ bool Online::report(const std::string& target, const std::string& reason, const 
     std::string lines = "[";
     for (auto& l : chat) lines += (lines.size() > 1 ? "," : "") + jsonQuote(l);
     lines += "]";
-    std::string value = "{\"target\":" + jsonQuote(target) + ",\"reason\":" + jsonQuote(reason) + ",\"chat\":" + lines + "}";
-    static unsigned counter = 0;
-    std::string key = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) +
-                      "-" + std::to_string(++counter);
-    // permission_read 0: only the server (its admins) can read it; 1: the reporter can still change it
-    std::string body = "{\"objects\":[{\"collection\":\"reports\",\"key\":" + jsonQuote(key) + ",\"value\":" + jsonQuote(value) +
-                       ",\"permission_read\":0,\"permission_write\":1}]}";
     std::lock_guard<std::mutex> calls(callM_);
     Reply r;
-    return call("PUT", "/v2/storage", body, true, r, err) == OK;
+    return rpc("ms_report", "{\"p_target\":" + jsonQuote(target) + ",\"p_reason\":" + jsonQuote(reason) + ",\"p_chat\":" + lines + "}", r,
+               err) == OK;
 }
 
-Online::Result Online::rpc(const std::string& id, const std::string& payload, std::string& out, std::string& err) {
-    Reply r;
-    Result res = call("POST", "/v2/rpc/" + id, jsonQuote(payload), true, r, err);
-    if (res == OK) out = r.json["payload"].text();
-    return res;
+void Online::takeLinks(const Reply& account, std::string& main, std::vector<std::string>& alts, Stats* wallet) {
+    main = account.json["main"].text();
+    alts.clear();
+    for (auto& a : account.json["alts"].arr) alts.push_back(a.text());
+    if (wallet && !main.empty()) *wallet = statsFrom(account.json["wallet"]);
+    std::lock_guard<std::mutex> g(m_);
+    main_ = main;
 }
 
 bool Online::readLinks(std::string& main, std::vector<std::string>& alts, Stats* wallet, std::string& err) {
-    std::string out;
+    Reply r;
     main.clear(), alts.clear();
-    if (rpc("links", "{}", out, err) != OK) return false;
-    Json j;
-    Json::parse(out, j);
-    main = j["main"].text();
-    for (auto& a : j["alts"].arr) alts.push_back(a.text());
-    if (wallet && !main.empty()) *wallet = statsFrom(j["wallet"]);
-    std::lock_guard<std::mutex> g(m_);
-    main_ = main;
+    if (rpc("ms_account", "{}", r, err) != OK) return false;
+    takeLinks(r, main, alts, wallet);
     return true;
 }
 
 bool Online::linkMain(const std::string& main, const std::string& password, std::string& err) {
     std::lock_guard<std::mutex> calls(callM_);
-    std::string out;
-    if (rpc("link_main", "{\"main\":" + jsonQuote(main) + ",\"password\":" + jsonQuote(password) + "}", out, err) != OK) return false;
+    Reply r;
+    if (rpc("ms_link_main", "{\"p_main\":" + jsonQuote(main) + ",\"p_password\":" + jsonQuote(password) + "}", r, err) != OK) return false;
     std::string m;
     std::vector<std::string> alts;
     readLinks(m, alts, nullptr, err);
@@ -643,8 +614,8 @@ bool Online::linkMain(const std::string& main, const std::string& password, std:
 
 bool Online::unlink(const std::string& alt, std::string& err) {
     std::lock_guard<std::mutex> calls(callM_);
-    std::string out;
-    if (rpc("unlink", alt.empty() ? std::string("{}") : "{\"alt\":" + jsonQuote(alt) + "}", out, err) != OK) return false;
+    Reply r;
+    if (rpc("ms_unlink", "{\"p_alt\":" + jsonQuote(alt) + "}", r, err) != OK) return false;
     std::string m;
     std::vector<std::string> alts;
     readLinks(m, alts, nullptr, err);
@@ -663,14 +634,11 @@ std::string Online::mainAccount() const {
 
 bool Online::sendCrashReport(const std::string& json, std::string& err) {
     if (!loggedIn()) return false;
-    static unsigned counter = 0;
-    std::string key = std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) +
-                      "-" + std::to_string(++counter);
-    std::string body = "{\"objects\":[{\"collection\":\"crash_reports\",\"key\":" + jsonQuote(key) + ",\"value\":" + jsonQuote(json) +
-                       ",\"permission_read\":0,\"permission_write\":1}]}";
+    Json check;
+    if (!Json::parse(json, check) || check.type != Json::Object) return false;
     std::lock_guard<std::mutex> calls(callM_);
     Reply r;
-    return call("PUT", "/v2/storage", body, true, r, err) == OK;
+    return rpc("ms_crash_report", "{\"p_report\":" + json + "}", r, err) == OK;
 }
 
 // ---------------------------------------------------------------------------

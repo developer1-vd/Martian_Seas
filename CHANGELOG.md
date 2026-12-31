@@ -3,9 +3,18 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
+## Unreleased
+
+- **Online accounts move to Supabase.** The account server is now a Supabase project (its free plan is enough) instead of a self-hosted Nakama server: `server/supabase/schema.sql` sets it up in the project's SQL editor, with the same checks on every save as before (earning allowances, the server's daily reward, paying for every item, no spending what you don't have), linked alts, reports and crash reports. Players can't write to the tables at all; every change goes through a checked database function. Nakama, its Lua modules and the Caddy HTTPS setup are gone.
+- Settings -> Online server asks for the project's URL and its publishable key, and separately for the machine running the official match servers (which used to have to be the Nakama machine). An online server set in an older version is turned off, since its accounts can't be reached; its address is kept for the match servers.
+- Text boxes take Ctrl+V (Cmd+V on a Mac) to paste.
+- `server/supabase/tests/run.sh` tests the accounts end to end with the game's own client code against Supabase's login service and database API in Docker.
+- The website and 404 page restyled to match the new home screen: Anton headlines, Fira Sans Extra Condensed text (served as small web fonts), bone, rust and black, hard edges and numbered sections ruled like the menu columns. The 404 page has the in-game hazard stripes.
+
+**For server hosts.** Make a Supabase project and follow "Online accounts" in README.md (run schema.sql and prices.sql, turn off Confirm email). Accounts on an old Nakama server don't move over by themselves: players can export them to a file first (Account -> Export to a file) and add the stats to a new online account. `docker compose up -d` in `server/` now starts only the match servers.
+
 ## v1.2.0
 
-- The website and 404 page restyled to match the new home screen: Anton headlines, Fira Sans Extra Condensed text (served as small web fonts), bone, rust and black, hard edges and numbered sections ruled like the menu columns. The 404 page has the in-game hazard stripes.
 - A tamper check: the game's code is fingerprinted at every build, and only versions the owner signed (Ed25519) run normally. A changed copy (the BLACKHOLE switch doesn't count) shows a HACKED COPY screen; only the owner, or an online developer, tester or admin account, can turn on dev mode, and even then it plays bot matches only, with nothing saved. GitHub Actions signs each push with the owner's key. See cpp/protected/README.md.
 - A new home screen: a poster-style MARTIAN SEAS in Anton, and the menu as four columns of big condensed words (Fira Sans Extra Condensed) with a hard-edged bar that slides to your pick; left and right change column. Bone white, rust and black instead of glass panels. Russian falls back to Fira, which has Cyrillic.
 - A new website and 404 page: a golden-hour Mars hero, glass panels in the game's gold and blue, a section for each new feature with pictures straight out of the game, a gallery, download cards, and keyboard and controller tables. The 404 page is a frosted "Signal lost" card with a radar sweep, a drifting astronaut, and Enter/H/Esc shortcuts.
