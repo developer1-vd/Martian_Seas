@@ -150,7 +150,8 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
     vec2 gA, gB;
     vec4 sA = hGrad(surfMap, R_, uA, aX, aY, gA), sB = hGrad(surfMap, R_, uB, bX, bY, gB);
     vec3 cA = textureGrad(texture0, uA, aX, aY).rgb, cB = textureGrad(texture0, uB, bX, bY).rgb;
-    float w = smoothstep(0.3, 0.7, mid.a + (sB.r - sA.r) * 0.35);
+    // narrow, height-led seams: each spot shows one crisp copy (a wide mix would wash out the contrast)
+    float w = smoothstep(0.46, 0.54, mid.a + (sB.r - sA.r) * 0.3);
     vec3 col = mix(cA, cB, w);
     vec4 sf = mix(sA, sB, w);
     float h = sf.r;
@@ -163,16 +164,16 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
     if (near > 0.0) {                                               // fine grain under your feet
         vec2 gG;
         vec4 g = hGrad(noiseMap, G_, p / 2.0, px / 2.0, py / 2.0, gG);
-        dh += gG * 0.005 * near;
-        col *= mix(1.0, 0.9 + 0.2 * g.b, near);
+        dh += gG * 0.008 * near;
+        col *= mix(1.0, 0.84 + 0.32 * g.b, near);
     }
     if (layers.x > 0.0) {                                           // gravel, the stones poking out first
-        float mask = layers.x * smoothstep(0.42, 0.68, big.a) * (0.6 + 0.4 * ng.y);
+        float mask = layers.x * smoothstep(0.4, 0.6, big.a) * (0.6 + 0.4 * ng.y);
         vec2 gG;
-        vec4 L = hGrad(layerMap, R_, p / 1.5, px / 1.5, py / 1.5, gG);
+        vec4 L = hGrad(layerMap, R_, p / 3.0, px / 3.0, py / 3.0, gG);
         float wG = clamp((mask - (1.0 - L.r) * 0.6) * 5.0, 0.0, 1.0);
         col = mix(col, gravelCol * (0.6 + 0.8 * L.g), wG);
-        dh = mix(dh, gG * 0.02, wG); rough = mix(rough, 0.78, wG); cav = mix(cav, 0.6 + 0.4 * L.r, wG);
+        dh = mix(dh, gG * 0.04, wG); rough = mix(rough, 0.78, wG); cav = mix(cav, 0.6 + 0.4 * L.r, wG);
         h = mix(h, L.r, wG);
     }
     if (layers.y > 0.0) {                                           // bedrock: steep ground and the heights
