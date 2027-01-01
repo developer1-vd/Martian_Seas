@@ -49,6 +49,11 @@ says so when you try to join.
   drawing the scene at twice the width and height, so the game draws a half
   to a quarter as many pixels for the same smoothness. Turning and moving
   the view adds a short motion blur; the gun in your hands stays sharp.
+- **Characters (looks only).** Each foot finds the ground under it, so
+  people stand properly on slopes, bumps and step edges; stopping finishes
+  the step instead of sliding the feet together; suits shade like cloth, with
+  soft light round the folds and a velvety sheen at the edges; and the gun in
+  your hands lags a touch behind when you turn, then catches up.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
