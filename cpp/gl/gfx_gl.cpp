@@ -1566,6 +1566,21 @@ void Gfx::present() {
     }
     Rectangle src{0, 0, float(target.texture.width), -float(target.texture.height)};
     Rectangle dst{0, 0, float(GetScreenWidth()), float(GetScreenHeight())};
+    // Behind a menu: the finished picture goes to a texture first, to be blurred.
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    bool blurMenu = menuBlur > 0.01f && sw >= 64 && sh >= 64;
+    if (blurMenu && (menuRT_[0].texture.width != sw || menuRT_[0].texture.height != sh || !menuRT_[0].id)) {
+        for (auto& r : menuRT_) if (r.id) UnloadRenderTexture(r);
+        for (int i = 0; i < 4; ++i) {
+            menuRT_[i] = LoadRenderTexture(std::max(1, sw >> i), std::max(1, sh >> i));
+            SetTextureFilter(menuRT_[i].texture, TEXTURE_FILTER_BILINEAR);
+        }
+    }
+    // (before the post shader's textures are bound: starting a texture pass unbinds them)
+    if (blurMenu) {
+        BeginTextureMode(menuRT_[0]);
+        ClearBackground(BLACK);
+    }
     BeginShaderMode(post);
     {
         static const float ref = tune("EXPREF", -1.6f), pw = tune("EXPPOW", 0.85f);
@@ -1599,22 +1614,6 @@ void Gfx::present() {
     SetShaderValue(post, postVivid, &vv, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postDust, &dust_, SHADER_UNIFORM_FLOAT);
     SetShaderValueMatrix(post, postCamRot, camRot_);
-    // Behind a menu: the finished picture goes to a texture first, to be blurred.
-    int sw = GetScreenWidth(), sh = GetScreenHeight();
-    bool blurMenu = menuBlur > 0.01f && sw >= 64 && sh >= 64;
-    if (blurMenu && (menuRT_[0].texture.width != sw || menuRT_[0].texture.height != sh || !menuRT_[0].id)) {
-        for (auto& r : menuRT_) if (r.id) UnloadRenderTexture(r);
-        for (int i = 0; i < 4; ++i) {
-            menuRT_[i] = LoadRenderTexture(std::max(1, sw >> i), std::max(1, sh >> i));
-            SetTextureFilter(menuRT_[i].texture, TEXTURE_FILTER_BILINEAR);
-        }
-    }
-    if (blurMenu) {
-        EndShaderMode();
-        BeginTextureMode(menuRT_[0]);
-        ClearBackground(BLACK);
-        BeginShaderMode(post);
-    }
     DrawTexturePro(scene, src, dst, {0, 0}, 0, WHITE);
     sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
     skyLutReady_ = false;          // nor the physically based sky without updateSky
