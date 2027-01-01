@@ -1104,7 +1104,7 @@ void Gfx::present() {
     Rectangle dst{0, 0, float(GetScreenWidth()), float(GetScreenHeight())};
     BeginShaderMode(post);
     {
-        static const float ref = tune("EXPREF", -1.6f), pw = tune("EXPPOW", 0.6f);
+        static const float ref = tune("EXPREF", -1.6f), pw = tune("EXPPOW", 0.85f);
         float on = meter ? 1.0f : 0.0f;
         SetShaderValue(post, postAutoOn, &on, SHADER_UNIFORM_FLOAT);
         SetShaderValue(post, postExpRef, &ref, SHADER_UNIFORM_FLOAT);

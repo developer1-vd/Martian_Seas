@@ -447,7 +447,7 @@ Atmosphere marsAtmosphere() {
     A.mieScatter = {0.046f, 0.024f, 0.022f};
     A.mieAbsorb = {0.008f, 0.024f, 0.028f};
     A.mieH = 11;
-    A.mieG = {0.5f, 0.6f, 0.94f};
+    A.mieG = {0.6f, 0.68f, 0.9f};
     A.multi = 0.35f;
     A.intensity = 9;
     A.ground = {0.32f, 0.13f, 0.06f};
