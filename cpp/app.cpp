@@ -2772,6 +2772,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     Hud hud;
     Look look;
     look.yaw = w.players[0].a;
+    startLook(look);
     bool captured = true;
     DisableCursor();
     Next result = Next::Menu;
