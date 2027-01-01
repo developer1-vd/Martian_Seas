@@ -611,7 +611,7 @@ void main() {
 // Final picture: bloom, exposure, ACES filmic curve, gentle grade, vignette, dither.
 const char* kPostFS = R"(#version 330
 in vec2 uv; uniform sampler2D texture0; uniform sampler2D bloomTex; uniform sampler2D depthTex;
-uniform float bloomStrength; uniform float exposure; uniform float time; uniform float vivid;
+uniform float bloomStrength; uniform float exposure; uniform float time; uniform float vivid; uniform float expMax;
 uniform vec2 sunUV; uniform float sunOn; uniform vec3 rayColor;   // light shafts
 uniform float aoOn; uniform vec2 nearFar; uniform vec2 tanHalf; uniform float aspect;
 uniform float cine; uniform mat4 camRot; uniform vec3 sunDirW; uniform vec3 sunColW; uniform vec3 fogColW; uniform float dustAmt;
@@ -761,7 +761,7 @@ void main() {
         c += st * vec3(0.6, 0.78, 1.0) * bloomStrength * 0.35;
     }
     float ex = exposure;
-    if (autoOn > 0.5) ex *= clamp(exp((expRef - texture(adaptTex, vec2(0.5)).r) * expPow), 0.4, 3.5);  // the eye adjusting
+    if (autoOn > 0.5) ex *= clamp(exp((expRef - texture(adaptTex, vec2(0.5)).r) * expPow), 0.4, expMax);  // the eye adjusting (night stays dark)
     c = aces(c * ex);
     c = pow(c, vec3(1.0 / 2.2));
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -1390,6 +1390,9 @@ void Gfx::present() {
         SetShaderValue(post, postAutoOn, &on, SHADER_UNIFORM_FLOAT);
         SetShaderValue(post, postExpRef, &ref, SHADER_UNIFORM_FLOAT);
         SetShaderValue(post, postExpPow, &pw, SHADER_UNIFORM_FLOAT);
+        static int maxLoc = GetShaderLocation(post, "expMax");
+        float mx = 3.5f + (1.3f - 3.5f) * night_;
+        SetShaderValue(post, maxLoc, &mx, SHADER_UNIFORM_FLOAT);
         SetShaderValueTexture(post, postAdapt, adaptRT[adaptIdx_].id ? adaptRT[adaptIdx_].texture : white);
     }
     float bs = (postFx && bloomLevels > 0) ? 0.075f : 0.0f, t = float(GetTime());
@@ -1441,6 +1444,7 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
             set1(sh, skyLocs_[k][2], L.legacySky);
         }
         set1(lit, litSkyNight, L.night);
+        night_ = L.space ? 0.0f : L.night;
         if (cloudLocs_[0] == -2) {
             cloudLocs_[0] = GetShaderLocation(lit, "cloudK"); cloudLocs_[1] = GetShaderLocation(lit, "cloudT");
             cloudLocs_[2] = GetShaderLocation(sky, "cloudK"); cloudLocs_[3] = GetShaderLocation(sky, "cloudT");

@@ -199,6 +199,7 @@ private:
     std::vector<int> matLocs_;
     float curMat_[3] = {-1, -1, -1};
     int cloudLocs_[4] = {-2, -2, -2, -2};
+    float night_ = 0;  // for the exposure: night stays dark
     bool groundNext_ = false;
     // Auto exposure: the frame's brightness measured small, then eased toward (ping-pong 1x1 targets).
     Shader lumSh{}, adaptSh{};
