@@ -229,7 +229,7 @@ void main() {
     if (terrain > 0.5) {
         vec2 dh;
         tex.rgb = groundMaterial(n, camDist, matRough, cav, dh);
-        n = bumpN(n, dh);
+        n = bumpN(n, dh * 0.5);
     } else if (surfOn > 0.5) {
         vec2 dh, ux = dFdx(fragUV), uy = dFdy(fragUV);
         vec4 sf = hGrad(surfMap, vec4(1.0, 0.0, 0.0, 0.0), fragUV, ux, uy, dh);
