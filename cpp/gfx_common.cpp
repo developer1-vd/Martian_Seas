@@ -61,8 +61,9 @@ Color iceFn(float u, float v) {
     float n = tileNoise(u * 4, v * 4, 4, 5), d = tileNoise(u * 24, v * 24, 24, 3), f = tileNoise(u * 64, v * 64, 64, 2);
     float layers = 0.5f + 0.5f * std::sin((v + tileNoise(u * 3, v * 3, 3, 3) * 0.4f) * 2 * PI * 6);
     float dust = std::clamp((n - 0.52f) * 3.0f, 0.0f, 1.0f) * 0.55f + layers * 0.08f;
-    float k = 0.9f + d * 0.08f + f * 0.05f;
-    float r = 232 * k, g = 236 * k, b = 246 * k;
+    // Snow a shade below pure white, so sunlit slopes keep their texture instead of clipping.
+    float k = 0.84f + d * 0.1f + f * 0.06f;
+    float r = 212 * k, g = 220 * k, b = 236 * k;
     r += (196 * k - r) * dust; g += (140 * k - g) * dust; b += (112 * k - b) * dust;
     return rgba(int(std::min(255.f, r)), int(std::min(255.f, g)), int(std::min(255.f, b)));
 }
