@@ -49,12 +49,29 @@ Image makeImage(int w, int h, Color (*fn)(float u, float v)) {
     return img;
 }
 
+// A material's surface, packed: height, roughness, metalness, crevice shade (1 open .. 0 deep).
+Color surf(float h, float rough, float metal, float cavity) {
+    auto b = [](float x) { return int(std::clamp(x, 0.0f, 1.0f) * 255 + 0.5f); };
+    return rgba(b(h), b(rough), b(metal), b(cavity));
+}
+float sandFields(float u, float v, float& ripple, float& pebble, float& d) {
+    float n = tileNoise(u * 8, v * 8, 8, 5);
+    d = tileNoise(u * 32, v * 32, 32, 3);
+    ripple = 0.5f + 0.5f * std::sin((u + tileNoise(u * 4, v * 4, 4, 2) * 0.3f) * 2 * PI * 14);
+    pebble = std::clamp((tileNoise(u * 64, v * 64, 64, 1) - 0.82f) * 12.0f, 0.0f, 1.0f);
+    return n;
+}
 Color sandFn(float u, float v) {
-    float n = tileNoise(u * 8, v * 8, 8, 5), d = tileNoise(u * 32, v * 32, 32, 3);
-    float ripple = 0.5f + 0.5f * std::sin((u + tileNoise(u * 4, v * 4, 4, 2) * 0.3f) * 2 * PI * 14);
+    float ripple, pebble, d, n = sandFields(u, v, ripple, pebble, d);
     float k = 0.72f + n * 0.4f + d * 0.12f + ripple * 0.05f;
-    if (tileNoise(u * 64, v * 64, 64, 1) > 0.86f) k *= 0.72f;  // pebbles
+    k *= 1 - 0.28f * pebble;  // pebbles
     return rgba(int(std::min(255.f, 172 * k)), int(std::min(255.f, 92 * k)), int(std::min(255.f, 56 * k)));
+}
+// Wind ripples and raised pebbles; the ripple crests a little smoother.
+Color sandSurfFn(float u, float v) {
+    float ripple, pebble, d, n = sandFields(u, v, ripple, pebble, d);
+    float h = 0.2f + ripple * 0.34f + n * 0.22f + d * 0.1f + pebble * 0.32f;
+    return surf(h, 0.86f + 0.1f * (1 - ripple) - 0.12f * pebble, 0, 0.82f + 0.18f * std::min(1.0f, h * 1.4f));
 }
 // Polar ice: bright frost, patches of wind-blown red dust and faint layering.
 Color iceFn(float u, float v) {
@@ -67,6 +84,14 @@ Color iceFn(float u, float v) {
     r += (196 * k - r) * dust; g += (140 * k - g) * dust; b += (112 * k - b) * dust;
     return rgba(int(std::min(255.f, r)), int(std::min(255.f, g)), int(std::min(255.f, b)));
 }
+// Glassy where clean, rough where the dust lies; wind-cut layers in the height.
+Color iceSurfFn(float u, float v) {
+    float n = tileNoise(u * 4, v * 4, 4, 5), d = tileNoise(u * 24, v * 24, 24, 3), f = tileNoise(u * 64, v * 64, 64, 2);
+    float layers = 0.5f + 0.5f * std::sin((v + tileNoise(u * 3, v * 3, 3, 3) * 0.4f) * 2 * PI * 6);
+    float dust = std::clamp((n - 0.52f) * 3.0f, 0.0f, 1.0f);
+    float h = 0.3f + layers * 0.25f + d * 0.25f + f * 0.12f - dust * 0.1f;
+    return surf(h, 0.16f + 0.2f * f + 0.55f * dust, 0, 0.9f + 0.1f * d);
+}
 // The sand pattern recoloured for another world.
 Color gAlienDark{60, 60, 60, 255}, gAlienLight{200, 200, 200, 255};
 Color alienFn(float u, float v) {
@@ -74,6 +99,60 @@ Color alienFn(float u, float v) {
     float k = std::clamp((c.r - 95) / 110.0f, 0.0f, 1.25f);
     auto mix = [&](unsigned char a, unsigned char b) { return int(std::clamp(a + (b - a) * k, 0.0f, 255.0f)); };
     return rgba(mix(gAlienDark.r, gAlienLight.r), mix(gAlienDark.g, gAlienLight.g), mix(gAlienDark.b, gAlienLight.b));
+}
+Color rockSurfFn(float u, float v) {
+    float n = tileNoise(u * 6, v * 6, 6, 6), c = tileNoise(u * 20, v * 20, 20, 2), g = tileNoise(u * 48, v * 48, 48, 2);
+    float crack = std::clamp((c - 0.74f) * 8.0f, 0.0f, 1.0f);
+    float h = 0.25f + n * 0.5f + g * 0.15f - crack * 0.3f;
+    return surf(h, 0.72f + 0.2f * g, 0, 1 - 0.55f * crack);
+}
+Color cliffSurfFn(float u, float v) {
+    float strata = 0.5f + 0.5f * std::sin(v * 2 * PI * 7 + tileNoise(u * 4, v * 4, 4, 3) * 4);
+    float n = tileNoise(u * 10, v * 10, 10, 4), g = tileNoise(u * 40, v * 40, 40, 2);
+    // ledges: each stratum steps out sharply at its top
+    float ledge = std::pow(strata, 3.0f);
+    float h = 0.15f + ledge * 0.45f + n * 0.3f + g * 0.1f;
+    return surf(h, 0.8f + 0.15f * g, 0, 0.55f + 0.45f * std::min(1.0f, strata * 1.6f));
+}
+Color metalSurfFn(float u, float v) {
+    float g = tileNoise(u * 16, v * 16, 16, 2), s = tileNoise(u * 96, v * 24, 96, 3);
+    float pu = std::fmod(u * 4, 1.0f), pv = std::fmod(v * 2, 1.0f);
+    // brushed panels, slightly domed, with scuffs and grime that roughen them
+    float dome = 1 - 4 * ((pu - 0.5f) * (pu - 0.5f) + (pv - 0.5f) * (pv - 0.5f)) * 0.5f;
+    float h = 0.55f + 0.1f * dome + 0.04f * s, rough = 0.3f + 0.18f * g + 0.12f * s, metal = 0.92f, cav = 1;
+    if (v > 0.12f && v < 0.17f) rough = 0.5f, metal = 0.0f, h += 0.02f;  // painted stripe
+    if (pu < 0.02f || pv < 0.02f) h = 0.1f, rough = 0.75f, metal = 0.4f, cav = 0.35f;  // panel seams
+    float rv = std::hypot((pu - 0.06f) / 0.012f, (pv - 0.08f) / 0.025f);
+    if (rv < 1) h = 0.75f + 0.2f * std::sqrt(1 - rv * rv), rough = 0.25f;  // rivets
+    return surf(h, rough, metal, cav);
+}
+// Ground layers: gravel (R height, G shade) and bedrock strata (B height, A shade).
+Color groundLayersFn(float u, float v) {
+    // gravel: cells with a stone in each, of varied size and colour
+    float gx = u * 48, gy = v * 48, best = 9, second = 9, shade = 0.5f;
+    int ix = int(std::floor(gx)), iy = int(std::floor(gy));
+    for (int oy = -1; oy <= 1; ++oy)
+        for (int ox = -1; ox <= 1; ++ox) {
+            int cx = ix + ox, cy = iy + oy, wx = ((cx % 48) + 48) % 48, wy = ((cy % 48) + 48) % 48;
+            float px = cx + 0.2f + 0.6f * hash2(wx, wy), py = cy + 0.2f + 0.6f * hash2(wy + 91, wx + 17);
+            float d = std::hypot(gx - px, gy - py) / (0.55f + 0.4f * hash2(wx + 5, wy + 3));
+            if (d < best) second = best, best = d, shade = hash2(wx + 33, wy + 71);
+            else if (d < second) second = d;
+        }
+    float stone = std::clamp(1 - best, 0.0f, 1.0f);
+    float gh = std::sqrt(stone) * 0.9f + 0.05f * tileNoise(u * 96, v * 96, 96, 2);
+    float gs = stone > 0.02f ? 0.55f + 0.45f * shade : 0.35f;
+    // bedrock: layered, cracked, weathered
+    float strata = 0.5f + 0.5f * std::sin(v * 2 * PI * 9 + tileNoise(u * 4, v * 4, 4, 3) * 5);
+    float c = tileNoise(u * 16, v * 16, 16, 3), crack = std::clamp((std::fabs(c - 0.5f) < 0.03f ? 1.0f : 0.0f), 0.0f, 1.0f);
+    float bh = 0.2f + 0.45f * std::pow(strata, 2.5f) + 0.3f * tileNoise(u * 12, v * 12, 12, 4) - 0.25f * crack;
+    float bs = 0.65f + 0.25f * strata + 0.1f * c - 0.3f * crack;
+    return surf(gh, gs, bh, bs);
+}
+// Noise for the ground: large soft patches, fine grain height and shade, a second patch field.
+Color groundNoiseFn(float u, float v) {
+    return surf(tileNoise(u * 4, v * 4, 4, 5), tileNoise(u * 64, v * 64, 64, 3), tileNoise(u * 64 + 17, v * 64 + 9, 64, 2),
+                tileNoise(u * 6 + 3.3f, v * 6 + 8.1f, 6, 4));
 }
 Color rockFn(float u, float v) {
     float n = tileNoise(u * 6, v * 6, 6, 6), c = tileNoise(u * 20, v * 20, 20, 2);
@@ -364,6 +443,13 @@ void Gfx::loadCommon() {
     ice = finishTexture(makeImage(1024, 1024, iceFn), true);
     cliff = finishTexture(makeImage(1024, 1024, cliffFn), true);
     metal = finishTexture(makeImage(1024, 1024, metalFn), true);
+    sandSurf = finishTexture(makeImage(2048, 2048, sandSurfFn), true);
+    iceSurf = finishTexture(makeImage(1024, 1024, iceSurfFn), true);
+    rockSurf = finishTexture(makeImage(1024, 1024, rockSurfFn), true);
+    cliffSurf = finishTexture(makeImage(1024, 1024, cliffSurfFn), true);
+    metalSurf = finishTexture(makeImage(1024, 1024, metalSurfFn), true);
+    groundLayers = finishTexture(makeImage(1024, 1024, groundLayersFn), true);
+    groundNoise = finishTexture(makeImage(512, 512, groundNoiseFn), true);
     glass = finishTexture(makeImage(512, 512, glassFn), true);
     glow = finishTexture(makeImage(256, 256, glowFn), false);
     white = finishTexture(GenImageColor(4, 4, WHITE), true);
@@ -398,9 +484,21 @@ void Gfx::loadCommon() {
     }
 }
 
+Texture2D Gfx::surfFor(Texture2D tex) const {
+    if (tex.id == 0) return Texture2D{};
+    if (tex.id == sand.id || (alien.id && tex.id == alien.id)) return sandSurf;
+    if (tex.id == ice.id) return iceSurf;
+    if (tex.id == rock.id) return rockSurf;
+    if (tex.id == cliff.id) return cliffSurf;
+    if (tex.id == metal.id) return metalSurf;
+    return Texture2D{};
+}
+
 void Gfx::unloadCommon() {
     if (alien.id) UnloadTexture(alien);
-    for (Texture2D* t : {&mars, &nebula, &sand, &ice, &rock, &cliff, &metal, &glass, &glow, &white}) UnloadTexture(*t);
+    for (Texture2D* t : {&mars, &nebula, &sand, &ice, &rock, &cliff, &metal, &glass, &glow, &white, &sandSurf, &iceSurf, &rockSurf,
+                         &cliffSurf, &metalSurf, &groundLayers, &groundNoise})
+        UnloadTexture(*t);
     for (Mesh* m : {&cube, &cubeSoft, &limb, &sharpCube, &cylinder, &sphere, &sphereLow, &capsule, &torus, &bell}) UnloadMesh(*m);
     for (Font* f : {&font, &bold, &display, &cond, &condBold}) UnloadFont(*f);
 }

@@ -276,6 +276,12 @@ WorldLook worldLook(const Globe& g, bool ice) {
     L.iceGround = ice;
     if (g.mars()) {
         L.atmo = marsAtmosphere();
+        if (ice) {  // the polar cap: ice over dark rock, red dust drifted into the hollows
+            L.gravelCol = {0.26f, 0.2f, 0.18f};
+            L.bedrockCol = {0.46f, 0.36f, 0.32f};
+            L.dustCol = {0.7f, 0.46f, 0.32f};
+            L.layers = {0.5f, 1.0f, 0.5f, 0.0f};
+        }
         return L;
     }
     auto c = [](int r, int gg, int b, int a = 255) { return Color{(unsigned char)r, (unsigned char)gg, (unsigned char)b, (unsigned char)a}; };
@@ -335,6 +341,25 @@ WorldLook worldLook(const Globe& g, bool ice) {
                                std::pow(L.groundLight.b / 255.0f, 2.2f) * 0.6f});
             break;
         }
+    }
+    // The ground's layers, from the world's own colours.
+    auto v = [](Color k, float s) { return Vector3{k.r / 255.0f * s, k.g / 255.0f * s, k.b / 255.0f * s}; };
+    Color rk = L.rockTint;
+    L.gravelCol = v(L.groundDark, 1.25f);
+    L.bedrockCol = {rk.r / 255.0f * 0.5f, rk.g / 255.0f * 0.5f, rk.b / 255.0f * 0.5f};
+    L.dustCol = v(L.groundLight, 1.0f);
+    L.layers = {0.6f, 1.0f, 0.6f, 0.4f};
+    switch (g.style) {
+        case GLOBE_MOON: L.layers = {0.8f, 0.8f, 0.7f, 0.0f}; break;
+        case STYLE_ICE:  // snow drifting into the hollows of the ice
+            L.gravelCol = {0.22f, 0.24f, 0.28f}; L.bedrockCol = {0.42f, 0.46f, 0.52f}; L.dustCol = {0.9f, 0.92f, 0.95f};
+            L.layers = {0.4f, 1.0f, 0.7f, 0.0f};
+            break;
+        case STYLE_LAVA:  // basalt and ash
+            L.gravelCol = {0.12f, 0.1f, 0.1f}; L.dustCol = {0.32f, 0.29f, 0.28f};
+            L.layers = {0.9f, 1.0f, 0.6f, 0.0f};
+            break;
+        default: break;
     }
     return L;
 }
@@ -649,6 +674,8 @@ void SurfaceView::setLight(const World& w) {
     light.space = false;
     light.night = 1 - day;
     light.atmo = look.atmo;
+    light.gravelCol = look.gravelCol; light.bedrockCol = look.bedrockCol; light.dustCol = look.dustCol; light.frostCol = look.frostCol;
+    light.layers = look.layers; light.frostAbove = look.frostAbove;
     light.legacySky = 0;
     light.skySun = Vector3Negate(toSun);
     // At night the light comes softly from high up (Phobos, stars and the Milky Way).
@@ -1232,7 +1259,7 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
 
 void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time, bool shadow) {
     if (!shadow)
-        for (auto& g : ground_) gfx.drawTextured(g, MatrixIdentity(), look.alienGround ? gfx.alien : look.iceGround ? gfx.ice : gfx.sand);
+        for (auto& g : ground_) gfx.drawGround(g, look.alienGround ? gfx.alien : look.iceGround ? gfx.ice : gfx.sand);
     Color rt = look.rockTint;
     Color border{(unsigned char)(rt.r * 220 / 255), (unsigned char)(rt.g * 205 / 255), (unsigned char)(rt.b * 200 / 255), 255};
     for (int c : {METAL, CLIFF, BORDER})

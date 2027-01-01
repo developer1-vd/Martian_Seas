@@ -22,6 +22,10 @@ struct WorldLook {
     bool iceGround = false;
     Color groundDark{}, groundLight{};
     Color rockTint{255, 255, 255, 255};
+    // the ground's layers over its base texture (see SceneLight)
+    Vector3 gravelCol{0.3f, 0.19f, 0.15f}, bedrockCol{0.56f, 0.32f, 0.2f}, dustCol{0.8f, 0.53f, 0.35f}, frostCol{0.86f, 0.88f, 0.92f};
+    Vector4 layers{0.75f, 1.0f, 0.8f, 0.6f};
+    float frostAbove = 18;
     Vector3 dayTop{0.52f, 0.38f, 0.29f}, dayHorizon{0.86f, 0.67f, 0.5f};
     Vector3 lowTop{0.3f, 0.22f, 0.26f}, lowHorizon{0.85f, 0.5f, 0.32f};  // sunrise and sunset
     Vector3 dayAmbient{0.42f, 0.31f, 0.26f};

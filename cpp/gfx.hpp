@@ -50,6 +50,11 @@ struct SceneLight {
     bool space = false;
     Atmosphere atmo;          // the physically based sky (off: the old two-colour gradient)
     float legacySky = 0;      // 0..1: blend back to the gradient (the sky burning after the doomsday blast)
+    // The ground's other layers, over its base texture (sRGB colours; amounts 0..1):
+    // loose gravel, bedrock on slopes and high ground, fine dust in flat hollows, frost up high.
+    Vector3 gravelCol{0.36f, 0.2f, 0.13f}, bedrockCol{0.5f, 0.28f, 0.18f}, dustCol{0.78f, 0.5f, 0.33f}, frostCol{0.86f, 0.88f, 0.92f};
+    Vector4 layers{0, 0, 0, 0};  // gravel, bedrock, dust, frost
+    float frostAbove = 18;       // frost starts this high (m)
 };
 
 struct Gfx {
@@ -63,6 +68,12 @@ struct Gfx {
 
     // textures
     Texture2D mars{}, nebula{}, sand{}, ice{}, rock{}, metal{}, glass{}, cliff{}, glow{}, white{};
+    // Surface maps that go with them: height, roughness, metalness, crevice shade (R, G, B, A).
+    Texture2D sandSurf{}, iceSurf{}, rockSurf{}, cliffSurf{}, metalSurf{};
+    // For the ground: gravel and bedrock patterns (height, shade, height, shade) and
+    // noise (large patches, fine grain height, fine grain shade, patch mix).
+    Texture2D groundLayers{}, groundNoise{};
+    Texture2D surfFor(Texture2D tex) const;  // the surface map for a texture, or id 0
     // ground of another world: the sand pattern painted from `dark` to `light`
     Texture2D alien{};
     void makeAlienGround(Color dark, Color light);
@@ -152,6 +163,9 @@ struct Gfx {
     bool skyLutReady_ = false;
     // Ground heights for contact shading: a float texture of (size+1)^2 heights at whole units.
     void setGround(Texture2D heights, int size);
+    // The ground's heightfield chunks, with its layered material (the plain texture on Vulkan).
+    void drawGround(const Mesh& m, Texture2D tex);
+    void setMaterialMode(float surfOn, float terrain);
 
     // shared by the renderers: find the assets, load/unload textures, meshes and fonts
     bool findAssets();
@@ -178,6 +192,9 @@ private:
     RenderTexture2D skyLutRT{};
     std::vector<int> lutLocs_;
     int litNearVP = -1, litNearOn = -1, litNearTexel = -1;
+    std::vector<int> matLocs_;
+    float curMat_[2] = {-1, -1};
+    bool groundNext_ = false;
     // Auto exposure: the frame's brightness measured small, then eased toward (ping-pong 1x1 targets).
     Shader lumSh{}, adaptSh{};
     RenderTexture2D lumRT{}, adaptRT[2]{};

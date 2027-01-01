@@ -54,6 +54,12 @@ uniform mat4 lightVP; uniform float shadowOn; uniform float shadowTexel;
 uniform sampler2D shadowNear; uniform mat4 lightVPNear; uniform float shadowNearOn; uniform float shadowNearTexel;
 uniform float bump; uniform float contactAO;
 uniform sampler2D groundMap; uniform vec4 groundRect; uniform float skyNight; uniform float ambK;
+// Materials: the surface map (height, roughness, metalness, crevice shade) and, for the ground,
+// its layers (gravel, bedrock, dust, frost) and noise to break up tiling.
+uniform sampler2D surfMap; uniform sampler2D layerMap; uniform sampler2D noiseMap;
+uniform float surfOn; uniform float terrain; uniform float detailOn;
+uniform vec3 gravelCol; uniform vec3 bedrockCol; uniform vec3 dustCol; uniform vec3 frostCol;
+uniform vec4 layers; uniform float frostAbove;
 out vec4 finalColor;
 const float PI = 3.14159265;
 // The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
@@ -105,6 +111,100 @@ float sunShadow(vec3 p, vec3 n, float ndl) {
     return s;
 }
 
+// A height map's slope at uv, as height change per screen pixel (dh.x along x, dh.y along y);
+// returns the map's texel there. ch picks the height channel.
+vec4 hGrad(sampler2D m, vec4 ch, vec2 uv, vec2 dux, vec2 duy, out vec2 dh) {
+    vec2 sz = vec2(textureSize(m, 0));
+    float fp = max(length(dux * sz), length(duy * sz));
+    vec2 e = vec2(max(1.0, fp)) / sz;   // step a texel, or the pixel's footprint when far
+    vec4 c = textureGrad(m, uv, dux, duy);
+    float h = dot(c, ch);
+    float hu = dot(textureGrad(m, uv + vec2(e.x, 0.0), dux, duy), ch);
+    float hv = dot(textureGrad(m, uv + vec2(0.0, e.y), dux, duy), ch);
+    vec2 g = vec2(hu - h, hv - h) / e;
+    dh = vec2(dot(g, dux), dot(g, duy));
+    return c;
+}
+// Tilt the normal by a height's screen-space slope (no tangents needed).
+vec3 bumpN(vec3 n, vec2 dh) {
+    vec3 dpx = dFdx(fragPos), dpy = dFdy(fragPos);
+    vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
+    float det = dot(dpx, r1);
+    if (abs(det) < 1e-12) return n;
+    vec3 g = sign(det) * (dh.x * r1 + dh.y * r2);
+    return normalize(abs(det) * n - g);
+}
+// The ground: its base texture in two differently scaled and turned copies mixed in
+// patches (no visible repeats), large colour patches, fine grain close up, then gravel,
+// bedrock on slopes and high ground, dust in flat hollows and frost on the heights.
+// Returns the sRGB colour; sets roughness, crevice shade and the height slope.
+vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec2 dh) {
+    vec2 p = fragPos.xz, px = dFdx(p), py = dFdy(p);
+    float ypx = dFdx(fragPos.y), ypy = dFdy(fragPos.y);
+    const vec4 R_ = vec4(1.0, 0.0, 0.0, 0.0), G_ = vec4(0.0, 1.0, 0.0, 0.0), B_ = vec4(0.0, 0.0, 1.0, 0.0);
+    vec4 big = textureGrad(noiseMap, p / 90.0, px / 90.0, py / 90.0);
+    vec4 mid = textureGrad(noiseMap, p / 23.0 + 0.31, px / 23.0, py / 23.0);
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    vec2 uA = p / 3.0, uB = rot * p / 4.3 + vec2(0.37, 0.71);
+    vec2 aX = px / 3.0, aY = py / 3.0, bX = rot * px / 4.3, bY = rot * py / 4.3;
+    vec2 gA, gB;
+    vec4 sA = hGrad(surfMap, R_, uA, aX, aY, gA), sB = hGrad(surfMap, R_, uB, bX, bY, gB);
+    vec3 cA = textureGrad(texture0, uA, aX, aY).rgb, cB = textureGrad(texture0, uB, bX, bY).rgb;
+    float w = smoothstep(0.3, 0.7, mid.a + (sB.r - sA.r) * 0.35);
+    vec3 col = mix(cA, cB, w);
+    vec4 sf = mix(sA, sB, w);
+    float h = sf.r;
+    dh = mix(gA, gB, w) * bump;
+    rough = sf.g; cav = sf.a;
+    col *= 0.8 + 0.4 * big.r;                                       // large lighter and darker patches
+    col = mix(col, col * vec3(1.06, 0.97, 0.9), smoothstep(0.55, 0.8, mid.r));
+    if (detailOn < 0.5) return col;
+    float near = 1.0 - smoothstep(5.0, 16.0, dist);
+    if (near > 0.0) {                                               // fine grain under your feet
+        vec2 gG;
+        vec4 g = hGrad(noiseMap, G_, p / 2.0, px / 2.0, py / 2.0, gG);
+        dh += gG * 0.005 * near;
+        col *= mix(1.0, 0.9 + 0.2 * g.b, near);
+    }
+    if (layers.x > 0.0) {                                           // gravel, the stones poking out first
+        float mask = layers.x * smoothstep(0.42, 0.68, big.a) * (0.6 + 0.4 * ng.y);
+        vec2 gG;
+        vec4 L = hGrad(layerMap, R_, p / 1.5, px / 1.5, py / 1.5, gG);
+        float wG = clamp((mask - (1.0 - L.r) * 0.6) * 5.0, 0.0, 1.0);
+        col = mix(col, gravelCol * (0.6 + 0.8 * L.g), wG);
+        dh = mix(dh, gG * 0.02, wG); rough = mix(rough, 0.78, wG); cav = mix(cav, 0.6 + 0.4 * L.r, wG);
+        h = mix(h, L.r, wG);
+    }
+    if (layers.y > 0.0) {                                           // bedrock: steep ground and the heights
+        float slope = 1.0 - ng.y;
+        float mask = layers.y * max(smoothstep(0.16, 0.38, slope), smoothstep(9.0, 24.0, fragPos.y) * smoothstep(0.45, 0.7, mid.g));
+        if (mask > 0.0) {
+            // strata follow the contours: the pattern climbs with height
+            vec2 uR = vec2(p.x / 6.0, p.y / 6.0 + fragPos.y * 0.3);
+            vec2 rX = vec2(px.x / 6.0, px.y / 6.0 + ypx * 0.3), rY = vec2(py.x / 6.0, py.y / 6.0 + ypy * 0.3);
+            vec2 gR;
+            vec4 L = hGrad(layerMap, B_, uR, rX, rY, gR);
+            float wR = clamp((mask - (1.0 - L.b) * 0.5) * 4.0, 0.0, 1.0);
+            col = mix(col, bedrockCol * (0.55 + 0.6 * L.a), wR);
+            dh = mix(dh, gR * 0.07, wR); rough = mix(rough, 0.74, wR); cav = mix(cav, 0.55 + 0.45 * L.a, wR);
+            h = mix(h, L.b, wR);
+        }
+    }
+    if (layers.z > 0.0) {                                           // soft dust settling in flat hollows
+        float mask = layers.z * smoothstep(0.9, 0.985, ng.y) * smoothstep(0.35, 0.7, mid.b);
+        float wD = clamp((mask - h * 0.8) * 3.0, 0.0, 1.0);
+        col = mix(col, dustCol * (0.92 + 0.16 * big.g), wD);
+        dh *= 1.0 - 0.85 * wD; rough = mix(rough, 0.95, wD); cav = mix(cav, 1.0, wD);
+    }
+    if (layers.w > 0.0) {                                           // frost on the heights
+        float mask = layers.w * smoothstep(frostAbove, frostAbove + 6.0, fragPos.y) * smoothstep(0.55, 0.9, ng.y) * smoothstep(0.3, 0.6, big.b);
+        float wF = clamp((mask - (1.0 - h) * 0.4) * 3.0, 0.0, 1.0);
+        col = mix(col, frostCol * (0.9 + 0.1 * h), wF);
+        dh *= 1.0 - 0.6 * wF; rough = mix(rough, 0.32, wF); cav = mix(cav, 1.0, wF);
+    }
+    return col;
+}
+
 vec3 envColor(vec3 r, vec3 L, float rough) {
     if (skyOn > 0.5 && space < 0.5) {
         vec3 e = skyL(r, rough * 6.0) + lin(sunColor) * pow(max(dot(r, L), 0.0), 300.0) * 25.0 * (1.0 - rough);
@@ -122,11 +222,23 @@ vec3 envColor(vec3 r, vec3 L, float rough) {
 
 void main() {
     vec4 tex = texture(texture0, fragUV);
-    vec4 base = tex * colDiffuse * fragColor;
-    vec3 albedo = lin(base.rgb);
     vec3 n = normalize(fragNormal);
     if (!gl_FrontFacing) n = -n;
-    if (bump > 0.0) {
+    float camDist = length(viewPos - fragPos);
+    float matRough = -1.0, matMetal = 0.0, cav = 1.0;
+    if (terrain > 0.5) {
+        vec2 dh;
+        tex.rgb = groundMaterial(n, camDist, matRough, cav, dh);
+        n = bumpN(n, dh);
+    } else if (surfOn > 0.5) {
+        vec2 dh, ux = dFdx(fragUV), uy = dFdy(fragUV);
+        vec4 sf = hGrad(surfMap, vec4(1.0, 0.0, 0.0, 0.0), fragUV, ux, uy, dh);
+        matRough = sf.g; matMetal = sf.b; cav = sf.a;
+        if (bump > 0.0) n = bumpN(n, dh * bump);
+    }
+    vec4 base = tex * colDiffuse * fragColor;
+    vec3 albedo = lin(base.rgb);
+    if (bump > 0.0 && matRough < 0.0) {
         // bump detail from the texture's brightness (screen-space derivatives, no tangents needed)
         float h = dot(tex.rgb, vec3(0.3, 0.59, 0.11)) * bump;
         vec3 dpx = dFdx(fragPos), dpy = dFdy(fragPos);
@@ -144,6 +256,11 @@ void main() {
     float gloss = clamp(specular, 0.0, 1.0);
     float rough = mix(0.92, 0.1, gloss);
     float metal = smoothstep(0.62, 0.95, specular);
+    if (matRough >= 0.0) {  // from the material's maps
+        rough = clamp(matRough, 0.06, 1.0);
+        metal = matMetal;
+        gloss = clamp((0.92 - rough) / 0.82, 0.0, 1.0);
+    }
     vec3 F0 = mix(vec3(0.04), albedo, metal);
     // GGX / Smith / Schlick
     float a = rough * rough, a2 = a * a;
@@ -171,7 +288,7 @@ void main() {
         vec3 a2 = (mix(gnd, skyN * 1.15, hemi)) * ambK + skyAmb * skyNight;
         amb = mix(a2, amb, legacySky);
     }
-    float ao = 0.78 + 0.22 * hemi;
+    float ao = (0.78 + 0.22 * hemi) * mix(1.0, cav, 0.85);
     if (contactAO > 0.5) {  // darker where things meet the ground, which follows the terrain
         float gh = groundRect.z > 0.0 ? texture(groundMap, (fragPos.xz + groundRect.xy) * groundRect.z).r * groundRect.w : 0.0;
         ao *= mix(0.5, 1.0, smoothstep(0.0, 0.6, fragPos.y - gh));
@@ -187,7 +304,7 @@ void main() {
 
     col = mix(col, albedo * (1.0 + 3.5 * emissive), emissive);
     // height fog, glowing toward the sun
-    float dist = length(viewPos - fragPos);
+    float dist = camDist;
     float hAvg = max(0.5 * (fragPos.y + viewPos.y), 0.0);
     float f = 1.0 - exp(-dist * fogDensity * exp(-hAvg * 0.035));
     vec3 fogC = lin(fogColor) * 1.15 + lin(sunColor) * pow(max(dot(-V, L), 0.0), 8.0) * 0.6;
@@ -803,6 +920,11 @@ bool Gfx::init() {
     litNearVP = GetShaderLocation(lit, "lightVPNear"); litNearOn = GetShaderLocation(lit, "shadowNearOn");
     litNearTexel = GetShaderLocation(lit, "shadowNearTexel");
     lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
+    lit.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(lit, "surfMap");
+    lit.locs[SHADER_LOC_MAP_HEIGHT] = GetShaderLocation(lit, "layerMap");
+    lit.locs[SHADER_LOC_MAP_BRDF] = GetShaderLocation(lit, "noiseMap");
+    for (const char* n : {"surfOn", "terrain", "detailOn", "gravelCol", "bedrockCol", "dustCol", "frostCol", "layers", "frostAbove"})
+        matLocs_.push_back(GetShaderLocation(lit, n));
     lit.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(lit, "skyLut");
     sky.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(sky, "skyLut");
     for (Shader* sh : {&lit, &sky}) {
@@ -853,6 +975,9 @@ bool Gfx::init() {
     reflectMat.shader = reflect;
     mat.maps[MATERIAL_MAP_METALNESS].texture = white;
     mat.maps[MATERIAL_MAP_NORMAL].texture = white;
+    mat.maps[MATERIAL_MAP_EMISSION].texture = white;
+    mat.maps[MATERIAL_MAP_HEIGHT].texture = groundLayers;
+    mat.maps[MATERIAL_MAP_BRDF].texture = groundNoise;
     setGround(Texture2D{}, 0);
     // The sky texture, with mipmaps (blurred copies for ambient light and rough reflections).
     skyLutRT = loadHdrTarget(256, 128, false);
@@ -1164,6 +1289,13 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
         set3(sky, skySunCol, L.sunColor);
     }
     contactOK_ = !L.space;
+    set3(lit, matLocs_[3], L.gravelCol);
+    set3(lit, matLocs_[4], L.bedrockCol);
+    set3(lit, matLocs_[5], L.dustCol);
+    set3(lit, matLocs_[6], L.frostCol);
+    SetShaderValue(lit, matLocs_[7], &L.layers, SHADER_UNIFORM_VEC4);
+    set1(lit, matLocs_[8], L.frostAbove);
+    set1(lit, matLocs_[2], fancy ? 1.0f : 0.0f);
     set3(planet, plSunDir, Vector3Normalize(L.sunDir));
     set3(planet, plViewPos, viewPos);
     set3(post, postSunDirW, Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir)));
@@ -1193,9 +1325,23 @@ void Gfx::draw(const Mesh& m, Matrix t, Color c, float emissive, float specular)
         return;
     }
     setSurface(emissive, specular, 0, contactOK_ ? 1.0f : 0.0f);
+    setMaterialMode(0, 0);
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = white;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
     DrawMesh(m, mat, t);
+}
+
+void Gfx::setMaterialMode(float surfOn, float terrain) {
+    if (matLocs_.size() < 2) return;
+    if (surfOn != curMat_[0]) { set1(lit, matLocs_[0], surfOn); curMat_[0] = surfOn; }
+    if (terrain != curMat_[1]) { set1(lit, matLocs_[1], terrain); curMat_[1] = terrain; }
+}
+
+void Gfx::drawGround(const Mesh& m, Texture2D tex) {
+    if (shadowPass) return;
+    groundNext_ = true;
+    drawTextured(m, MatrixIdentity(), tex);
+    groundNext_ = false;
 }
 
 void Gfx::setGround(Texture2D heights, int size) {
@@ -1216,6 +1362,9 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
     float spec = tex.id == metal.id ? 0.4f : tex.id == ice.id ? 0.45f : tex.id == glass.id ? 0.85f : 0.08f;
     float ao = (contactOK_ && tex.id != sand.id && tex.id != ice.id && !(alien.id && tex.id == alien.id)) ? 1.0f : 0.0f;
     setSurface(emissive, spec, b, ao);
+    Texture2D sf = surfFor(tex);
+    setMaterialMode(sf.id ? 1.0f : 0.0f, groundNext_ && sf.id ? 1.0f : 0.0f);
+    mat.maps[MATERIAL_MAP_EMISSION].texture = sf.id ? sf : white;
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
     DrawMesh(m, mat, t);
