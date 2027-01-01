@@ -9930,6 +9930,8 @@ int runGame(const std::string& ownerAccount) {
             std::string dailyFor;
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
+            if (const char* e = std::getenv("MARTIAN_SEAS_TAA"); e && *e == '0') gfx.taa = false;
+            if (const char* e = std::getenv("MARTIAN_SEAS_MOTIONBLUR"); e && *e == '0') gfx.motionBlur = false;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
             // For testing: MARTIAN_SEAS_START=mars|space|ffa|host|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START"); st && !gQuit) {

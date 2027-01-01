@@ -312,6 +312,8 @@ void Gfx::renderSkyLut(const SceneLight&) {}
 void Gfx::setMaterialMode(float, float, float) {}
 void Gfx::setScorches(const Vector4*, const float*, int) {}
 void Gfx::setPointLights(const Vector4*, const Vector4*, int) {}
+bool Gfx::taaActive() const { return false; }
+void Gfx::taaJitter(const Camera3D&) {}
 void Gfx::drawGround(const Mesh& m, Texture2D tex) {
     if (!shadowPass) drawTextured(m, MatrixIdentity(), tex);
 }

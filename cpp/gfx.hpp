@@ -121,6 +121,19 @@ struct Gfx {
     Matrix camRot_{};
     Vector3 rayColor_{};
     bool depthSaved_ = false;
+    // TAA and motion blur (phase 7)
+    bool taa = true;         // temporal smoothing in place of drawing at twice the size
+    bool motionBlur = true;  // a short smear as the view moves
+    bool taaActive() const;
+    // Call right after BeginMode3D for the main view: nudges it a fraction of a pixel.
+    void taaJitter(const Camera3D& cam);
+    Shader taaSh{}, blurSh{};
+    RenderTexture2D taaHist[2]{}, taaOut{};
+    int taaIdx_ = 0, taaJit_ = 0;
+    bool taaFrame_ = false, taaFresh_ = true, taaHaveVP_ = false, gunDrawn_ = false;
+    Matrix taaCurVP_{}, taaPrevVP_{};
+    Vector3 taaCamPrev_{};
+    float taaFovPrev_ = 0;
 
     bool init();  // after InitWindow (each renderer has its own)
     void unload();

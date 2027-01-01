@@ -1717,12 +1717,13 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         gfx.endShadow();
     }
 
-    gfx.updateSky(light);
+    gfx.updateSky(light);  // the physically based sky: sets the sun, sky, haze and ambient colours
     updateScorches(w);
-    gatherLights(w);  // the physically based sky: sets the sun, sky, haze and ambient colours
+    gatherLights(w);
     gfx.beginScene(BLACK);
     rlSetClipPlanes(0.04, 1500);
     BeginMode3D(camera);
+    gfx.taaJitter(camera);
     gfx.applyLight(light, camera.position);
     gfx.setGround(groundTex_, groundSize_);
     gfx.drawSky(camera.position, light);

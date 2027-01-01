@@ -574,6 +574,70 @@ in vec3 vertexPosition; in vec2 vertexTexCoord; in vec4 vertexColor; uniform mat
 out vec2 uv;
 void main() { uv = vertexTexCoord; gl_Position = mvp * vec4(vertexPosition, 1.0); })";
 
+// Temporal smoothing (TAA): each frame is drawn a fraction of a pixel off from the
+// last; blended with the frames before it (lined up for the camera's movement,
+// and kept within the colours around each pixel so nothing smears), edges come
+// out smooth. The gun in your hands moves with you: it is never moved back.
+const char* kTaaFS = R"(#version 330
+in vec2 uv; uniform sampler2D texture0; uniform sampler2D histTex; uniform sampler2D depthTex; uniform sampler2D nearTex;
+uniform mat4 invVP; uniform mat4 prevVP; uniform vec2 texel; uniform float fresh; uniform float gunOn;
+out vec4 finalColor;
+vec2 reproject(vec2 p) {
+    if (gunOn > 0.5 && texture(nearTex, p).r < 1.0) return p;
+    float d = texture(depthTex, p).r;
+    vec4 w = invVP * vec4(p * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    w /= w.w;
+    vec4 c = prevVP * vec4(w.xyz, 1.0);
+    return c.xy / c.w * 0.5 + 0.5;
+}
+vec3 tm(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }     // weigh bright and dark alike
+vec3 itm(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+void main() {
+    vec3 c = tm(texture(texture0, uv).rgb);
+    vec3 m1 = c, m2 = c * c;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            vec3 s = tm(texture(texture0, uv + vec2(x, y) * texel).rgb);
+            m1 += s; m2 += s * s;
+        }
+    m1 /= 9.0; m2 /= 9.0;
+    vec3 sd = sqrt(max(m2 - m1 * m1, 0.0));
+    vec3 lo = m1 - 1.25 * sd, hi = m1 + 1.25 * sd;
+    vec2 p = reproject(uv);
+    bool off = p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0;
+    vec3 h = clamp(tm(texture(histTex, p).rgb), lo, hi);
+    float a = (fresh > 0.5 || off) ? 1.0 : 0.1;
+    finalColor = vec4(itm(mix(h, c, a)), 1.0);
+})";
+
+// Motion blur: a short smear along how the view is moving (camera only; the gun
+// in your hands stays sharp).
+const char* kBlurFS = R"(#version 330
+in vec2 uv; uniform sampler2D texture0; uniform sampler2D depthTex; uniform sampler2D nearTex;
+uniform mat4 invVP; uniform mat4 prevVP; uniform vec2 texel; uniform float gunOn; uniform float shutter;
+out vec4 finalColor;
+void main() {
+    vec3 c = texture(texture0, uv).rgb;
+    if (gunOn > 0.5 && texture(nearTex, uv).r < 1.0) { finalColor = vec4(c, 1.0); return; }
+    float d = texture(depthTex, uv).r;
+    vec4 w = invVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    w /= w.w;
+    vec4 pc = prevVP * vec4(w.xyz, 1.0);
+    vec2 v = (uv - (pc.xy / pc.w * 0.5 + 0.5)) * shutter;
+    float len = length(v);
+    if (len > 0.03) v *= 0.03 / len;                  // a big jump (turning fast) stays readable
+    if (length(v / texel) < 1.5) { finalColor = vec4(c, 1.0); return; }
+    vec3 sum = c; float n = 1.0;
+    for (int i = 1; i <= 6; ++i) {
+        float t = float(i) / 6.0 - 0.5;
+        vec2 q = uv + v * t;
+        if (gunOn > 0.5 && texture(nearTex, q).r < 1.0) continue;  // don't smear the gun into the view
+        sum += texture(texture0, q).rgb; n += 1.0;
+    }
+    finalColor = vec4(sum / n, 1.0);
+})";
+
 // 13-tap downsample; the first pass keeps only the bright parts (soft knee) and tames fireflies.
 const char* kDownFS = R"(#version 330
 in vec2 uv; uniform sampler2D texture0; uniform vec2 texel; uniform float prefilter;
@@ -1069,6 +1133,8 @@ bool Gfx::init() {
     skyLut = loadShader(kQuadVS, kSkyLutFS);
     lumSh = loadShader(kQuadVS, kLumFS);
     adaptSh = loadShader(kQuadVS, kAdaptFS);
+    taaSh = loadShader(kQuadVS, kTaaFS);
+    blurSh = loadShader(kQuadVS, kBlurFS);
     lumTexel = GetShaderLocation(lumSh, "texel");
     adLum = GetShaderLocation(adaptSh, "lumTex"); adPrev = GetShaderLocation(adaptSh, "prevTex");
     adRate = GetShaderLocation(adaptSh, "rate"); adFresh = GetShaderLocation(adaptSh, "fresh");
@@ -1195,7 +1261,8 @@ void Gfx::unload() {
 // ---------------------------------------------------------------------------
 void Gfx::ensureTarget() {
     int sw = std::max(1, GetScreenWidth()), sh = std::max(1, GetScreenHeight());
-    int w = std::max(1, int(sw * ssaa)), h = std::max(1, int(sh * ssaa));
+    float scale = taaActive() ? (ssaa >= 2 ? 1.5f : 1.0f) : ssaa;  // TAA smooths the edges: far fewer pixels needed
+    int w = std::max(1, int(sw * scale)), h = std::max(1, int(sh * scale));
     // Never above 4K-class sizes, so huge windows stay fast.
     float cap = std::min(1.0f, 4096.0f / std::max(w, h));
     w = int(w * cap); h = int(h * cap);
@@ -1205,6 +1272,11 @@ void Gfx::ensureTarget() {
     for (int i = 0; i < bloomLevels; ++i) UnloadRenderTexture(bloom[i]);
     target = loadHdrTarget(w, h, true);
     sceneCopy = loadHdrTarget(w, h, true);
+    for (auto* rt : {&taaHist[0], &taaHist[1], &taaOut}) {
+        if (rt->id) UnloadRenderTexture(*rt);
+        *rt = loadHdrTarget(w, h, false);
+    }
+    taaFresh_ = true;
     targetW = w; targetH = h;
     // Bloom chain: half the window, then halving again down to a few pixels.
     bloomLevels = 0;
@@ -1253,6 +1325,31 @@ void Gfx::endShadow() {
     rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);  // back to the defaults
     shadowPass = false;
     (shadowCascade_ ? shadowNearReady : shadowReady) = true;
+}
+
+bool Gfx::taaActive() const { return taa && fancy && postFx && taaSh.id > 0 && blurSh.id > 0; }
+
+void Gfx::taaJitter(const Camera3D& cam) {
+    if (!taaActive() || shadowPass) return;
+    Matrix view = rlGetMatrixModelview(), proj = rlGetMatrixProjection();
+    Matrix vp = MatrixMultiply(view, proj);
+    if (!taaFrame_) {
+        // a jump (respawn, a new view) starts the history afresh
+        if (!taaHaveVP_ || Vector3Distance(cam.position, taaCamPrev_) > 4 || std::fabs(cam.fovy - taaFovPrev_) > 2) taaFresh_ = true;
+        taaPrevVP_ = taaHaveVP_ ? taaCurVP_ : vp;
+        taaCurVP_ = vp;
+        taaCamPrev_ = cam.position;
+        taaFovPrev_ = cam.fovy;
+        taaHaveVP_ = true;
+    }
+    taaFrame_ = true;
+    // Halton (2, 3): eight offsets spread evenly over a pixel
+    static const float hx[8] = {0.5f, 0.25f, 0.75f, 0.125f, 0.625f, 0.375f, 0.875f, 0.0625f};
+    static const float hy[8] = {0.333f, 0.667f, 0.111f, 0.444f, 0.778f, 0.222f, 0.556f, 0.889f};
+    taaJit_ = (taaJit_ + 1) % 8;
+    proj.m8 += (hx[taaJit_] - 0.5f) * 2.0f / float(std::max(1, targetW));
+    proj.m9 += (hy[taaJit_] - 0.5f) * 2.0f / float(std::max(1, targetH));
+    rlSetMatrixProjection(proj);
 }
 
 void Gfx::beginScene(Color clear) {
@@ -1307,6 +1404,7 @@ void Gfx::endScene() {
     // The effects read depth from the copy: save it unless clearDepth() already did
     // (the first-person gun clears depth before it is drawn).
     if (fancy && !depthSaved_ && sceneCopy.id) blitToCopy(target.id, sceneCopy.id, target.texture.width, target.texture.height, 0x100);
+    gunDrawn_ = depthSaved_;
     depthSaved_ = false;
     EndTextureMode();
 }
@@ -1348,9 +1446,65 @@ void Gfx::present() {
         DrawTexturePro(src, {0, 0, float(src.width), -float(src.height)}, {0, 0, float(dst.texture.width), float(dst.texture.height)}, {0, 0}, 0,
                        WHITE);
     };
+    // TAA, then motion blur: everything after reads `scene`.
+    Texture2D scene = target.texture;
+    if (taaFrame_ && taaActive() && taaHist[0].id && taaHist[1].id && taaOut.id && sceneCopy.depth.id) {
+        Matrix inv = MatrixInvert(taaCurVP_);
+        Vector2 tx{1.0f / target.texture.width, 1.0f / target.texture.height};
+        float fr = taaFresh_ ? 1.0f : 0.0f, gun = gunDrawn_ ? 1.0f : 0.0f;
+        Texture2D depth{sceneCopy.depth.id, sceneCopy.depth.width, sceneCopy.depth.height, 1, 19};
+        Texture2D nearD{target.depth.id, target.depth.width, target.depth.height, 1, 19};
+        static int L[9] = {-2};
+        if (L[0] == -2) {
+            const char* n[9] = {"histTex", "depthTex", "nearTex", "invVP", "prevVP", "texel", "fresh", "gunOn", "shutter"};
+            for (int i = 0; i < 9; ++i) L[i] = GetShaderLocation(i == 8 ? blurSh : taaSh, n[i]);
+        }
+        int next = 1 - taaIdx_;
+        BeginTextureMode(taaHist[next]);
+        BeginShaderMode(taaSh);
+        SetShaderValueTexture(taaSh, L[0], taaHist[taaIdx_].texture);
+        SetShaderValueTexture(taaSh, L[1], depth);
+        SetShaderValueTexture(taaSh, L[2], nearD);
+        SetShaderValueMatrix(taaSh, L[3], inv);
+        SetShaderValueMatrix(taaSh, L[4], taaPrevVP_);
+        SetShaderValue(taaSh, L[5], &tx, SHADER_UNIFORM_VEC2);
+        SetShaderValue(taaSh, L[6], &fr, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(taaSh, L[7], &gun, SHADER_UNIFORM_FLOAT);
+        pass(target.texture, taaHist[next]);
+        EndShaderMode();
+        EndTextureMode();
+        taaIdx_ = next;
+        scene = taaHist[next].texture;
+        if (motionBlur && !taaFresh_) {
+            static int B[7] = {-2};
+            if (B[0] == -2) {
+                const char* n[7] = {"depthTex", "nearTex", "invVP", "prevVP", "texel", "gunOn", "shutter"};
+                for (int i = 0; i < 7; ++i) B[i] = GetShaderLocation(blurSh, n[i]);
+            }
+            // half a frame's movement, so it stays a hint of speed (shorter at high frame rates)
+            float sh = 0.5f;
+            BeginTextureMode(taaOut);
+            BeginShaderMode(blurSh);
+            SetShaderValueTexture(blurSh, B[0], depth);
+            SetShaderValueTexture(blurSh, B[1], nearD);
+            SetShaderValueMatrix(blurSh, B[2], inv);
+            SetShaderValueMatrix(blurSh, B[3], taaPrevVP_);
+            SetShaderValue(blurSh, B[4], &tx, SHADER_UNIFORM_VEC2);
+            SetShaderValue(blurSh, B[5], &gun, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(blurSh, B[6], &sh, SHADER_UNIFORM_FLOAT);
+            pass(scene, taaOut);
+            EndShaderMode();
+            EndTextureMode();
+            scene = taaOut.texture;
+        }
+        taaFresh_ = false;
+    } else {
+        taaFresh_ = true;  // the next scene with TAA starts afresh
+    }
+    taaFrame_ = false;
     // Bloom: bright parts are blurred down a chain of smaller images, then added back up.
     if (postFx && bloomLevels > 0) {
-        Texture2D src = target.texture;
+        Texture2D src = scene;
         for (int i = 0; i < bloomLevels; ++i) {
             BeginTextureMode(bloom[i]);
             BeginShaderMode(down);
@@ -1384,7 +1538,7 @@ void Gfx::present() {
         BeginShaderMode(lumSh);
         Vector2 tx{1.0f / 64, 1.0f / 32};
         SetShaderValue(lumSh, lumTexel, &tx, SHADER_UNIFORM_VEC2);
-        pass(target.texture, lumRT);
+        pass(scene, lumRT);
         EndShaderMode();
         EndTextureMode();
         int mips = 1;
@@ -1439,7 +1593,7 @@ void Gfx::present() {
     SetShaderValue(post, postVivid, &vv, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postDust, &dust_, SHADER_UNIFORM_FLOAT);
     SetShaderValueMatrix(post, postCamRot, camRot_);
-    DrawTexturePro(target.texture, src, dst, {0, 0}, 0, WHITE);
+    DrawTexturePro(scene, src, dst, {0, 0}, 0, WHITE);
     sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
     skyLutReady_ = false;          // nor the physically based sky without updateSky
     if (!meter) adaptFresh_ = true;  // and the next world scene starts measured afresh
