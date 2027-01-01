@@ -54,7 +54,7 @@ add a `## vx.y.z` section to `CHANGELOG.md` (the release page shows it), then
 push a tag that starts with `v`:
 
 ```bash
-git tag v1.2.0 && git push origin v1.2.0
+git tag v1.3.0 && git push origin v1.3.0
 ```
 
 `.github/workflows/release.yml` builds all three on every push; on a `v` tag it
