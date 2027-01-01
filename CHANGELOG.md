@@ -44,11 +44,17 @@ says so when you try to join.
   dark the colony's windows throw warm light outside. Shots that land throw
   sparks and dust and leave marks on walls and the ground that fade after half
   a minute. Blasts burst into fire and sparks, then smoke keeps curling up.
+- **Smoother edges and motion blur (OpenGL and web; looks only).** Edges are
+  now smoothed over several frames (temporal anti-aliasing) instead of by
+  drawing the scene at twice the width and height, so the game draws a half
+  to a quarter as many pixels for the same smoothness. Turning and moving
+  the view adds a short motion blur; the gun in your hands stays sharp.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
-- For testing: `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
+- For testing: `MARTIAN_SEAS_TAA=0` and `MARTIAN_SEAS_MOTIONBLUR=0` turn those
+  off; `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
   every few seconds; `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
   `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
   `MARTIAN_SEAS_BENCH=seconds` prints frame times;
