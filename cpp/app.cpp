@@ -289,6 +289,23 @@ GLFWwindow* glfwGetCurrentContext(void);
 #if !defined(__EMSCRIPTEN__)
 void glfwGetCursorPos(GLFWwindow*, double*, double*);
 void glfwGetWindowPos(GLFWwindow*, int*, int*);
+// for fullscreen (values from glfw3.h)
+typedef struct GLFWmonitor GLFWmonitor;
+typedef struct GLFWvidmode { int width, height, redBits, greenBits, blueBits, refreshRate; } GLFWvidmode;
+GLFWmonitor* glfwGetWindowMonitor(GLFWwindow*);
+GLFWmonitor** glfwGetMonitors(int*);
+const GLFWvidmode* glfwGetVideoMode(GLFWmonitor*);
+void glfwSetWindowMonitor(GLFWwindow*, GLFWmonitor*, int, int, int, int, int);
+void glfwGetWindowSize(GLFWwindow*, int*, int*);
+int glfwGetWindowAttrib(GLFWwindow*, int);
+void glfwSetWindowAttrib(GLFWwindow*, int, int);
+void glfwRestoreWindow(GLFWwindow*);
+void glfwMaximizeWindow(GLFWwindow*);
+void glfwSwapInterval(int);
+#define GLFW_DONT_CARE -1
+#define GLFW_FALSE 0
+#define GLFW_AUTO_ICONIFY 0x00020006
+#define GLFW_MAXIMIZED 0x00020008
 #endif
 }
 namespace clicks {
@@ -364,7 +381,44 @@ void setOwn(bool on) {
     std::ofstream f(file());
     f << (on ? "bar=game" : "bar=system") << "\n";
 }
-bool fullscreen() { return IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE); }
+bool fullscreen() {
+#if !defined(__EMSCRIPTEN__)
+    if (GLFWwindow* w = (GLFWwindow*)GetWindowHandle(); w && glfwGetWindowMonitor(w)) return true;
+#endif
+    return IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
+}
+// Fullscreen on and off (the bar's button, F11 and the menus). On the desktop the
+// window is handed to the screen it is on, at that screen's own resolution, as
+// the system's own fullscreen. (raylib's borderless mode only moved and resized
+// the window, which Wayland refuses and desktop panels stay on top of.)
+struct { int x = 0, y = 0, w = 1280, h = 720; bool max = false; } before;
+void toggleFullscreen() {
+#if defined(__EMSCRIPTEN__)
+    ToggleBorderlessWindowed();
+#else
+    GLFWwindow* w = (GLFWwindow*)GetWindowHandle();
+    if (!w) return;
+    if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) { ToggleBorderlessWindowed(); return; }
+    if (glfwGetWindowMonitor(w)) {  // back to the window it was
+        glfwSetWindowMonitor(w, nullptr, before.x, before.y, before.w, before.h, GLFW_DONT_CARE);
+        if (before.max) glfwMaximizeWindow(w);
+    } else {
+        int count = 0, at = GetCurrentMonitor();
+        GLFWmonitor** mons = glfwGetMonitors(&count);
+        if (count <= 0) return;
+        GLFWmonitor* mon = mons[at >= 0 && at < count ? at : 0];
+        const GLFWvidmode* mode = glfwGetVideoMode(mon);
+        if (!mode) return;
+        before.max = glfwGetWindowAttrib(w, GLFW_MAXIMIZED);
+        if (before.max) glfwRestoreWindow(w);
+        glfwGetWindowPos(w, &before.x, &before.y);
+        glfwGetWindowSize(w, &before.w, &before.h);
+        glfwSetWindowAttrib(w, GLFW_AUTO_ICONIFY, GLFW_FALSE);  // alt-tab away without minimizing
+        glfwSetWindowMonitor(w, mon, 0, 0, mode->width, mode->height, mode->refreshRate);
+    }
+    if (IsWindowState(FLAG_VSYNC_HINT)) glfwSwapInterval(1);
+#endif
+}
 // The bar's height in pixels.
 float height() { return std::max(26.0f, std::round(38 * K())); }
 bool shown() { return kDesktop && own && loaded && !fullscreen() && !IsCursorHidden() && GetScreenHeight() > 0; }
@@ -445,7 +499,10 @@ int cursorFor(int e) {
 // Once a frame, just before it is shown.
 void frame() {
     if (!kDesktop) return;
-    if (!loaded) load();
+    if (!loaded) {
+        load();
+        if (const char* e = getenv("MARTIAN_SEAS_FULLSCREEN"); e && *e == '1') toggleFullscreen();  // for testing
+    }
     // The system's bar off while the game's is in use (leaving fullscreen turns it back on).
     if (!fullscreen()) {
         if (own && !IsWindowState(FLAG_WINDOW_UNDECORATED)) SetWindowState(FLAG_WINDOW_UNDECORATED);
@@ -511,7 +568,7 @@ void frame() {
             case B_CLOSE: gQuit = true; break;
             case B_MAX: toggleMax(); break;
             case B_MIN: MinimizeWindow(); break;
-            case B_FULL: ToggleBorderlessWindowed(); return;
+            case B_FULL: toggleFullscreen(); return;
         }
     }
     setCursor(cursorFor(mode == SIZE ? edges : mode == NONE ? e : 0));
@@ -1991,7 +2048,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
         add(VIVID, opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic")));
         add(MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))));
         add(INVERT, opt("Invert mouse", onOff(settings.invertY)));
-        add(FULLSCREEN, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))));
+        add(FULLSCREEN, opt("Fullscreen", onOff(winbar::fullscreen())));
         add(FPS, opt("Show FPS", onOff(settings.showFps)));
         add(TOUCH, opt("Touch controls", touch::modeName(touch::mode)));
         add(LANGUAGE, opt("Language", langName(gLang)));
@@ -2015,7 +2072,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
                 break;
             case MOUSE: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
             case INVERT: settings.invertY = !settings.invertY; break;
-            case FULLSCREEN: ToggleBorderlessWindowed(); break;
+            case FULLSCREEN: winbar::toggleFullscreen(); break;
             case FPS: settings.showFps = !settings.showFps; break;
             case VIVID: gfx.vivid = !gfx.vivid; break;
             case LANGUAGE: languageMenu(); break;
@@ -2523,7 +2580,7 @@ bool commonKeys(Hud& hud, bool& captured, bool space = false, const std::functio
         else { settings.camMode = (settings.camMode + 1) % CAM_COUNT; hud.say(opt("Camera", camName(settings.camMode))); }
     }
     if (IsKeyPressed(KEY_F1)) settings.showFps = !settings.showFps;
-    if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
+    if (IsKeyPressed(KEY_F11)) winbar::toggleFullscreen();
     hud.scores = IsKeyDown(KEY_TAB) || touch::held(touch::SCORES);
     if (IsKeyPressed(KEY_ESCAPE) || touch::pressed(touch::MENU)) {
         if (pauseMenu(space, players)) return false;
@@ -9373,7 +9430,7 @@ void settingsMenu() {
             {CAMSPACE, opt("Camera in space", spaceCamName(settings.spaceCam))},
             {MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f)))},
             {INVERT, opt("Invert mouse", onOff(settings.invertY))},
-            {FULL, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)))},
+            {FULL, opt("Fullscreen", onOff(winbar::fullscreen()))},
             {WINBAR, opt("Window bar", winbar::own ? std::string("Martian Seas") : std::string(tr("System")))},
             {FPS, opt("Show FPS", onOff(settings.showFps))},
             {TOUCH, opt("Touch controls", touch::modeName(touch::mode))},
@@ -9411,7 +9468,7 @@ void settingsMenu() {
             case CAMSPACE: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
             case MOUSE: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
             case INVERT: settings.invertY = !settings.invertY; break;
-            case FULL: ToggleBorderlessWindowed(); break;
+            case FULL: winbar::toggleFullscreen(); break;
             case WINBAR: winbar::setOwn(!winbar::own); break;
             case FPS: settings.showFps = !settings.showFps; break;
             case TOUCH: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;

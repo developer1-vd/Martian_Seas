@@ -26,7 +26,12 @@ says so when you try to join.
   Colony walls and towers have a capping lip, a plinth, red dust kicked up
   against their feet and streaks down their faces. Blasts leave soot that fades
   over a minute and a half.
-- For testing: `MARTIAN_SEAS_BENCH=seconds` prints frame times;
+- Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
+  many desktops, Wayland and GNOME-style panels among them. The game now uses
+  the system's own fullscreen at the screen's resolution, and alt-tab leaves it
+  without minimizing.
+- For testing: `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
+  `MARTIAN_SEAS_BENCH=seconds` prints frame times;
   `MARTIAN_SEAS_LOOK=turn,tilt` (degrees) sets the first view.
 
 ## v1.3.1
