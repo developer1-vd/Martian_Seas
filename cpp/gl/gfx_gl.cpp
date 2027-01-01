@@ -746,7 +746,7 @@ void main() {
 // rocks, buildings and people around them, then the sky where the ray escapes.
 const char* kReflectFS = R"(#version 330
 in vec3 fragPos; in vec2 fragUV; in vec3 fragNormal; in vec4 fragColor;
-uniform sampler2D texture0; uniform sampler2D depthTex; uniform vec4 colDiffuse;
+uniform sampler2D texture0; uniform sampler2D depthTex; uniform sampler2D noiseMap; uniform vec4 colDiffuse;
 uniform mat4 viewProj; uniform vec3 viewPos; uniform vec2 nearFar;
 uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunDir; uniform vec3 sunColor;
 uniform vec3 fogColor; uniform float fogDensity;
@@ -756,25 +756,51 @@ vec3 lin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float linDepth(float d) { float z = d * 2.0 - 1.0; return 2.0 * nearFar.x * nearFar.y / (nearFar.y + nearFar.x - z * (nearFar.y - nearFar.x)); }
 vec2 project(vec3 p, out float depth) { vec4 c = viewProj * vec4(p, 1.0); depth = c.w; return c.xy / c.w * 0.5 + 0.5; }
+// Wind waves: trains of different lengths from roughly one direction, with sharper
+// crests (Gerstner-like); returns the height and, in g, its slope.
+float waves(vec2 q, out vec2 g) {
+    float h = 0.0; g = vec2(0.0);
+    for (int i = 0; i < 6; ++i) {
+        float fi = float(i);
+        float a = 0.6 + fi * 1.7;                       // direction, spread round the wind
+        vec2 d = vec2(cos(a * 0.37 + 0.3), sin(a * 0.37 + 0.3));
+        float wl = 9.0 * pow(0.62, fi);                  // wavelength, metres
+        float k = 6.2832 / wl, amp = wl * 0.012;
+        float ph = dot(d, q) * k + time * sqrt(9.8 * 0.38 * k) + fi * 1.3;  // Mars gravity
+        float s = sin(ph), c = cos(ph);
+        float crest = 1.0 - abs(s);                      // peaks sharpen
+        h += amp * (s * 0.7 + 0.3 * (1.0 - crest * crest));
+        g += d * amp * k * c * (0.7 + 0.6 * sign(s) * crest);
+    }
+    return h;
+}
 void main() {
     vec3 N = vec3(0.0, 1.0, 0.0);
     vec2 q = fragPos.xz;
-    if (mode < 0.5) {  // water: wind ripples in three sizes
-        N = normalize(vec3(0.045 * sin(q.x * 1.3 + time * 1.7) + 0.03 * sin(q.y * 2.1 - time * 1.3) + 0.015 * sin((q.x + q.y) * 3.7 + time * 2.3),
-                           1.0,
-                           0.045 * cos(q.y * 1.1 + time * 1.5) + 0.02 * cos(q.x * 2.7 + time) + 0.015 * cos((q.x - q.y) * 4.1 - time * 2.0)));
+    vec3 V = normalize(fragPos - viewPos);
+    float dist = length(viewPos - fragPos);
+    float crestH = 0.0;
+    if (mode < 0.5) {  // water: waves, then fine ripples drifting over them, calmer far away
+        vec2 g;
+        crestH = waves(q, g);
+        vec2 r1 = textureGrad(noiseMap, q * 0.31 + vec2(time * 0.021, time * 0.013), dFdx(q * 0.31), dFdy(q * 0.31)).ga - 0.5;
+        vec2 r2 = textureGrad(noiseMap, q * 0.73 - vec2(time * 0.017, -time * 0.029), dFdx(q * 0.73), dFdy(q * 0.73)).ga - 0.5;
+        float calm = 1.0 / (1.0 + dist * 0.02);
+        g += (r1 * 0.22 + r2 * 0.14) * calm;
+        N = normalize(vec3(-g.x, 1.0, -g.y));
     } else {           // ice: the ground's own slope, with frosty grain
         N = normalize(normalize(fragNormal) + vec3((hash12(floor(q * 9.0)) - 0.5) * 0.06, 0.0, (hash12(floor(q * 9.0) + 17.0) - 0.5) * 0.06));
     }
-    vec3 V = normalize(fragPos - viewPos);
     vec3 R = reflect(V, N);
+    if (R.y < 0.02) R = normalize(vec3(R.x, 0.02, R.z));  // no reflecting the underside of the sea
     vec3 L = normalize(-sunDir);
-    vec3 sky = mix(lin(skyHorizon), lin(skyTop), clamp(R.y * 1.6, 0.0, 1.0)) * 1.9
-             + lin(sunColor) * (pow(max(dot(R, L), 0.0), 600.0) * 30.0 + pow(max(dot(R, L), 0.0), 40.0) * 0.6);
+    vec3 sky = mix(lin(skyHorizon), lin(skyTop), clamp(R.y * 1.6, 0.0, 1.0)) * 1.9;
+    float glint = pow(max(dot(R, L), 0.0), 900.0) * 60.0 + pow(max(dot(R, L), 0.0), 60.0) * 0.5;
     vec3 refl = sky;
     // march the reflected ray: steps grow with distance, then a binary search pins the hit
     float stepL = 0.18 + hash12(gl_FragCoord.xy) * 0.12;
     vec3 p = fragPos + N * 0.02;
+    bool hit = false;
     for (int i = 0; i < 36; ++i) {
         vec3 np = p + R * stepL;
         float rd;
@@ -792,24 +818,65 @@ void main() {
             float hd;
             vec2 huv = project(b, hd);
             vec2 e = smoothstep(0.0, 0.08, huv) * smoothstep(1.0, 0.92, huv);  // fade near the screen edges
-            refl = mix(sky, texture(texture0, huv).rgb, e.x * e.y * (1.0 - float(i) / 36.0 * 0.5));
+            float k = e.x * e.y * (1.0 - float(i) / 36.0 * 0.5);
+            refl = mix(sky, texture(texture0, huv).rgb, k);
+            hit = k > 0.5;
             break;
         }
         p = np;
         stepL *= 1.13;
     }
+    if (!hit) refl += lin(sunColor) * glint;  // the sun's glitter, unless something stands in the way
     float ndv = max(dot(N, -V), 0.0);
     float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-    float dist = length(viewPos - fragPos);
     float fog = 1.0 - exp(-dist * fogDensity);
+    vec2 screen = gl_FragCoord.xy / vec2(textureSize(depthTex, 0));
+    float here = linDepth(gl_FragCoord.z);
     if (mode < 0.5) {
-        vec3 body = lin(colDiffuse.rgb) * (lin(skyHorizon) * 0.9 + lin(sunColor) * 0.5 * max(L.y, 0.0));
-        vec3 col = mix(body, refl, clamp(fres * strength + 0.06, 0.0, 1.0));
+        // what lies under the water: the scene behind, bent by the waves
+        float floorD = linDepth(texture(depthTex, screen).r);
+        float thick = max(floorD - here, 0.0);                 // water the eye looks through
+        vec2 ruv = screen + N.xz * 0.06 * clamp(thick * 0.5, 0.0, 1.0) / (1.0 + here * 0.05);
+        float rD = linDepth(texture(depthTex, ruv).r);
+        if (rD < here) { ruv = screen; rD = floorD; }           // don't pull in things above the water
+        float t = max(rD - here, 0.0);
+        float deep = t * max(-V.y, 0.08);                       // roughly how far down the floor is
+        vec3 tint = lin(colDiffuse.rgb);
+        vec3 absorb = (vec3(1.0) - tint) * 1.1 + vec3(0.05);
+        vec3 lightIn = lin(skyHorizon) * 0.9 + lin(sunColor) * 0.5 * max(L.y, 0.0);
+        vec3 body = tint * lightIn * 0.55;                      // light scattered back from deep water
+        vec3 fall = exp(-absorb * t * 0.9);
+        vec3 under = texture(texture0, ruv).rgb * fall + body * (vec3(1.0) - fall);
+        // light gathered by the waves onto the shallow floor
+        float caus = pow(textureGrad(noiseMap, q * 0.45 + N.xz * 2.0 + time * 0.03, dFdx(q * 0.45), dFdy(q * 0.45)).r, 4.0);
+        under += lin(sunColor) * caus * 0.5 * exp(-deep * 2.0) * max(L.y, 0.0) * fall.g;
+        vec3 col = mix(under, refl, clamp(fres * strength, 0.0, 1.0));
+        // foam: lapping bands at the shore, a little on the highest crests
+        float fn = textureGrad(noiseMap, q * 0.9 + vec2(time * 0.05, 0.0), dFdx(q * 0.9), dFdy(q * 0.9)).r;
+        float shore = (1.0 - smoothstep(0.0, 0.35, deep)) * smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(deep * 28.0 - time * 1.6 + fn * 4.0));
+        shore = max(shore, 1.0 - smoothstep(0.0, 0.05, deep));
+        float crest = smoothstep(0.1, 0.16, crestH) * smoothstep(0.45, 0.7, fn);
+        float foam = clamp((shore * 0.85 + crest * 0.5) * smoothstep(0.3, 0.6, fn + 0.25), 0.0, 1.0);
+        col = mix(col, lightIn * 0.95 + lin(sunColor) * 0.15, foam * (1.0 - fog));
         col = mix(col, lin(fogColor) * 1.15, fog);
-        finalColor = vec4(col, mix(colDiffuse.a, 1.0, fres));
+        finalColor = vec4(col, 1.0);
     } else {
         float level = smoothstep(0.75, 0.97, N.y);  // only the level ice is polished
         vec3 col = refl * fres * strength * level * (1.0 - fog);
+        // ice with depth: cracks and trapped bubbles seen down inside it, shifting as you move
+        vec2 dir = V.xz / max(-V.y, 0.2);
+        float inner = 0.0;
+        for (int l = 0; l < 2; ++l) {
+            float dd = l == 0 ? 0.25 : 0.7;
+            vec2 iq = (q + dir * dd) * (l == 0 ? 0.35 : 0.22) + float(l) * 0.37;
+            float n = textureGrad(noiseMap, iq, dFdx(iq), dFdy(iq)).r;
+            float crack = 1.0 - smoothstep(0.0, 0.025 + 0.02 * float(l), abs(n - 0.5));
+            vec2 bq = (q + dir * dd) * 3.0;
+            float bub = step(0.985, hash12(floor(bq) + float(l) * 41.0)) * (1.0 - smoothstep(0.15, 0.35, length(fract(bq) - 0.5)));
+            inner += (crack * 0.5 + bub * 0.6) * (l == 0 ? 1.0 : 0.55);
+        }
+        vec3 iceLight = lin(skyHorizon) * 0.6 + lin(sunColor) * 0.4 * max(L.y, 0.0);
+        col += iceLight * vec3(0.55, 0.8, 1.0) * inner * 0.35 * strength * level * (1.0 - fog) * (1.0 - fres);
         finalColor = vec4(col, 1.0);
     }
 })";
@@ -929,6 +996,7 @@ bool Gfx::init() {
     up = loadShader(kQuadVS, kUpFS);
     post = loadShader(kQuadVS, kPostFS);
     reflect = loadShader(kLitVS, kReflectFS);
+    reflect.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(reflect, "noiseMap");
     skyLut = loadShader(kQuadVS, kSkyLutFS);
     lumSh = loadShader(kQuadVS, kLumFS);
     adaptSh = loadShader(kQuadVS, kAdaptFS);
@@ -1198,6 +1266,7 @@ void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float st
     set1(reflect, rfStrength, strength);
     reflectMat.maps[MATERIAL_MAP_DIFFUSE].texture = sceneCopy.texture;
     reflectMat.maps[MATERIAL_MAP_DIFFUSE].color = base;
+    reflectMat.maps[MATERIAL_MAP_NORMAL].texture = groundNoise;
     reflectMat.maps[MATERIAL_MAP_SPECULAR].texture = Texture2D{sceneCopy.depth.id, sceneCopy.depth.width, sceneCopy.depth.height, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE};
     DrawMesh(m, reflectMat, t);
 }

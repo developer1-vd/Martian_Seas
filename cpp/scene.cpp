@@ -1527,7 +1527,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ALPHA);
         float ripple = 0.03f * std::sin(time * 0.8f);
-        Color water = sea > waterLevel_ ? Color{38, 96, 150, 190} : Color{46, 118, 136, 175};  // the ancient seas run deeper and bluer
+        // the colour the water turns with depth (and, without effects, its see-through colour)
+        Color water = sea > waterLevel_ ? Color{30, 92, 150, 190} : Color{40, 122, 132, 175};  // the ancient seas run deeper and bluer
         gfx.drawReflective(gfx.sharpCube, TRS({w.W * 0.5f, sea + ripple, w.H * 0.5f}, {0, 0, 0}, {w.W + 240.0f, 0.01f, w.H + 240.0f}),
                            water, 0, 1.0f, time);
         EndBlendMode();
