@@ -119,7 +119,9 @@ Color metalSurfFn(float u, float v) {
     float pu = std::fmod(u * 4, 1.0f), pv = std::fmod(v * 2, 1.0f);
     // painted panels, slightly domed; where the paint is worn through, bare brushed metal
     float dome = 1 - 4 * ((pu - 0.5f) * (pu - 0.5f) + (pv - 0.5f) * (pv - 0.5f)) * 0.5f;
-    float worn = std::clamp((tileNoise(u * 24, v * 24, 24, 4) - 0.66f) * 8.0f, 0.0f, 1.0f);
+    // paint wears through along the panel edges, where hands and tools knock it
+    float edge = std::min(std::min(pu, 1 - pu) * 4, std::min(pv, 1 - pv) * 2);
+    float worn = std::clamp((tileNoise(u * 24, v * 24, 24, 4) - 0.7f) * 6.0f, 0.0f, 1.0f) * (1 - std::clamp(edge / 0.12f, 0.0f, 1.0f)) * 0.8f;
     float h = 0.55f + 0.1f * dome + 0.02f * s - 0.03f * worn, rough = 0.42f + 0.16f * g + 0.06f * s - 0.12f * worn, metal = 0.08f + 0.84f * worn, cav = 1;
     if (v > 0.12f && v < 0.17f) rough = 0.5f, metal = 0.0f, h += 0.02f;  // painted stripe
     if (pu < 0.02f || pv < 0.02f) h = 0.1f, rough = 0.75f, metal = 0.4f, cav = 0.35f;  // panel seams
