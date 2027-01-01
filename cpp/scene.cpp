@@ -696,7 +696,7 @@ void SurfaceView::build(const World& w) {
                     Matrix t = MatrixMultiply(MatrixMultiply(MatrixScale(sz, sz * (0.55f + 0.3f * hash3(x, y, 77 + k)), sz * (0.8f + 0.4f * hash3(x, k, 78))),
                                                              MatrixRotateXYZ({0.3f * hash3(y, x, 79 + k), 6.28f * hash3(x, y, 80 + k), 0.3f * hash3(k, x, 81)})),
                                               MatrixTranslate(px, gy + sz * 0.2f, py));
-                    mbD.add(shapes[(x * 7 + y * 3 + k) % 3], t);
+                    mbD.add(shapes[((x * 7 + y * 3 + k) % 3 + 3) % 3], t);  // (x, y can be negative)
                 }
             }
         for (auto& sh : shapes) UnloadMesh(sh);
