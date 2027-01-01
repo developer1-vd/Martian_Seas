@@ -54,11 +54,16 @@ says so when you try to join.
   the step instead of sliding the feet together; suits shade like cloth, with
   soft light round the folds and a velvety sheen at the edges; and the gun in
   your hands lags a touch behind when you turn, then catches up.
+- **Pause menu.** Pausing a match on foot keeps the game in view behind the
+  menu, softly blurred and darkened, easing in as the menu opens (in
+  multiplayer it stays live). Motion blur has its own switch in the pause
+  menu and in Settings, and the Graphics option now just says Ultra.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
-- For testing: `MARTIAN_SEAS_TAA=0` and `MARTIAN_SEAS_MOTIONBLUR=0` turn those
+- For testing: `MARTIAN_SEAS_PAUSE=seconds` opens the pause menu by itself;
+  `MARTIAN_SEAS_TAA=0` and `MARTIAN_SEAS_MOTIONBLUR=0` turn those
   off; `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
   every few seconds; `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
   `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
