@@ -786,7 +786,7 @@ void main() {
         vec2 r1 = textureGrad(noiseMap, q * 0.31 + vec2(time * 0.021, time * 0.013), dFdx(q * 0.31), dFdy(q * 0.31)).ga - 0.5;
         vec2 r2 = textureGrad(noiseMap, q * 0.73 - vec2(time * 0.017, -time * 0.029), dFdx(q * 0.73), dFdy(q * 0.73)).ga - 0.5;
         float calm = 1.0 / (1.0 + dist * 0.02);
-        g += (r1 * 0.22 + r2 * 0.14) * calm;
+        g += (r1 * 0.34 + r2 * 0.22) * calm;
         N = normalize(vec3(-g.x, 1.0, -g.y));
     } else {           // ice: the ground's own slope, with frosty grain
         N = normalize(normalize(fragNormal) + vec3((hash12(floor(q * 9.0)) - 0.5) * 0.06, 0.0, (hash12(floor(q * 9.0) + 17.0) - 0.5) * 0.06));
@@ -836,7 +836,7 @@ void main() {
         // what lies under the water: the scene behind, bent by the waves
         float floorD = linDepth(texture(depthTex, screen).r);
         float thick = max(floorD - here, 0.0);                 // water the eye looks through
-        vec2 ruv = screen + N.xz * 0.06 * clamp(thick * 0.5, 0.0, 1.0) / (1.0 + here * 0.05);
+        vec2 ruv = screen + N.xz * 0.1 * clamp(thick * 0.5, 0.0, 1.0) / (1.0 + here * 0.05);
         float rD = linDepth(texture(depthTex, ruv).r);
         if (rD < here) { ruv = screen; rD = floorD; }           // don't pull in things above the water
         float t = max(rD - here, 0.0);
@@ -853,10 +853,11 @@ void main() {
         vec3 col = mix(under, refl, clamp(fres * strength, 0.0, 1.0));
         // foam: lapping bands at the shore, a little on the highest crests
         float fn = textureGrad(noiseMap, q * 0.9 + vec2(time * 0.05, 0.0), dFdx(q * 0.9), dFdy(q * 0.9)).r;
-        float shore = (1.0 - smoothstep(0.0, 0.35, deep)) * smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(deep * 28.0 - time * 1.6 + fn * 4.0));
-        shore = max(shore, 1.0 - smoothstep(0.0, 0.05, deep));
-        float crest = smoothstep(0.1, 0.16, crestH) * smoothstep(0.45, 0.7, fn);
-        float foam = clamp((shore * 0.85 + crest * 0.5) * smoothstep(0.3, 0.6, fn + 0.25), 0.0, 1.0);
+        float fn2 = textureGrad(noiseMap, q * 2.3 - vec2(0.0, time * 0.04), dFdx(q * 2.3), dFdy(q * 2.3)).g;
+        float shore = (1.0 - smoothstep(0.0, 0.12, deep)) * smoothstep(0.6, 0.85, 0.5 + 0.5 * sin(deep * 70.0 - time * 1.8 + fn * 6.0));
+        shore = max(shore, 1.0 - smoothstep(0.0, 0.025, deep));
+        float crest = smoothstep(0.1, 0.16, crestH) * smoothstep(0.5, 0.75, fn);
+        float foam = clamp((shore * 0.75 + crest * 0.4) * smoothstep(0.4, 0.7, fn2 * 0.6 + fn * 0.6), 0.0, 1.0);
         col = mix(col, lightIn * 0.95 + lin(sunColor) * 0.15, foam * (1.0 - fog));
         col = mix(col, lin(fogColor) * 1.15, fog);
         finalColor = vec4(col, 1.0);
