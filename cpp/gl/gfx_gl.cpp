@@ -169,7 +169,7 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
     }
     if (layers.x > 0.0) {                                           // a few pebbles everywhere
         // warped, so the stones come out irregular rather than round
-        vec2 warp = (textureGrad(noiseMap, p / 0.9, px / 0.9, py / 0.9).ga - 0.5) * 0.035;
+        vec2 warp = (textureGrad(noiseMap, p / 2.6 + 0.4, px / 2.6, py / 2.6).ga - 0.5) * 0.012;
         vec2 gP, uP = rot * p / 2.2 + 0.13 + warp;
         vec4 L = hGrad(layerMap, R_, uP, rot * px / 2.2, rot * py / 2.2, gP);
         // only about one stone in eight, each its own shade
