@@ -26,6 +26,8 @@ struct WorldLook {
     Vector3 gravelCol{0.3f, 0.19f, 0.15f}, bedrockCol{0.56f, 0.32f, 0.2f}, dustCol{0.74f, 0.46f, 0.29f}, frostCol{0.86f, 0.88f, 0.92f};
     Vector4 layers{0.75f, 1.0f, 0.8f, 0.6f};
     float frostAbove = 18;
+    float clouds = 0;   // high thin clouds (0 none .. 1 a lot)
+    bool dustStorms = false;  // whole days of blowing dust in Explore
     Vector3 dayTop{0.52f, 0.38f, 0.29f}, dayHorizon{0.86f, 0.67f, 0.5f};
     Vector3 lowTop{0.3f, 0.22f, 0.26f}, lowHorizon{0.85f, 0.5f, 0.32f};  // sunrise and sunset
     Vector3 dayAmbient{0.42f, 0.31f, 0.26f};
@@ -88,6 +90,8 @@ private:
     void drawParticles();
     void drawViewModel(const World& w, int viewId, float time);
     void drawSkyBodies(const World& w, float time);
+    float storm_ = 0;  // this frame's dust storm (0 .. 1)
+    void drawStormDust(float time);
     void drawDoom(const World& w, float time);
     void drawSurvival(const World& w, float time);  // the incoming world, falling rocks, blasts
     void drawPumps(const World& w, float time);      // pumpjacks

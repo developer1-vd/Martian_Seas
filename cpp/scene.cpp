@@ -303,6 +303,8 @@ WorldLook worldLook(const Globe& g, bool ice) {
     L.iceGround = ice;
     if (g.mars()) {
         L.atmo = marsAtmosphere();
+        L.clouds = ice ? 0.5f : 0.35f;
+        L.dustStorms = !ice;
         if (ice) {  // the polar cap: ice over dark rock, red dust drifted into the hollows
             L.gravelCol = {0.26f, 0.2f, 0.18f};
             L.bedrockCol = {0.46f, 0.36f, 0.32f};
@@ -325,6 +327,7 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.lowTop = {0.3f, 0.3f, 0.5f}; L.lowHorizon = {0.92f, 0.62f, 0.52f};
             L.dayAmbient = {0.32f, 0.36f, 0.45f}; L.fog = 0.012f; L.mapGround = c(170, 190, 210, 200);
             L.atmo = alienAir(0.8f, {0.9f, 0.93f, 0.97f}, 0.005f, 1.2f, 0.8f, {0.55f, 0.6f, 0.68f});
+            L.clouds = 0.55f;
             break;
         case STYLE_LAVA:
             L.groundDark = c(12, 10, 10); L.groundLight = c(70, 60, 56); L.rockTint = c(85, 72, 72);
@@ -339,6 +342,7 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.lowTop = {0.3f, 0.25f, 0.42f}; L.lowHorizon = {0.95f, 0.6f, 0.45f};
             L.dayAmbient = {0.3f, 0.37f, 0.39f}; L.fog = 0.01f; L.water = true; L.mapGround = c(150, 150, 110, 200);
             L.atmo = alienAir(1.0f, {0.92f, 0.94f, 0.95f}, 0.008f, 1.2f, 0.78f, {0.2f, 0.22f, 0.15f});
+            L.clouds = 0.7f;
             break;
         default: {  // rocky: one of a few colour schemes, picked by the seed
             switch (g.seed % 4) {
@@ -363,6 +367,8 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.lowHorizon = {0.9f, 0.55f, 0.4f};
             L.dayAmbient = Vector3Scale(L.dayHorizon, 0.45f);
             L.fog = 0.009f;
+            L.clouds = 0.3f;
+            L.dustStorms = true;
             L.atmo = alienAir(0.55f, L.dayHorizon, 0.02f, 3, 0.72f,
                               {std::pow(L.groundLight.r / 255.0f, 2.2f) * 0.6f, std::pow(L.groundLight.g / 255.0f, 2.2f) * 0.6f,
                                std::pow(L.groundLight.b / 255.0f, 2.2f) * 0.6f});
@@ -759,6 +765,20 @@ static float sunElevation(float clock) {
     return std::asin(std::sin(ang) * 0.95f);
 }
 
+// Dust storms (looks only): in Explore, about one day in three a storm blows
+// up in the late morning and dies down in the afternoon. Matches stay clear.
+// MARTIAN_SEAS_STORM=0..1 forces one, for testing.
+static float stormAmount(const World& w, const WorldLook& look) {
+    static const float forced = [] { const char* e = std::getenv("MARTIAN_SEAS_STORM"); return e ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : -1.0f; }();
+    if (forced >= 0) return look.dustStorms ? forced : 0.0f;
+    if (!look.dustStorms || w.mode != Mode::Explore) return 0;
+    float days = w.clock / 240.0f + 0.25f;  // 0 at midnight
+    int day = int(std::floor(days));
+    if (day < 1 || hash32(uint32_t(day) * 2654435761u) % 3 != 1) return 0;  // never on the first day
+    float f = days - float(day);
+    return smooth(0.3f, 0.45f, f) * (1 - smooth(0.62f, 0.78f, f));
+}
+
 float goldenHour(const World& w) {
     if (w.mode != Mode::Explore || w.globe.style == GLOBE_MOON) return 0;
     float s = std::sin(sunElevation(w.clock));
@@ -804,6 +824,23 @@ void SurfaceView::setLight(const World& w) {
     }
     light.fogColor = Vector3Scale(light.skyHorizon, 0.92f);
     light.fogDensity = look.fog * (1 + 0.12f * goldenHour(w));
+    light.cloud = look.clouds;
+    light.cloudT = float(GetTime());
+    // A dust storm: thick rusty haze closes in, the sun dims to a pale disc, the sky
+    // turns the colour of the dust and the clouds are lost in it.
+    storm_ = stormAmount(w, look);
+    if (storm_ > 0) {
+        float s = storm_;
+        Vector3 dust = Vector3Scale(look.dustCol, 0.35f + 0.75f * day);
+        light.fogDensity *= 1 + 6 * s;
+        light.fogColor = lerp3(light.fogColor, dust, s * 0.85f);
+        light.sunColor = Vector3Scale(light.sunColor, 1 - 0.6f * s);
+        light.ambient = lerp3(light.ambient, Vector3Scale(dust, 0.9f), s * 0.5f);
+        light.skyTop = lerp3(light.skyTop, Vector3Scale(dust, 0.8f), s);
+        light.skyHorizon = lerp3(light.skyHorizon, dust, s);
+        light.legacySky = std::max(light.legacySky, s * 0.9f);
+        light.cloud *= 1 - s;
+    }
     if (w.globe.style == GLOBE_MOON) light.night = std::max(light.night, 0.85f);  // no air: stars by day
     if (w.doomT > World::kDoomBlow - 0.2f) {  // the sky burns after the blast
         float k = smooth(World::kDoomBlow, World::kDoomBlow + 4, w.doomT);
@@ -926,6 +963,34 @@ void SurfaceView::drawSkyBodies(const World& w, float time) {
         gfx.drawTextured(moonMesh_[m.i], TRS(p, {0.3f, time * 0.01f, 0.2f}, {m.r * 1.3f, m.r, m.r}), moonTex_, m.c, 0.1f);
     }
     gfx.applyLight(light, camera.position);
+}
+
+// Sheets of dust blowing past in a storm: soft puffs streaming with the wind
+// in a box that moves with you.
+void SurfaceView::drawStormDust(float time) {
+    const int N = 90;
+    const float box = 26;
+    Vector3 wind{7.5f, 0.4f, 2.5f};
+    Vector3 c = camera.position;
+    Vector3 dust = Vector3Scale(light.fogColor, 255);
+    BeginBlendMode(BLEND_ALPHA);
+    rlDisableDepthMask();
+    for (int i = 0; i < N; ++i) {
+        Vector3 p{hash3(i, 1, 9) * box, hash3(i, 2, 9) * 7 - 1.5f, hash3(i, 3, 9) * box};
+        p = Vector3Add(p, Vector3Scale(wind, time * (0.7f + 0.6f * hash3(i, 4, 9))));
+        auto wrap = [&](float v, float centre, float span) { return centre + (v - centre - span * std::floor((v - centre) / span + 0.5f)); };
+        p.x = wrap(p.x, c.x, box); p.z = wrap(p.z, c.z, box); p.y = c.y + (std::fmod(p.y + 100, 7.0f) - 2.5f);
+        float d = Vector3Distance(p, c);
+        float a = storm_ * 70 * smooth(1.5f, 4.0f, d) * (1 - smooth(box * 0.35f, box * 0.5f, d));
+        if (a < 1) continue;
+        float size = 3 + 4 * hash3(i, 5, 9);
+        DrawBillboard(camera, gfx.glow, p, size,
+                      {(unsigned char)std::min(255.0f, dust.x), (unsigned char)std::min(255.0f, dust.y), (unsigned char)std::min(255.0f, dust.z),
+                       (unsigned char)a});
+    }
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
+    EndBlendMode();
 }
 
 // Glowing cracks across the ground (lava worlds, and Mars as it breaks up). Call inside additive blending.
@@ -1373,7 +1438,9 @@ void SurfaceView::drawSolids(const World& w, int viewId, int camMode, float time
         if (hasWalls_[c]) gfx.drawTextured(walls_[c], MatrixIdentity(), c == METAL ? gfx.metal : gfx.cliff, c == BORDER ? border : c == CLIFF ? rt : WHITE);
     if (hasWalls_[TOWER]) gfx.drawTextured(walls_[TOWER], MatrixIdentity(), gfx.metal, {196, 186, 176, 255});
     if (hasWalls_[SKYSCRAPER]) gfx.drawTextured(walls_[SKYSCRAPER], MatrixIdentity(), gfx.metal, {150, 162, 186, 255});
-    if (hasWalls_[kLitWindows]) gfx.drawTextured(walls_[kLitWindows], MatrixIdentity(), gfx.white, {255, 214, 150, 255}, 0.85f);
+    if (hasWalls_[kLitWindows])  // the colony's lights: brighter as the day fades (and in a storm)
+        gfx.drawTextured(walls_[kLitWindows], MatrixIdentity(), gfx.white, {255, 214, 150, 255},
+                         0.85f + 2.6f * std::max(light.night, storm_ * 0.6f));
     if (hasWalls_[kDarkWindows]) gfx.drawTextured(walls_[kDarkWindows], MatrixIdentity(), gfx.white, {34, 46, 62, 255}, 0.0f);
     if (!w.decor.empty()) drawDecor(w, time, shadow);
     for (auto& b : boulders_)
@@ -1534,6 +1601,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         EndBlendMode();
         rlEnableBackfaceCulling();
     }
+
+    if (storm_ > 0.02f) drawStormDust(time);
 
     // glass last, see-through from both sides
     if (hasWalls_[GLASS]) {

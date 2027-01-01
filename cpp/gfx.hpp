@@ -46,6 +46,8 @@ struct SceneLight {
     // sky
     Vector3 skyTop{0.6f, 0.42f, 0.3f}, skyHorizon{0.88f, 0.68f, 0.5f};
     float night = 0;  // 0 day .. 1 night (nebula and stars show through)
+    float cloud = 0;   // how much of the sky high clouds cover (0 none .. 1 most); they shade the ground
+    float cloudT = 0;  // seconds: moves them along
     Vector3 skySun{0, 0, 0};  // where the sun disk is drawn (defaults to sunDir)
     bool space = false;
     Atmosphere atmo;          // the physically based sky (off: the old two-colour gradient)
@@ -196,6 +198,7 @@ private:
     int litNearVP = -1, litNearOn = -1, litNearTexel = -1;
     std::vector<int> matLocs_;
     float curMat_[3] = {-1, -1, -1};
+    int cloudLocs_[4] = {-2, -2, -2, -2};
     bool groundNext_ = false;
     // Auto exposure: the frame's brightness measured small, then eased toward (ping-pong 1x1 targets).
     Shader lumSh{}, adaptSh{};

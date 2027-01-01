@@ -58,6 +58,26 @@ uniform sampler2D groundMap; uniform vec4 groundRect; uniform float skyNight; un
 // its layers (gravel, bedrock, dust, frost) and noise to break up tiling.
 uniform sampler2D surfMap; uniform sampler2D layerMap; uniform sampler2D noiseMap;
 uniform float surfOn; uniform float terrain; uniform float detailOn;
+// Clouds: thin water-ice streaks high over the land (a layer 1.5 km up), drifting.
+uniform float cloudK; uniform float cloudT;
+float cHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float cNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float cloudAt(vec2 q) {  // q: metres on the cloud layer; 0 clear .. 1 thick
+    vec2 p = q * vec2(0.0016, 0.0042) + vec2(cloudT * 0.004, cloudT * 0.0011);  // stretched along the wind
+    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * 4.1 + 3.3) + 0.0625 * cNoise(p * 8.3 + 1.7);
+    float lo = 0.78 - cloudK * 0.36;
+    return smoothstep(lo, lo + 0.22, n);
+}
+float cloudShade(vec3 p) {
+    if (cloudK <= 0.0) return 1.0;
+    vec3 ts = normalize(-sunDir);
+    if (ts.y < 0.05) return 1.0;
+    return 1.0 - 0.6 * cloudAt(p.xz + ts.xz * (1500.0 - p.y) / ts.y);
+}
 uniform vec3 gravelCol; uniform vec3 bedrockCol; uniform vec3 dustCol; uniform vec3 frostCol;
 uniform vec4 layers; uniform float frostAbove;
 // Buildings gather dust at their feet and in streaks; blasts leave scorch marks (xyz, radius; strength).
@@ -309,7 +329,7 @@ void main() {
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
     vec3 spec = D * G * F / (4.0 * ndl * ndv + 1e-4);
     vec3 kd = (1.0 - F) * (1.0 - metal);
-    float sh = sunShadow(fragPos, n, ndl);
+    float sh = sunShadow(fragPos, n, ndl) * cloudShade(fragPos);
     vec3 sun = lin(sunColor) * SUN * sh;
     vec3 col = (kd * albedo + spec * PI) * ndl * sun;
 
@@ -360,6 +380,21 @@ uniform sampler2D texture0;
 uniform vec3 viewPos; uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunDirSky;
 uniform float night; uniform float space; uniform vec3 sunCol;
 out vec4 finalColor;
+// Clouds: thin water-ice streaks high over the land (a layer 1.5 km up), drifting.
+uniform float cloudK; uniform float cloudT;
+float cHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float cNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float cloudAt(vec2 q) {  // q: metres on the cloud layer; 0 clear .. 1 thick
+    vec2 p = q * vec2(0.0016, 0.0042) + vec2(cloudT * 0.004, cloudT * 0.0011);  // stretched along the wind
+    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * 4.1 + 3.3) + 0.0625 * cNoise(p * 8.3 + 1.7);
+    float lo = 0.78 - cloudK * 0.36;
+    return smoothstep(lo, lo + 0.22, n);
+}
+
 const float PI = 3.14159265;
 // The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
 uniform sampler2D skyLut; uniform float skyOn; uniform vec3 toSunSky; uniform float legacySky;
@@ -420,6 +455,14 @@ void main() {
             vec3 nightSky = lin(nebula(d) * 0.6) + lin(stars(d)) * 2.0;
             ph += nightSky * smoothstep(-0.05, 0.15, d.y) * night;
             col = mix(ph, col, legacySky);
+        }
+        if (cloudK > 0.0 && d.y > 0.0) {
+            vec3 cp = viewPos + d * (1500.0 - viewPos.y) / max(d.y, 0.02);
+            float c = cloudAt(cp.xz) * smoothstep(0.015, 0.16, d.y);
+            // lit from the sun behind them (a bright silver edge), from the sky around them, and dim at night
+            vec3 amb = skyOn > 0.5 ? mix(skyL(vec3(0.0, 1.0, 0.0), 4.0), lin(skyTop), legacySky) : lin(skyTop);
+            vec3 cc = amb * 1.6 + lin(sunCol) * (0.55 + 2.2 * pow(sd, 6.0)) * (1.0 - night * 0.9);
+            col = mix(col, cc, c * 0.8);
         }
     }
     finalColor = vec4(col, 1.0);
@@ -1396,6 +1439,13 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
             set1(sh, skyLocs_[k][2], L.legacySky);
         }
         set1(lit, litSkyNight, L.night);
+        if (cloudLocs_[0] == -2) {
+            cloudLocs_[0] = GetShaderLocation(lit, "cloudK"); cloudLocs_[1] = GetShaderLocation(lit, "cloudT");
+            cloudLocs_[2] = GetShaderLocation(sky, "cloudK"); cloudLocs_[3] = GetShaderLocation(sky, "cloudT");
+        }
+        float ck = L.space ? 0.0f : L.cloud;
+        set1(lit, cloudLocs_[0], fancy ? ck : 0.0f); set1(lit, cloudLocs_[1], L.cloudT);
+        set1(sky, cloudLocs_[2], ck); set1(sky, cloudLocs_[3], L.cloudT);
         set3(sky, skySunCol, L.sunColor);
     }
     contactOK_ = !L.space;
