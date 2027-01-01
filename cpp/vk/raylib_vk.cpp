@@ -368,13 +368,48 @@ void ToggleBorderlessWindowed() {
         C.borderless = true;
         C.flags |= FLAG_BORDERLESS_WINDOWED_MODE;
     } else {
-        glfwSetWindowAttrib(C.win, GLFW_DECORATED, GLFW_TRUE);
+        glfwSetWindowAttrib(C.win, GLFW_DECORATED, (C.flags & FLAG_WINDOW_UNDECORATED) ? GLFW_FALSE : GLFW_TRUE);
         glfwSetWindowMonitor(C.win, nullptr, C.savedX, C.savedY, C.savedW, C.savedH, GLFW_DONT_CARE);
         onSize(C.win, C.savedW, C.savedH);
         C.borderless = false;
         C.flags &= ~unsigned(FLAG_BORDERLESS_WINDOWED_MODE);
     }
     vkr::windowResized();
+}
+
+// The window itself (the game's own title bar moves, sizes and closes it).
+void* GetWindowHandle() { return C.win; }
+Vector2 GetWindowPosition() {
+    int x = 0, y = 0;
+    if (C.win) glfwGetWindowPos(C.win, &x, &y);
+    return {float(x), float(y)};
+}
+void MinimizeWindow() { if (C.win) glfwIconifyWindow(C.win); }
+void MaximizeWindow() { if (C.win) glfwMaximizeWindow(C.win); }
+void RestoreWindow() { if (C.win) glfwRestoreWindow(C.win); }
+bool IsWindowMaximized() { return C.win && glfwGetWindowAttrib(C.win, GLFW_MAXIMIZED); }
+void SetWindowState(unsigned int flags) {
+    if (flags & FLAG_WINDOW_UNDECORATED) {
+        C.flags |= FLAG_WINDOW_UNDECORATED;
+        if (C.win && !C.borderless) glfwSetWindowAttrib(C.win, GLFW_DECORATED, GLFW_FALSE);
+    }
+}
+void ClearWindowState(unsigned int flags) {
+    if (flags & FLAG_WINDOW_UNDECORATED) {
+        C.flags &= ~unsigned(FLAG_WINDOW_UNDECORATED);
+        if (C.win && !C.borderless) glfwSetWindowAttrib(C.win, GLFW_DECORATED, GLFW_TRUE);
+    }
+}
+bool IsCursorHidden() { return C.win && glfwGetInputMode(C.win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED; }
+void SetMouseCursor(int cursor) {
+    static GLFWcursor* made[11]{};
+    if (!C.win || cursor < 0 || cursor > 10) return;
+    static const int shapes[11] = {GLFW_ARROW_CURSOR, GLFW_ARROW_CURSOR, GLFW_IBEAM_CURSOR, GLFW_CROSSHAIR_CURSOR, GLFW_POINTING_HAND_CURSOR,
+                                   GLFW_RESIZE_EW_CURSOR, GLFW_RESIZE_NS_CURSOR, GLFW_RESIZE_NWSE_CURSOR, GLFW_RESIZE_NESW_CURSOR,
+                                   GLFW_RESIZE_ALL_CURSOR, GLFW_NOT_ALLOWED_CURSOR};
+    if (cursor == 0) { glfwSetCursor(C.win, nullptr); return; }
+    if (!made[cursor]) made[cursor] = glfwCreateStandardCursor(shapes[cursor]);
+    glfwSetCursor(C.win, made[cursor]);
 }
 
 void EnableCursor() {

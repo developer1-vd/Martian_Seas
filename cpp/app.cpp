@@ -286,6 +286,10 @@ typedef struct GLFWwindow GLFWwindow;
 typedef void (*GLFWmousebuttonfun)(GLFWwindow*, int, int, int);
 GLFWmousebuttonfun glfwSetMouseButtonCallback(GLFWwindow*, GLFWmousebuttonfun);
 GLFWwindow* glfwGetCurrentContext(void);
+#if !defined(__EMSCRIPTEN__)
+void glfwGetCursorPos(GLFWwindow*, double*, double*);
+void glfwGetWindowPos(GLFWwindow*, int*, int*);
+#endif
 }
 namespace clicks {
 GLFWmousebuttonfun inner = nullptr;
@@ -321,7 +325,215 @@ void afterFrame() {
     ++frame;
 }
 }  // namespace clicks
-#define EndDrawing() (msEndDrawing(), clicks::afterFrame())  // (msEndDrawing also reads the controller)
+
+// ---------------------------------------------------------------------------
+// The game's own window bar. The system's title bar is switched off and this
+// one is drawn on top of every screen instead: drag it to move the window,
+// double-click it to maximize, and use its fullscreen, minimize, maximize and
+// close buttons. The window's edges still resize it. It hides while the mouse
+// is captured (in a match) and in fullscreen. Settings -> Window bar switches
+// back to the system's bar (kept in window.txt in the data folder).
+// ---------------------------------------------------------------------------
+namespace winbar {
+#if defined(__EMSCRIPTEN__)
+constexpr bool kDesktop = false;  // in a browser the page is the window
+#else
+constexpr bool kDesktop = true;
+#endif
+bool own = true;     // the game's bar (false: the system's)
+bool loaded = false;
+enum { NONE, MOVE, SIZE, BUTTON };
+int mode = NONE, edges = 0, pressedBtn = -1, cursorNow = MOUSE_CURSOR_DEFAULT;
+Vector2 grab{}, startPos{};
+float grabFrac = 0, grabY = 0;
+int startW = 0, startH = 0;
+double lastClick = -1;
+enum { B_CLOSE, B_MAX, B_MIN, B_FULL, B_COUNT };
+
+std::string file() { return dataDir() + "/window.txt"; }
+void load() {
+    loaded = true;
+    std::ifstream f(file());
+    std::string line;
+    while (std::getline(f, line))
+        if (line == "bar=system") own = false;
+        else if (line == "bar=game") own = true;
+}
+void setOwn(bool on) {
+    own = on;
+    std::ofstream f(file());
+    f << (on ? "bar=game" : "bar=system") << "\n";
+}
+bool fullscreen() { return IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE); }
+// The bar's height in pixels.
+float height() { return std::max(26.0f, std::round(38 * K())); }
+bool shown() { return kDesktop && own && loaded && !fullscreen() && !IsCursorHidden() && GetScreenHeight() > 0; }
+// The mouse on the whole screen. Asked of the system right now: raylib's mouse
+// position is from the last input event, measured from where the window was
+// then, so a window being dragged would chase it and overshoot.
+Vector2 globalMouse() {
+#if !defined(__EMSCRIPTEN__)
+    if (GLFWwindow* w = (GLFWwindow*)GetWindowHandle()) {
+        int wx = 0, wy = 0;
+        double mx = 0, my = 0;
+        glfwGetWindowPos(w, &wx, &wy);
+        glfwGetCursorPos(w, &mx, &my);
+        return {float(wx + mx), float(wy + my)};
+    }
+#endif
+    Vector2 w = GetWindowPosition(), m = GetMousePosition();
+    return {w.x + m.x, w.y + m.y};
+}
+Rectangle button(int b) {
+    float h = height(), w = std::round(h * 1.45f);
+    return {GetScreenWidth() - w * (b + 1), 0, w, h};
+}
+void setCursor(int c) {
+    if (c == cursorNow) return;
+    cursorNow = c;
+    SetMouseCursor(c);
+}
+void toggleMax() { if (IsWindowMaximized()) RestoreWindow(); else MaximizeWindow(); }
+void drawIcon(int b, Rectangle r, Color c) {
+    float cx = r.x + r.width / 2, cy = r.y + r.height / 2, s = std::round(r.height * 0.15f), th = std::max(1.0f, std::round(r.height / 26));
+    auto line = [&](float x1, float y1, float x2, float y2) { DrawLineEx({x1, y1}, {x2, y2}, th, c); };
+    auto box = [&](float x, float y, float w, float h) { DrawRectangleLinesEx({x, y, w, h}, th, c); };
+    switch (b) {
+        case B_CLOSE: line(cx - s, cy - s, cx + s, cy + s); line(cx - s, cy + s, cx + s, cy - s); break;
+        case B_MIN: line(cx - s, cy, cx + s, cy); break;
+        case B_MAX:
+            if (IsWindowMaximized()) {
+                float q = std::round(s * 0.5f);
+                box(cx - s, cy - s + q, 2 * s - q, 2 * s - q);
+                line(cx - s + q, cy - s, cx + s, cy - s);
+                line(cx + s, cy - s, cx + s, cy + s - q);
+            } else {
+                box(cx - s, cy - s, 2 * s, 2 * s);
+            }
+            break;
+        case B_FULL: {
+            float k = std::round(s * 0.7f);
+            for (int sx : {-1, 1})
+                for (int sy : {-1, 1}) {
+                    float x = cx + sx * s, y = cy + sy * s;
+                    line(x, y, x - sx * k, y);
+                    line(x, y, x, y - sy * k);
+                }
+            break;
+        }
+    }
+}
+// Which window edges (1 left, 2 right, 4 top, 8 bottom) the mouse is on.
+int edgesAt(Vector2 m) {
+    if (IsWindowMaximized()) return 0;
+    float g = std::max(5.0f, std::round(7 * K()));
+    int e = 0;
+    if (m.x < g) e |= 1;
+    if (m.x >= GetScreenWidth() - g) e |= 2;
+    if (m.y < g * 0.6f) e |= 4;
+    if (m.y >= GetScreenHeight() - g) e |= 8;
+    return e;
+}
+int cursorFor(int e) {
+    if ((e & 5) == 5 || (e & 10) == 10) return MOUSE_CURSOR_RESIZE_NWSE;
+    if ((e & 6) == 6 || (e & 9) == 9) return MOUSE_CURSOR_RESIZE_NESW;
+    if (e & 3) return MOUSE_CURSOR_RESIZE_EW;
+    if (e & 12) return MOUSE_CURSOR_RESIZE_NS;
+    return MOUSE_CURSOR_DEFAULT;
+}
+
+// Once a frame, just before it is shown.
+void frame() {
+    if (!kDesktop) return;
+    if (!loaded) load();
+    // The system's bar off while the game's is in use (leaving fullscreen turns it back on).
+    if (!fullscreen()) {
+        if (own && !IsWindowState(FLAG_WINDOW_UNDECORATED)) SetWindowState(FLAG_WINDOW_UNDECORATED);
+        if (!own && IsWindowState(FLAG_WINDOW_UNDECORATED)) ClearWindowState(FLAG_WINDOW_UNDECORATED);
+    }
+    if (!shown()) {
+        mode = NONE;
+        pressedBtn = -1;
+        if (!IsCursorHidden()) setCursor(MOUSE_CURSOR_DEFAULT);
+        return;
+    }
+    Vector2 m = GetMousePosition();
+    float h = height();
+    int W = GetScreenWidth();
+    bool down = IsMouseButtonDown(MOUSE_BUTTON_LEFT), pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    int hover = -1;
+    for (int b = 0; b < B_COUNT; ++b)
+        if (Rectangle r = button(b); m.x >= r.x && m.x < r.x + r.width && m.y >= r.y && m.y < r.y + r.height) hover = b;
+    int e = hover < 0 ? edgesAt(m) : 0;
+
+    // Start a move, a resize or a button press.
+    if (pressed && mode == NONE) {
+        if (e) {
+            mode = SIZE, edges = e, grab = globalMouse(), startPos = GetWindowPosition();
+            startW = W, startH = GetScreenHeight();
+        } else if (hover >= 0) {
+            mode = BUTTON, pressedBtn = hover;
+        } else if (m.y < h) {
+            if (GetTime() - lastClick < 0.35) { toggleMax(); lastClick = -1; }
+            else {
+                lastClick = GetTime();
+                mode = MOVE, grab = globalMouse(), grabFrac = m.x / std::max(1, W), grabY = m.y;
+            }
+        }
+    }
+    if (mode == MOVE) {
+        Vector2 g = globalMouse();
+        if (!down) mode = NONE;
+        else if (std::fabs(g.x - grab.x) + std::fabs(g.y - grab.y) > 3) {
+            if (IsWindowMaximized()) RestoreWindow();  // dragging a maximized window off its spot
+            SetWindowPosition(int(g.x - grabFrac * GetScreenWidth()), int(g.y - grabY));
+        }
+    } else if (mode == SIZE) {
+        if (!down) mode = NONE;
+        else {
+            Vector2 g = globalMouse();
+            float dx = g.x - grab.x, dy = g.y - grab.y;
+            int w = startW, hh = startH, x = int(startPos.x), y = int(startPos.y);
+            if (edges & 2) w = startW + int(dx);
+            if (edges & 8) hh = startH + int(dy);
+            if (edges & 1) w = startW - int(dx);
+            if (edges & 4) hh = startH - int(dy);
+            w = std::max(w, 640), hh = std::max(hh, 360);
+            if (edges & 1) x = int(startPos.x) + startW - w;
+            if (edges & 4) y = int(startPos.y) + startH - hh;
+            if (w != W || hh != GetScreenHeight()) SetWindowSize(w, hh);
+            if (edges & 5) SetWindowPosition(x, y);
+        }
+    } else if (mode == BUTTON && !down) {
+        int b = pressedBtn;
+        mode = NONE, pressedBtn = -1;
+        if (b == hover) switch (b) {
+            case B_CLOSE: gQuit = true; break;
+            case B_MAX: toggleMax(); break;
+            case B_MIN: MinimizeWindow(); break;
+            case B_FULL: ToggleBorderlessWindowed(); return;
+        }
+    }
+    setCursor(cursorFor(mode == SIZE ? edges : mode == NONE ? e : 0));
+
+    // Draw: a dark strip with a thin orange line under it, the name on the left, the buttons on the right.
+    Color accent{232, 93, 52, 255};
+    DrawRectangleGradientV(0, 0, W, int(h), Color{8, 6, 12, 235}, Color{14, 10, 18, 215});
+    DrawRectangle(0, int(h) - 1, W, 1, Color{accent.r, accent.g, accent.b, 90});
+    float k = K(), pad = std::round(h * 0.42f), r = std::round(h * 0.2f);
+    DrawCircleV({pad + r, h / 2}, r, accent);
+    DrawCircleV({pad + r * 0.75f, h / 2 - r * 0.3f}, r * 0.35f, Color{255, 190, 150, 120});
+    float ts = h * 0.46f / k;
+    gfx.textFace(gfx.FACE_COND_BOLD, "MARTIAN SEAS", (pad + r * 2 + h * 0.35f) / k, (h / 2) / k - ts * 0.56f, ts, Color{236, 228, 218, 235}, 0.16f);
+    for (int b = 0; b < B_COUNT; ++b) {
+        Rectangle br = button(b);
+        bool hot = hover == b && (mode == NONE || pressedBtn == b), held = pressedBtn == b && hover == b;
+        if (hot) DrawRectangleRec(br, b == B_CLOSE ? Color{210, 48, 38, (unsigned char)(held ? 255 : 225)} : Color{255, 255, 255, (unsigned char)(held ? 46 : 26)});
+        drawIcon(b, br, hot && b == B_CLOSE ? WHITE : Color{226, 218, 210, (unsigned char)(hot ? 255 : 190)});
+    }
+}
+}  // namespace winbar
+#define EndDrawing() (winbar::frame(), msEndDrawing(), clicks::afterFrame())  // (msEndDrawing also reads the controller)
 
 // Mouse look. In a browser with the pointer locked, raylib counts only the last
 // mouse movement of each frame and drops the rest, so turning felt slow and
@@ -9135,52 +9347,65 @@ void controllerScreen() {
 }
 
 void settingsMenu() {
-    int sel = 0;
+    enum { LANG, GRAPHICS, AUTOQ, CAMFOOT, CAMSPACE, MOUSE, INVERT, FULL, WINBAR, FPS, TOUCH, DOOM, PARADOX, SOUND, SERVER, PAD, COLOUR, BACK };
+    int selId = LANG;
     for (;;) {
-        std::vector<std::string> items = {
-            opt("Language", langName(gLang)),
-            opt("Graphics", qualityName()),
-            opt("Auto quality", onOff(settings.autoQuality)),
-            opt("Camera on foot", camName(settings.camMode)),
-            opt("Camera in space", spaceCamName(settings.spaceCam)),
-            opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))),
-            opt("Invert mouse", onOff(settings.invertY)),
-            opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE))),
-            opt("Show FPS", onOff(settings.showFps)),
-            opt("Touch controls", touch::modeName(touch::mode)),
-            opt("Doomsday rocket", tr(settings.doom == 0 ? "never" : settings.doom == 1 ? "sometimes" : "often")),
-            opt("Time paradoxes", tr(settings.paradox == 0 ? "never" : settings.paradox == 1 ? "sometimes" : "often")),
-            tr("Sound, chat and voice"),
-            opt("Online server", [] {
-                OnlineServer o = loadOnlineServer();
-                return o.on() ? o.label() : std::string(tr("off"));
-            }()),
-            tr("Controller"),
-            opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic")),
-            tr("Back"),
+        std::vector<std::pair<int, std::string>> rows = {
+            {LANG, opt("Language", langName(gLang))},
+            {GRAPHICS, opt("Graphics", qualityName())},
+            {AUTOQ, opt("Auto quality", onOff(settings.autoQuality))},
+            {CAMFOOT, opt("Camera on foot", camName(settings.camMode))},
+            {CAMSPACE, opt("Camera in space", spaceCamName(settings.spaceCam))},
+            {MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f)))},
+            {INVERT, opt("Invert mouse", onOff(settings.invertY))},
+            {FULL, opt("Fullscreen", onOff(IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)))},
+            {WINBAR, opt("Window bar", winbar::own ? std::string("Martian Seas") : std::string(tr("System")))},
+            {FPS, opt("Show FPS", onOff(settings.showFps))},
+            {TOUCH, opt("Touch controls", touch::modeName(touch::mode))},
+            {DOOM, opt("Doomsday rocket", tr(settings.doom == 0 ? "never" : settings.doom == 1 ? "sometimes" : "often"))},
+            {PARADOX, opt("Time paradoxes", tr(settings.paradox == 0 ? "never" : settings.paradox == 1 ? "sometimes" : "often"))},
+            {SOUND, tr("Sound, chat and voice")},
+            {SERVER, opt("Online server", [] {
+                 OnlineServer o = loadOnlineServer();
+                 return o.on() ? o.label() : std::string(tr("off"));
+             }())},
+            {PAD, tr("Controller")},
+            {COLOUR, opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic"))},
+            {BACK, tr("Back")},
         };
-        if (kWebDemo) items.erase(items.begin() + 12, items.begin() + 14);  // no multiplayer in the browser demo
-        int c = Menu::choose(tr("Settings"), items, kWebDemo && sel >= 12 ? sel - 2 : sel);
-        if (kWebDemo && c >= 12) c += 2;
-        if (c < 0 || c == 16) return;
-        if (c == 14) { controllerScreen(); sel = c; continue; }
-        if (c == 15) { gfx.vivid = !gfx.vivid; sel = c; continue; }
-        sel = c;
+        // No multiplayer in the browser demo, and there the page is the window.
+        if (kWebDemo || !winbar::kDesktop)
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [](const auto& r) {
+                           return (kWebDemo && (r.first == SOUND || r.first == SERVER)) || (!winbar::kDesktop && r.first == WINBAR);
+                       }), rows.end());
+        std::vector<std::string> items;
+        int sel = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            items.push_back(rows[i].second);
+            if (rows[i].first == selId) sel = int(i);
+        }
+        int pick = Menu::choose(tr("Settings"), items, sel);
+        if (pick < 0 || pick >= int(rows.size())) return;
+        int c = selId = rows[pick].first;
         switch (c) {
-            case 0: languageMenu(); break;
-            case 1: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; gfx.fancy = true; settings.autoQuality = false; break;
-            case 2: settings.autoQuality = !settings.autoQuality; break;
-            case 3: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
-            case 4: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
-            case 5: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
-            case 6: settings.invertY = !settings.invertY; break;
-            case 7: ToggleBorderlessWindowed(); break;
-            case 8: settings.showFps = !settings.showFps; break;
-            case 9: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
-            case 10: settings.doom = (settings.doom + 1) % 3; break;
-            case 11: settings.paradox = (settings.paradox + 1) % 3; break;
-            case 12: chatAndVoiceMenu(); break;
-            case 13: onlineServerMenu(); break;
+            case BACK: return;
+            case LANG: languageMenu(); break;
+            case GRAPHICS: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; gfx.fancy = true; settings.autoQuality = false; break;
+            case AUTOQ: settings.autoQuality = !settings.autoQuality; break;
+            case CAMFOOT: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
+            case CAMSPACE: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
+            case MOUSE: settings.sensitivity = settings.sensitivity >= 0.005f ? 0.00125f : settings.sensitivity + 0.00125f; break;
+            case INVERT: settings.invertY = !settings.invertY; break;
+            case FULL: ToggleBorderlessWindowed(); break;
+            case WINBAR: winbar::setOwn(!winbar::own); break;
+            case FPS: settings.showFps = !settings.showFps; break;
+            case TOUCH: touch::mode = (touch::mode + 1) % touch::MODE_COUNT; break;
+            case DOOM: settings.doom = (settings.doom + 1) % 3; break;
+            case PARADOX: settings.paradox = (settings.paradox + 1) % 3; break;
+            case SOUND: chatAndVoiceMenu(); break;
+            case SERVER: onlineServerMenu(); break;
+            case PAD: controllerScreen(); break;
+            case COLOUR: gfx.vivid = !gfx.vivid; break;
         }
     }
 }

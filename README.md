@@ -143,6 +143,11 @@ saved. GitHub Actions signs each push with the owner's key (the secret
   resolution (4K for a 1080p window) and scaled down smoothly, so edges and
   textures stay crisp. The window can be resized or made fullscreen (F11) and
   everything, including the text and HUD, rebuilds itself for the new size.
+- **Its own window bar.** The game draws its own title bar in place of the
+  system's: drag it to move the window, double-click it to maximize, and use
+  its fullscreen, minimize, maximize and close buttons. The window's edges
+  still resize it. The bar hides in fullscreen and while the mouse is captured
+  in a match. Settings -> Window bar switches back to the system's bar.
   Text uses real fonts drawn large and scaled down, never stretched pixels.
   The font is [Martian Mono](https://github.com/evilmartians/mono) by Evil
   Martians (SIL Open Font License, `assets/fonts/MartianMono-OFL.txt`), in a

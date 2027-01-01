@@ -1423,6 +1423,8 @@ const Row kTable[] = {
     {"Colour style", "Estilo de color", "Style de couleur", "Farbstil", "Estilo de cor", "Цветовой стиль"},
     {"Vivid", "Vivo", "Vif", "Lebendig", "Vívido", "Яркий"},
     {"Classic", "Clásico", "Classique", "Klassisch", "Clássico", "Классический"},
+    {"Window bar", "Barra de ventana", "Barre de fenêtre", "Fensterleiste", "Barra da janela", "Панель окна"},
+    {"System", "Sistema", "Système", "System", "Sistema", "Системная"},
     {"ITS OWN GUN", "SU PROPIA ARMA", "SON PROPRE FUSIL", "EIGENE WAFFE", "ARMA PRÓPRIA", "СВОЁ ОРУЖИЕ"},
     {"Set every number yourself. It is made from no other gun.", "Ajusta cada número tú mismo. No parte de ninguna otra arma.", "Réglez chaque valeur vous-même. Il ne part d'aucune autre arme.", "Stelle jeden Wert selbst ein. Sie basiert auf keiner anderen Waffe.", "Defina cada número você mesmo. Não parte de nenhuma outra arma.", "Задайте все параметры сами. Оно не основано на другом оружии."},
     {"Main gun", "Arma principal", "Arme principale", "Hauptwaffe", "Arma principal", "Основное оружие"},

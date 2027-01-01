@@ -3,6 +3,13 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
+## Unreleased
+
+- The game draws its own window bar: drag it to move the window, double-click
+  to maximize, and fullscreen, minimize, maximize and close buttons. The edges
+  still resize the window. It hides in fullscreen and while the mouse is
+  captured in a match. Settings -> Window bar switches back to the system's.
+
 ## v1.3.0
 
 - **Online accounts move to Supabase.** The account server is now a Supabase project (its free plan is enough) instead of a self-hosted Nakama server: `server/supabase/schema.sql` sets it up in the project's SQL editor (every table and function starts with `ms_`, so nothing else in the project is touched), with the same checks on every save as before (earning allowances, the server's daily reward, paying for every item, no spending what you don't have), linked alts, reports and crash reports. Players can't write to the tables at all; every change goes through a checked database function. Accounts are a name and a password kept by the database (bcrypt), with session tokens kept only as hashes, a lockout after ten wrong passwords and a limit on sign-ups per address; Supabase Auth isn't used, so none of its settings matter. Nakama, its Lua modules and the Caddy HTTPS setup are gone.
