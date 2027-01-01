@@ -82,7 +82,7 @@ float cloudShade(vec3 p) {
 uniform vec3 gravelCol; uniform vec3 bedrockCol; uniform vec3 dustCol; uniform vec3 frostCol;
 uniform vec4 layers; uniform float frostAbove;
 // Buildings gather dust at their feet and in streaks; blasts leave scorch marks (xyz, radius; strength).
-uniform float grime; uniform vec4 scorch[16]; uniform float scorchK[16]; uniform float scorchN;
+uniform float fabric; uniform float grime; uniform vec4 scorch[16]; uniform float scorchK[16]; uniform float scorchN;
 out vec4 finalColor;
 const float PI = 3.14159265;
 // The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
@@ -355,6 +355,12 @@ void main() {
     vec3 sun = lin(sunColor) * SUN * sh;
     vec3 col = (kd * albedo + spec * PI) * ndl * sun;
     if (ptN > 0.5) col += pointLit(fragPos, n, kd * albedo, rough) * 3.0;
+    if (fabric > 0.5) {  // suit cloth: light wraps softly round folds, a velvety sheen where it turns away
+        float fw = (1.0 - metal) * (1.0 - smoothstep(0.35, 0.6, gloss));
+        float wrap = max((dot(n, L) + 0.4) / 1.4, 0.0) - ndl;
+        float sheen = pow(1.0 - ndv, 4.0) * (0.3 + 0.7 * max(dot(n, L) + 0.25, 0.0));
+        col += (kd * albedo * wrap * 0.3 + mix(albedo, vec3(1.0), 0.5) * sheen * 0.22) * sun * fw;
+    }
 
     // ambient: sky above, red dust bounce below, darker in creases and near the ground
     float hemi = 0.5 + 0.5 * n.y;
@@ -1679,6 +1685,12 @@ void Gfx::setMaterialMode(float surfOn, float terrain, float grime) {
     if (surfOn != curMat_[0]) { set1(lit, matLocs_[0], surfOn); curMat_[0] = surfOn; }
     if (terrain != curMat_[1]) { set1(lit, matLocs_[1], terrain); curMat_[1] = terrain; }
     if (grime != curMat_[2]) { set1(lit, matLocs_[9], grime); curMat_[2] = grime; }
+}
+
+void Gfx::setFabric(bool on) {
+    static int loc = -2;
+    if (loc == -2) loc = GetShaderLocation(lit, "fabric");
+    if (loc >= 0 && !shadowPass) set1(lit, loc, on ? 1.0f : 0.0f);
 }
 
 void Gfx::setPointLights(const Vector4* pos, const Vector4* col, int n) {

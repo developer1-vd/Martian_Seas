@@ -755,6 +755,10 @@ void forgetImportedModel(const std::string& hash) {
 }
 
 void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
+    struct Cloth {
+        Cloth() { gfx.setFabric(true); }
+        ~Cloth() { gfx.setFabric(false); }
+    } cloth;
     AstroPose p = pose;
     static const CustomBody kPlain;
     const CustomBody& B = p.body ? *p.body : kPlain;
@@ -866,6 +870,39 @@ void drawAstronaut(const AstroPose& pose, Matrix baseIn) {
         leg[side].a = C(CH_ANKLE_L + o, leg[side].a);
     }
     float hipY = std::max(legReach(leg[0].h, leg[0].k, leg[0].a), legReach(leg[1].h, leg[1].k, leg[1].a)) * B.legs;
+    // Foot planting: each foot finds the ground under it. The hip drops to the
+    // lower one (a little), the leg over higher ground bends to meet it.
+    float plantK = (p.ground && p.dead < 0 && !p.seated && !p.gliding && !model) ? (1 - p.air) : 0.0f;
+    if (plantK > 0.01f) {
+        float up[2];
+        float baseY = base.m13, scale = std::max(0.2f, B.height);
+        for (int side = 0; side < 2; ++side) {
+            const LegAngles& L = leg[side];
+            float s = side ? 1.0f : -1.0f;
+            float f = (kThigh * std::sin(L.h) + kShin * std::sin(L.h + L.k)) * B.legs;  // ankle ahead of the hip
+            float yaw = -p.legYaw;
+            Vector3 local{f * std::cos(yaw), 0, 0.095f * s - f * std::sin(yaw)};
+            Vector3 wpos = Vector3Transform(local, base);
+            float g = (p.ground(wpos.x, wpos.z) - baseY) / scale;
+            up[side] = (g > 0.45f || g < -0.6f) ? 0.0f : std::clamp(g, -0.3f, 0.3f);  // a wall or a drop: not ground to stand on
+        }
+        float drop = std::min(0.0f, std::min(up[0], up[1]));
+        hipY += drop * plantK;
+        for (int side = 0; side < 2; ++side) {
+            float d = (up[side] - drop) * plantK / B.legs;  // how much shorter this leg must be
+            if (d < 0.003f) continue;
+            LegAngles& L = leg[side];
+            float fx = kThigh * std::sin(L.h) + kShin * std::sin(L.h + L.k);
+            float fy = kThigh * std::cos(L.h) + kShin * std::cos(L.h + L.k) - d;
+            float D = std::clamp(std::hypot(fx, fy), 0.12f, kThigh + kShin - 1e-4f);
+            float ck = std::clamp((D * D - kThigh * kThigh - kShin * kShin) / (2 * kThigh * kShin), -1.0f, 1.0f);
+            float k = -std::acos(ck);
+            float h = std::atan2(fx, fy) - std::atan2(kShin * std::sin(k), kThigh + kShin * std::cos(k));
+            L.a += (L.h + L.k) - (h + k);  // the boot keeps its angle to the ground
+            L.h = h;
+            L.k = k;
+        }
+    }
     float mv = p.moving;
     hipY += p.run * mv * 0.08f * std::max(0.0f, -std::cos(2 * p.gait));  // bounding flight on a run, in low gravity
     hipY += 0.004f * std::sin(t * 1.7f) * (1 - mv);                       // breathing

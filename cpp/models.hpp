@@ -28,6 +28,9 @@ struct AstroPose {
     float flinch = 0;      // 0..1 right after being hit
     float idle = 0;        // 0..1 standing still for a while
     float slope = 0;       // ground slope under you along your facing, radians
+    // Ground height (render y) at a render-space (x, z), for planting each foot
+    // on the ground under it; empty: flat ground at the body's feet.
+    std::function<float(float x, float z)> ground;
     float dead = -1;       // seconds since death (< 0 alive)
     float spawn = -1;      // seconds since spawning, while the beam-in plays (< 0: done)
     float glide = 0;       // wingsuit dive angle, radians (+ nose down)

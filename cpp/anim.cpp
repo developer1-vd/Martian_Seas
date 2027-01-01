@@ -76,6 +76,11 @@ void Animator::update(const Player& p, float ground, float dt) {
     float along = fwd * std::cos(legYaw_) + side * std::sin(legYaw_);  // negative when backpedalling
     float stepTurn = (speed < 0.4f && std::fabs(turn_) > 1.2f) ? std::fabs(turn_) * 0.3f : 0.0f;  // shuffle when turning on the spot
     if (air_ < 0.5f && !seated) gait_ += (along + stepTurn) / stride * 2 * PI * dt;
+    if (speed < 0.05f && stepTurn == 0 && moving_ > 0.02f && air_ < 0.5f && !seated) {
+        // stopping: finish the step so the feet come together instead of sliding
+        float target = std::round(gait_ / PI) * PI;
+        gait_ += std::clamp(target - gait_, -dt * 7, dt * 7);
+    }
     gait_ = std::fmod(gait_, 2 * PI * 64);
     float movingT = (seated || air_ > 0.5f) ? 0.0f : std::max(sstep(0.05f, 0.7f, speed), stepTurn > 0 ? 0.45f : 0.0f);
     moving_ = approach(moving_, movingT, dt, 0.1f);

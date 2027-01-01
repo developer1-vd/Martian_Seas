@@ -121,6 +121,7 @@ struct Gfx {
     Matrix camRot_{};
     Vector3 rayColor_{};
     bool depthSaved_ = false;
+    void setFabric(bool on);  // cloth shading (suits) for what is drawn next
     // TAA and motion blur (phase 7)
     bool taa = true;         // temporal smoothing in place of drawing at twice the size
     bool motionBlur = true;  // a short smear as the view moves

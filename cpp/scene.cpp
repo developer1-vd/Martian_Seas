@@ -1138,6 +1138,7 @@ void SurfaceView::drawPlayers(const World& w, int viewId, int camMode, float tim
             pose.slope = std::atan2(w.terrain(px + c, py + s) - w.terrain(px - c, py - s), 0.5f);
         }
         bool near = Vector3Distance(camera.position, to3(px, py, pz)) < 16;
+        if (near && p.vehicle < 0) pose.ground = [&w](float x, float z) { return w.groundAt(x, z, 0.06f); };
         pose.fine = !shadow && near;
         pose.lod = near ? 0 : 1;  // shadows use the same body mesh, so folds don't shadow themselves
         Matrix base = place(px, py, pz, pa);
@@ -1561,6 +1562,20 @@ void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     Vector3 up = Vector3CrossProduct(right, fwd);
     float bob = std::sin(p.walk * 3) * 0.012f, sway = std::cos(p.walk * 1.5f) * 0.01f;
     float recoil = p.flash > 0 ? p.flash * 0.6f : 0;
+    {  // weight: turning leaves the gun a touch behind, then it catches up
+        static float lastYaw = 0, lastPitch = 0, lagX = 0, lagY = 0;
+        static bool seen = false;
+        float dt = std::clamp(GetFrameTime(), 0.001f, 0.1f);
+        float yaw = std::atan2(fwd.z, fwd.x), pitch = std::asin(std::clamp(fwd.y, -1.0f, 1.0f));
+        float dy = seen ? wrapAngle(yaw - lastYaw) : 0.0f, dp = seen ? pitch - lastPitch : 0.0f;
+        seen = true;
+        lastYaw = yaw, lastPitch = pitch;
+        float k = 1 - std::exp(-dt / 0.09f);
+        lagX += (std::clamp(-dy / dt * 0.006f, -0.05f, 0.05f) - lagX) * k;
+        lagY += (std::clamp(-dp / dt * 0.006f, -0.04f, 0.04f) - lagY) * k;
+        sway += lagX;
+        bob += lagY;
+    }
     float jab = p.meleeT > 0 ? std::sin(PI * std::clamp(1 - p.meleeT / 0.35f, 0.0f, 1.0f)) : 0.0f;  // melee: thrust the gun
     Vector3 at = camera.position;
     at = Vector3Add(at, Vector3Scale(fwd, 0.3f - recoil * 0.5f + 0.18f * jab));
