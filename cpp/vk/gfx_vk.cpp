@@ -118,8 +118,8 @@ void Gfx::ensureTarget() {
     }
 }
 
-void Gfx::beginShadow(const SceneLight& L, Vector3 c, float radius) {
-    if (!shadows || !shadowRT.id) return;
+void Gfx::beginShadow(const SceneLight& L, Vector3 c, float radius, int cascade) {
+    if (!shadows || !shadowRT.id || cascade != 0) return;
     Vector3 f = Vector3Normalize(L.sunDir);
     if (f.y > -0.12f) f = Vector3Normalize({f.x, -0.12f, f.z});  // keep sunrise shadows a sane length
     Vector3 up0 = std::fabs(f.y) > 0.99f ? Vector3{1, 0, 0} : Vector3{0, 1, 0};
@@ -305,6 +305,9 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
     p.p0[3] = ao;
     vkr::drawMesh(vkr::PROG_LIT, int(m.vaoId), p, int(tex.id));
 }
+
+// The Vulkan renderer has no sky texture yet: updateSky's colours drive its gradient sky.
+void Gfx::renderSkyLut(const SceneLight&) {}
 
 void Gfx::drawSky(Vector3 cam, const SceneLight& L) {
     vkr::Globals& g = vkr::globals();

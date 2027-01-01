@@ -51,10 +51,22 @@ uniform vec3 fogColor; uniform float fogDensity; uniform vec3 viewPos;
 uniform float emissive; uniform float specular;
 uniform vec3 skyTop; uniform vec3 skyHorizon; uniform float space;
 uniform mat4 lightVP; uniform float shadowOn; uniform float shadowTexel;
+uniform sampler2D shadowNear; uniform mat4 lightVPNear; uniform float shadowNearOn; uniform float shadowNearTexel;
 uniform float bump; uniform float contactAO;
-uniform sampler2D groundMap; uniform vec4 groundRect;
+uniform sampler2D groundMap; uniform vec4 groundRect; uniform float skyNight;
 out vec4 finalColor;
 const float PI = 3.14159265;
+// The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
+uniform sampler2D skyLut; uniform float skyOn; uniform vec3 toSunSky; uniform float legacySky;
+vec2 lutUV(vec3 d) {
+    float el = asin(clamp(d.y, -1.0, 1.0));
+    vec2 h = d.xz, sn = toSunSky.xz;
+    float az = (dot(h, h) > 1e-8 && dot(sn, sn) > 1e-8) ? acos(clamp(dot(normalize(h), normalize(sn)), -1.0, 1.0)) : 0.0;
+    float e = sqrt(abs(el) / 1.5707963) * sign(el);
+    return vec2(az / 3.14159265, 0.5 + 0.5 * e);
+}
+vec3 skyL(vec3 d, float lod) { return textureLod(skyLut, lutUV(d), lod).rgb; }
+
 const float SUN = 2.5, AMB = 1.9;
 vec3 lin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -64,25 +76,42 @@ const vec2 poisson[16] = vec2[](
     vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420), vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
     vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590), vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790));
 
-float sunShadow(vec3 p, vec3 n, float ndl) {
-    if (shadowOn < 0.5) return 1.0;
-    vec3 wp = p + n * (0.012 + 0.045 * (1.0 - ndl));   // normal offset: no acne
-    vec4 lp = lightVP * vec4(wp, 1.0);
+// One shadow map: 1 lit .. 0 in shadow, and how far inside the map p is (0 at its edge).
+float shadowIn(sampler2D map, mat4 vp, float texel, float bias, vec3 wp, out float edge) {
+    vec4 lp = vp * vec4(wp, 1.0);
     vec3 c = lp.xyz / lp.w * 0.5 + 0.5;
     vec2 e = min(c.xy, 1.0 - c.xy);
-    float edge = smoothstep(0.0, 0.08, min(e.x, e.y));
-    if (edge <= 0.0 || c.z >= 1.0) return 1.0;
+    edge = smoothstep(0.0, 0.08, min(e.x, e.y));
+    if (edge <= 0.0 || c.z >= 1.0) { edge = 0.0; return 1.0; }
     float a = hash12(gl_FragCoord.xy) * 6.2831853;
     mat2 R = mat2(cos(a), sin(a), -sin(a), cos(a));
     float sum = 0.0;
     for (int i = 0; i < 16; ++i) {
-        float d = texture(shadowMap, c.xy + R * poisson[i] * (2.2 * shadowTexel)).r;
-        sum += (c.z - 0.00012 > d) ? 0.0 : 1.0;
+        float d = texture(map, c.xy + R * poisson[i] * (2.2 * texel)).r;
+        sum += (c.z - bias > d) ? 0.0 : 1.0;
     }
-    return mix(1.0, sum / 16.0, edge);
+    return sum / 16.0;
+}
+// Sun shadows: a small sharp map right around you, inside a wide one that reaches far.
+float sunShadow(vec3 p, vec3 n, float ndl) {
+    if (shadowOn < 0.5) return 1.0;
+    float edgeF, edgeN = 0.0;
+    float far = shadowIn(shadowMap, lightVP, shadowTexel, 0.00012, p + n * (0.012 + 0.045 * (1.0 - ndl)), edgeF);
+    float s = mix(1.0, far, edgeF);
+    if (shadowNearOn > 0.5) {
+        float nearS = shadowIn(shadowNear, lightVPNear, shadowNearTexel, 0.0004, p + n * (0.004 + 0.012 * (1.0 - ndl)), edgeN);
+        s = mix(s, nearS, edgeN);
+    }
+    return s;
 }
 
-vec3 envColor(vec3 r, vec3 L) {
+vec3 envColor(vec3 r, vec3 L, float rough) {
+    if (skyOn > 0.5 && space < 0.5) {
+        vec3 e = skyL(r, rough * 6.0) + lin(sunColor) * pow(max(dot(r, L), 0.0), 300.0) * 25.0 * (1.0 - rough);
+        if (legacySky <= 0.0) return e;
+        vec3 t = clamp(r.y * 2.2, 0.0, 1.0) * vec3(1.0);
+        return mix(e, mix(lin(skyHorizon), lin(skyTop), pow(t, vec3(0.7))), legacySky);
+    }
     if (space > 0.5) return vec3(0.004, 0.005, 0.012) + lin(sunColor) * pow(max(dot(r, L), 0.0), 600.0) * 40.0;
     float t = clamp(r.y * 2.2, 0.0, 1.0);
     vec3 sky = mix(lin(skyHorizon), lin(skyTop), pow(t, 0.7));
@@ -134,6 +163,14 @@ void main() {
     vec3 skyAmb = lin(ambient) * AMB;
     vec3 bounce = skyAmb * vec3(0.95, 0.62, 0.46) * 0.5 + lin(sunColor) * max(L.y, 0.0) * vec3(0.32, 0.17, 0.1) * (1.0 - space);
     vec3 amb = mix(bounce, skyAmb, hemi);
+    if (skyOn > 0.5 && space < 0.5) {
+        // The sky's own light: blurred sky texture round the normal (leaning up: the sky side),
+        // the sunlit ground bouncing from below, moonlight and starlight at night.
+        vec3 skyN = skyL(normalize(n + vec3(0.0, 0.7, 0.0)), 6.0), skyUp = skyL(vec3(0.0, 1.0, 0.0), 7.0);
+        vec3 gnd = skyUp * vec3(0.9, 0.62, 0.45) * 0.45 + lin(sunColor) * max(L.y, 0.0) * vec3(0.3, 0.16, 0.09);
+        vec3 a2 = mix(gnd, skyN * 1.15, hemi) + skyAmb * skyNight;
+        amb = mix(a2, amb, legacySky);
+    }
     float ao = 0.78 + 0.22 * hemi;
     if (contactAO > 0.5) {  // darker where things meet the ground, which follows the terrain
         float gh = groundRect.z > 0.0 ? texture(groundMap, (fragPos.xz + groundRect.xy) * groundRect.z).r * groundRect.w : 0.0;
@@ -142,7 +179,7 @@ void main() {
     vec3 Fa = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
     vec3 R = normalize(mix(reflect(-V, n), n, rough * rough));
     float horizon = clamp(1.0 + dot(reflect(-V, n), n), 0.0, 1.0);
-    vec3 env = envColor(R, L) * mix(0.35, 1.0, sh);
+    vec3 env = envColor(R, L, rough) * mix(0.35, 1.0, sh);
     col += (1.0 - Fa) * (1.0 - metal) * albedo * amb * ao;
     col += Fa * env * ao * horizon * horizon * mix(0.3, 1.0, gloss);
     // dusty rim light around silhouettes
@@ -154,6 +191,10 @@ void main() {
     float hAvg = max(0.5 * (fragPos.y + viewPos.y), 0.0);
     float f = 1.0 - exp(-dist * fogDensity * exp(-hAvg * 0.035));
     vec3 fogC = lin(fogColor) * 1.15 + lin(sunColor) * pow(max(dot(-V, L), 0.0), 8.0) * 0.6;
+    if (skyOn > 0.5 && space < 0.5) {  // aerial perspective: far things fade into the sky behind them
+        vec3 hd = normalize(vec3(-V.x, clamp(-V.y, 0.015, 0.25), -V.z));
+        fogC = mix(skyL(hd, 1.5) + lin(fogColor) * 0.6 * skyNight, fogC, legacySky);
+    }
     col = mix(col, fogC, clamp(f, 0.0, 1.0) * (1.0 - emissive * 0.7));
     finalColor = vec4(col, base.a);
 })";
@@ -162,9 +203,20 @@ const char* kSkyFS = R"(#version 330
 in vec3 fragPos; in vec2 fragUV; in vec3 fragNormal; in vec4 fragColor;
 uniform sampler2D texture0;
 uniform vec3 viewPos; uniform vec3 skyTop; uniform vec3 skyHorizon; uniform vec3 sunDirSky;
-uniform float night; uniform float space;
+uniform float night; uniform float space; uniform vec3 sunCol;
 out vec4 finalColor;
 const float PI = 3.14159265;
+// The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
+uniform sampler2D skyLut; uniform float skyOn; uniform vec3 toSunSky; uniform float legacySky;
+vec2 lutUV(vec3 d) {
+    float el = asin(clamp(d.y, -1.0, 1.0));
+    vec2 h = d.xz, sn = toSunSky.xz;
+    float az = (dot(h, h) > 1e-8 && dot(sn, sn) > 1e-8) ? acos(clamp(dot(normalize(h), normalize(sn)), -1.0, 1.0)) : 0.0;
+    float e = sqrt(abs(el) / 1.5707963) * sign(el);
+    return vec2(az / 3.14159265, 0.5 + 0.5 * e);
+}
+vec3 skyL(vec3 d, float lod) { return textureLod(skyLut, lutUV(d), lod).rgb; }
+
 vec3 lin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 vec3 stars(vec3 d) {
@@ -203,6 +255,17 @@ void main() {
         vec3 nightSky = lin(nebula(d) * 0.6) + lin(stars(d)) * 2.0;
         col = mix(col, nightSky * smoothstep(-0.05, 0.15, d.y) + col * 0.15, night);
         if (d.y < 0.0) col = mix(col, lin(skyHorizon * 0.8), clamp(-d.y * 6.0, 0.0, 1.0));
+        if (skyOn > 0.5) {
+            // The physically based sky, the sun's disk (in the colour of the light that gets through)
+            // with a soft glow at its edge, and the stars coming out as it gets dark.
+            vec3 ph = skyL(d, 0.0);
+            vec3 sc = lin(sunCol);
+            ph += sc * smoothstep(0.99955, 0.9997, sd) * 60.0 * (1.0 - night * 0.8);
+            ph += sc * pow(sd, 400.0) * 1.5 * (1.0 - night);
+            vec3 nightSky = lin(nebula(d) * 0.6) + lin(stars(d)) * 2.0;
+            ph += nightSky * smoothstep(-0.05, 0.15, d.y) * night;
+            col = mix(ph, col, legacySky);
+        }
     }
     finalColor = vec4(col, 1.0);
 })";
@@ -225,6 +288,54 @@ void main() {
     col += lin(atmoColor) * 1.6 * rim * atmo * smoothstep(-0.3, 0.4, nl);
     col = mix(col, albedo * 2.5, emissive);
     finalColor = vec4(col, 1.0);
+})";
+
+// The sky texture: the light of the whole sky worked out by single scattering
+// (gas and dust, as in gfx_common.cpp's atmoRadiance), once a frame, 256x128.
+// Across: the angle round from the sun (0..180 degrees; the sky is the same on
+// both sides). Up: the height above the horizon, packed closer near the horizon
+// where the colour changes fastest.
+const char* kSkyLutFS = R"(#version 330
+uniform vec3 toSunS; uniform vec3 bR; uniform float hR; uniform vec3 bMs; uniform vec3 bMa; uniform float hM; uniform vec3 gM;
+uniform float Rp; uniform float Rt; uniform float multi; uniform float intensity; uniform vec3 groundAlb; uniform vec2 lutSize;
+out vec4 finalColor;
+const float PI = 3.14159265;
+vec2 raySphere(vec3 o, vec3 d, float r) { float b = dot(o, d), c = dot(o, o) - r * r, h = b * b - c; if (h < 0.0) return vec2(-1.0); h = sqrt(h); return vec2(-b - h, -b + h); }
+vec3 hg(float c, vec3 g) { return (1.0 - g * g) / (4.0 * PI * pow(max(vec3(1e-4), 1.0 + g * g - 2.0 * g * c), vec3(1.5))); }
+vec3 ext(float r, float m) { return exp(-(bR * r + (bMs + bMa) * m)); }
+vec3 sunT(vec3 p, vec3 s) {
+    if (raySphere(p, s, Rp).x > 0.0) return vec3(0.0);
+    float tl = raySphere(p, s, Rt).y, dl = tl / 6.0, r = 0.0, m = 0.0;
+    for (int j = 0; j < 6; ++j) { float h = length(p + s * (dl * (float(j) + 0.5))) - Rp; r += exp(-h / hR) * dl; m += exp(-h / hM) * dl; }
+    return ext(r, m);
+}
+void main() {
+    vec2 uv = gl_FragCoord.xy / lutSize;
+    float az = uv.x * PI, e = uv.y * 2.0 - 1.0, el = sign(e) * e * e * PI * 0.5;
+    vec3 d = vec3(cos(el) * cos(az), sin(el), cos(el) * sin(az));
+    vec3 s = normalize(toSunS);
+    vec3 o = vec3(0.0, Rp + 0.05, 0.0);
+    float tmax = raySphere(o, d, Rt).y, g0 = raySphere(o, d, Rp).x;
+    bool ground = g0 > 0.0;
+    if (ground) tmax = g0;
+    const int N = 24;
+    float ds = tmax / float(N), odR = 0.0, odM = 0.0, c = dot(d, s);
+    float pr = 3.0 / (16.0 * PI) * (1.0 + c * c);
+    vec3 pm = hg(c, gM);
+    float up = clamp((s.y + 0.1) * 3.0, 0.0, 1.0);
+    vec3 msT = ext(0.0, hM * 0.6);
+    vec3 L = vec3(0.0);
+    for (int i = 0; i < N; ++i) {
+        vec3 p = o + d * (ds * (float(i) + 0.5));
+        float h = length(p) - Rp, dR = exp(-h / hR), dM = exp(-h / hM);
+        vec3 Tv = ext(odR + dR * ds * 0.5, odM + dM * ds * 0.5);
+        odR += dR * ds; odM += dM * ds;
+        vec3 sc = bR * dR * pr + bMs * dM * pm;
+        vec3 ms = (bR * dR + bMs * dM) * multi / (4.0 * PI) * up;
+        L += Tv * (sunT(p, s) * sc + ms * msT) * ds;
+    }
+    if (ground) L += ext(odR, odM) * sunT(o, s) * groundAlb * max(s.y, 0.0) / PI;
+    finalColor = vec4(L * intensity, 1.0);
 })";
 
 // Shadow pass: depth only.
@@ -262,6 +373,31 @@ void main() {
     finalColor = vec4(c, 1.0);
 })";
 
+// Auto exposure, step 1: the frame's log brightness, centre-weighted (weight in green).
+const char* kLumFS = R"(#version 330
+in vec2 uv; uniform sampler2D texture0; uniform vec2 texel;
+out vec4 finalColor;
+void main() {
+    vec3 c = (texture(texture0, uv + texel * vec2(-0.25, -0.25)).rgb + texture(texture0, uv + texel * vec2(0.25, -0.25)).rgb +
+              texture(texture0, uv + texel * vec2(-0.25, 0.25)).rgb + texture(texture0, uv + texel * vec2(0.25, 0.25)).rgb) * 0.25;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec2 d = (uv - 0.5) * vec2(1.6, 1.0);
+    float w = 0.25 + exp(-dot(d, d) * 5.0);
+    finalColor = vec4(log(max(l, 1e-4)) * w, w, 0.0, 1.0);
+})";
+
+// Auto exposure, step 2: ease the measured brightness toward the new one, like an eye adjusting.
+const char* kAdaptFS = R"(#version 330
+in vec2 uv; uniform sampler2D lumTex; uniform sampler2D prevTex; uniform float rate; uniform float fresh;
+out vec4 finalColor;
+void main() {
+    vec2 m = textureLod(lumTex, vec2(0.5), 8.0).rg;
+    float target = m.x / max(m.y, 1e-4);
+    float prev = texture(prevTex, vec2(0.5)).r;
+    float v = fresh > 0.5 ? target : prev + (target - prev) * rate;
+    finalColor = vec4(v, 0.0, 0.0, 1.0);
+})";
+
 // 3x3 tent upsample, added onto the next larger level.
 const char* kUpFS = R"(#version 330
 in vec2 uv; uniform sampler2D texture0; uniform vec2 texel; uniform float strength;
@@ -279,6 +415,7 @@ uniform float bloomStrength; uniform float exposure; uniform float time; uniform
 uniform vec2 sunUV; uniform float sunOn; uniform vec3 rayColor;   // light shafts
 uniform float aoOn; uniform vec2 nearFar; uniform vec2 tanHalf; uniform float aspect;
 uniform float cine; uniform mat4 camRot; uniform vec3 sunDirW; uniform vec3 sunColW; uniform vec3 fogColW; uniform float dustAmt;
+uniform sampler2D adaptTex; uniform float autoOn; uniform float expRef; uniform float expPow;
 vec2 ndcOf(vec2 p) { return p * 2.0 - 1.0; }
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float noise3(vec3 p) {
@@ -423,7 +560,9 @@ void main() {
         }
         c += st * vec3(0.6, 0.78, 1.0) * bloomStrength * 0.35;
     }
-    c = aces(c * exposure);
+    float ex = exposure;
+    if (autoOn > 0.5) ex *= clamp(exp((expRef - texture(adaptTex, vec2(0.5)).r) * expPow), 0.4, 3.5);  // the eye adjusting
+    c = aces(c * ex);
     c = pow(c, vec3(1.0 / 2.2));
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(vec3(l), c, 1.08);                                    // a touch more colour
@@ -578,6 +717,35 @@ RenderTexture2D loadHdrTarget(int w, int h, bool withDepth) {
     SetTextureWrap(t.texture, TEXTURE_WRAP_CLAMP);
     return t;
 }
+RenderTexture2D loadShadowTarget(int size) {
+    RenderTexture2D t{};
+    t.id = rlLoadFramebuffer();
+    if (!t.id) return t;
+    t.texture.width = t.texture.height = size;
+#if defined(__EMSCRIPTEN__)
+    // WebGL 2 wants a sized depth format, which raylib does not ask for.
+    glGenTextures(1, &t.depth.id);
+    glBindTexture(GL_TEXTURE_2D, t.depth.id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+#else
+    t.depth.id = rlLoadTextureDepth(size, size, false);
+#endif
+    t.depth.width = t.depth.height = size;
+    rlEnableFramebuffer(t.id);
+    rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
+    bool ok = rlFramebufferComplete(t.id);
+    rlDisableFramebuffer();
+    if (!ok) {
+        rlUnloadFramebuffer(t.id);
+        t = RenderTexture2D{};
+    }
+    return t;
+}
 // The shaders are GLSL 3.30; a browser (WebGL 2) wants GLSL ES 3.00 instead.
 Shader loadShader(const char* vs, const char* fs) {
 #if defined(__EMSCRIPTEN__)
@@ -606,6 +774,14 @@ bool Gfx::init() {
     up = loadShader(kQuadVS, kUpFS);
     post = loadShader(kQuadVS, kPostFS);
     reflect = loadShader(kLitVS, kReflectFS);
+    skyLut = loadShader(kQuadVS, kSkyLutFS);
+    lumSh = loadShader(kQuadVS, kLumFS);
+    adaptSh = loadShader(kQuadVS, kAdaptFS);
+    lumTexel = GetShaderLocation(lumSh, "texel");
+    adLum = GetShaderLocation(adaptSh, "lumTex"); adPrev = GetShaderLocation(adaptSh, "prevTex");
+    adRate = GetShaderLocation(adaptSh, "rate"); adFresh = GetShaderLocation(adaptSh, "fresh");
+    postAdapt = GetShaderLocation(post, "adaptTex"); postAutoOn = GetShaderLocation(post, "autoOn");
+    postExpRef = GetShaderLocation(post, "expRef"); postExpPow = GetShaderLocation(post, "expPow");
     litLocations(lit); litLocations(sky); litLocations(planet); litLocations(reflect);
     reflect.locs[SHADER_LOC_MAP_SPECULAR] = GetShaderLocation(reflect, "depthTex");
     rfViewProj = GetShaderLocation(reflect, "viewProj"); rfViewPos = GetShaderLocation(reflect, "viewPos");
@@ -623,7 +799,21 @@ bool Gfx::init() {
     postSunDirW = GetShaderLocation(post, "sunDirW"); postSunColW = GetShaderLocation(post, "sunColW");
     postFogColW = GetShaderLocation(post, "fogColW"); postDust = GetShaderLocation(post, "dustAmt");
     lit.locs[SHADER_LOC_MAP_METALNESS] = GetShaderLocation(lit, "shadowMap");
+    lit.locs[SHADER_LOC_MAP_ROUGHNESS] = GetShaderLocation(lit, "shadowNear");
+    litNearVP = GetShaderLocation(lit, "lightVPNear"); litNearOn = GetShaderLocation(lit, "shadowNearOn");
+    litNearTexel = GetShaderLocation(lit, "shadowNearTexel");
     lit.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(lit, "groundMap");
+    lit.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(lit, "skyLut");
+    sky.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(sky, "skyLut");
+    for (Shader* sh : {&lit, &sky}) {
+        skyLocs_[sh == &sky][0] = GetShaderLocation(*sh, "skyOn");
+        skyLocs_[sh == &sky][1] = GetShaderLocation(*sh, "toSunSky");
+        skyLocs_[sh == &sky][2] = GetShaderLocation(*sh, "legacySky");
+    }
+    litSkyNight = GetShaderLocation(lit, "skyNight");
+    skySunCol = GetShaderLocation(sky, "sunCol");
+    for (const char* n : {"toSunS", "bR", "hR", "bMs", "bMa", "hM", "gM", "Rp", "Rt", "multi", "intensity", "groundAlb", "lutSize"})
+        lutLocs_.push_back(GetShaderLocation(skyLut, n));
     litGroundRect = GetShaderLocation(lit, "groundRect");
     litSkyTop = GetShaderLocation(lit, "skyTop"); litSkyHorizon = GetShaderLocation(lit, "skyHorizon");
     litSpace = GetShaderLocation(lit, "space"); litLightVP = GetShaderLocation(lit, "lightVP");
@@ -659,37 +849,22 @@ bool Gfx::init() {
     mat.maps[MATERIAL_MAP_METALNESS].texture = white;
     mat.maps[MATERIAL_MAP_NORMAL].texture = white;
     setGround(Texture2D{}, 0);
+    // The sky texture, with mipmaps (blurred copies for ambient light and rough reflections).
+    skyLutRT = loadHdrTarget(256, 128, false);
+    rlGenTextureMipmaps(skyLutRT.texture.id, 256, 128, skyLutRT.texture.format, &skyLutRT.texture.mipmaps);
+    rlTextureParameters(skyLutRT.texture.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
+    mat.maps[MATERIAL_MAP_OCCLUSION].texture = skyLutRT.texture;
+    lumRT = loadHdrTarget(64, 32, false);
+    rlGenTextureMipmaps(lumRT.texture.id, 64, 32, lumRT.texture.format, &lumRT.texture.mipmaps);
+    rlTextureParameters(lumRT.texture.id, RL_TEXTURE_MIN_FILTER, RL_TEXTURE_FILTER_MIP_LINEAR);
+    for (auto& a : adaptRT) a = loadHdrTarget(1, 1, false);
+    skyMat.maps[MATERIAL_MAP_OCCLUSION].texture = skyLutRT.texture;
 
-    // Sun shadow map: a depth-only framebuffer.
-    shadowRT.id = rlLoadFramebuffer();
-    if (shadowRT.id) {
-        shadowRT.texture.width = shadowRT.texture.height = shadowSize;
-#if defined(__EMSCRIPTEN__)
-        // WebGL 2 wants a sized depth format, which raylib does not ask for.
-        glGenTextures(1, &shadowRT.depth.id);
-        glBindTexture(GL_TEXTURE_2D, shadowRT.depth.id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadowSize, shadowSize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-#else
-        shadowRT.depth.id = rlLoadTextureDepth(shadowSize, shadowSize, false);
-#endif
-        shadowRT.depth.width = shadowRT.depth.height = shadowSize;
-        rlEnableFramebuffer(shadowRT.id);
-        rlFramebufferAttach(shadowRT.id, shadowRT.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
-        bool ok = rlFramebufferComplete(shadowRT.id);
-        rlDisableFramebuffer();
-        if (!ok) {
-            rlUnloadFramebuffer(shadowRT.id);
-            shadowRT = RenderTexture2D{};
-            shadows = false;
-        }
-    } else {
-        shadows = false;
-    }
+    // Sun shadow maps: depth-only framebuffers, a wide one and a sharp one close by.
+    shadowRT = loadShadowTarget(shadowSize);
+    shadowNear = loadShadowTarget(shadowNearSize);
+    if (!shadowRT.id) shadows = false;
+    mat.maps[MATERIAL_MAP_ROUGHNESS].texture = white;
 
     ensureTarget();
     return true;
@@ -698,9 +873,14 @@ void Gfx::unload() {
     UnloadRenderTexture(target);
     for (int i = 0; i < bloomLevels; ++i) UnloadRenderTexture(bloom[i]);
     if (shadowRT.id) rlUnloadFramebuffer(shadowRT.id);
+    if (shadowNear.id) rlUnloadFramebuffer(shadowNear.id);
     UnloadShader(depth); UnloadShader(down); UnloadShader(up); UnloadShader(post); UnloadShader(reflect);
     if (sceneCopy.id) UnloadRenderTexture(sceneCopy);
-    UnloadShader(lit); UnloadShader(sky); UnloadShader(planet);
+    UnloadShader(lit); UnloadShader(sky); UnloadShader(planet); UnloadShader(skyLut); UnloadShader(lumSh); UnloadShader(adaptSh);
+    if (lumRT.id) UnloadRenderTexture(lumRT);
+    for (auto& a : adaptRT)
+        if (a.id) UnloadRenderTexture(a);
+    if (skyLutRT.id) UnloadRenderTexture(skyLutRT);
     unloadCommon();
 }
 
@@ -729,14 +909,17 @@ void Gfx::ensureTarget() {
     }
 }
 
-void Gfx::beginShadow(const SceneLight& L, Vector3 c, float radius) {
-    if (!shadows || !shadowRT.id) return;
+void Gfx::beginShadow(const SceneLight& L, Vector3 c, float radius, int cascade) {
+    RenderTexture2D& rt = cascade ? shadowNear : shadowRT;
+    int size = cascade ? shadowNearSize : shadowSize;
+    if (!shadows || !rt.id) return;
+    shadowCascade_ = cascade;
     Vector3 f = Vector3Normalize(L.sunDir);
     if (f.y > -0.12f) f = Vector3Normalize({f.x, -0.12f, f.z});  // keep sunrise shadows a sane length
     Vector3 up0 = std::fabs(f.y) > 0.99f ? Vector3{1, 0, 0} : Vector3{0, 1, 0};
     Vector3 r = Vector3Normalize(Vector3CrossProduct(f, up0)), u = Vector3CrossProduct(r, f);
     // Snap the centre to whole shadow texels so edges don't crawl as you move.
-    float texel = 2 * radius / shadowSize;
+    float texel = 2 * radius / size;
     float cr = std::floor(Vector3DotProduct(c, r) / texel) * texel, cu = std::floor(Vector3DotProduct(c, u) / texel) * texel;
     c = Vector3Add(Vector3Add(Vector3Scale(r, cr), Vector3Scale(u, cu)), Vector3Scale(f, Vector3DotProduct(c, f)));
     Camera3D cam{};
@@ -746,11 +929,11 @@ void Gfx::beginShadow(const SceneLight& L, Vector3 c, float radius) {
     cam.fovy = 2 * radius;
     cam.projection = CAMERA_ORTHOGRAPHIC;
     rlDrawRenderBatchActive();
-    BeginTextureMode(shadowRT);
+    BeginTextureMode(rt);
     rlClearScreenBuffers();
     rlSetClipPlanes(1, 300);
     BeginMode3D(cam);
-    lightVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    (cascade ? lightVPNear : lightVP) = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     rlDisableBackfaceCulling();
     shadowPass = true;
 }
@@ -763,7 +946,7 @@ void Gfx::endShadow() {
     EndTextureMode();
     rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);  // back to the defaults
     shadowPass = false;
-    shadowReady = true;
+    (shadowCascade_ ? shadowNearReady : shadowReady) = true;
 }
 
 void Gfx::beginScene(Color clear) {
@@ -778,7 +961,17 @@ void Gfx::beginScene(Color clear) {
     } else {
         mat.maps[MATERIAL_MAP_METALNESS].texture = white;
     }
-    shadowReady = false;
+    float nearOn = shadowReady && shadowNearReady ? 1.0f : 0.0f;
+    SetShaderValue(lit, litNearOn, &nearOn, SHADER_UNIFORM_FLOAT);
+    if (nearOn > 0) {
+        SetShaderValueMatrix(lit, litNearVP, lightVPNear);
+        float tx = 1.0f / shadowNearSize;
+        SetShaderValue(lit, litNearTexel, &tx, SHADER_UNIFORM_FLOAT);
+        mat.maps[MATERIAL_MAP_ROUGHNESS].texture = Texture2D{shadowNear.depth.id, shadowNearSize, shadowNearSize, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE};
+    } else {
+        mat.maps[MATERIAL_MAP_ROUGHNESS].texture = white;
+    }
+    shadowReady = shadowNearReady = false;
     BeginTextureMode(target);
     ClearBackground(clear);
 }
@@ -875,9 +1068,44 @@ void Gfx::present() {
             EndTextureMode();
         }
     }
+    // Auto exposure: measure this frame, then ease toward it.
+    bool meter = autoExp_ > 0.5f && lumRT.id && adaptRT[0].id && adaptRT[1].id;
+    if (meter) {
+        BeginTextureMode(lumRT);
+        BeginShaderMode(lumSh);
+        Vector2 tx{1.0f / 64, 1.0f / 32};
+        SetShaderValue(lumSh, lumTexel, &tx, SHADER_UNIFORM_VEC2);
+        pass(target.texture, lumRT);
+        EndShaderMode();
+        EndTextureMode();
+        int mips = 1;
+        rlGenTextureMipmaps(lumRT.texture.id, 64, 32, lumRT.texture.format, &mips);
+        int next = 1 - adaptIdx_;
+        BeginTextureMode(adaptRT[next]);
+        BeginShaderMode(adaptSh);
+        static const float speed = tune("ADAPT", 1.3f);
+        float rate = 1 - std::exp(-std::min(GetFrameTime(), 0.1f) * speed), fr = adaptFresh_ ? 1.0f : 0.0f;
+        SetShaderValue(adaptSh, adRate, &rate, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(adaptSh, adFresh, &fr, SHADER_UNIFORM_FLOAT);
+        SetShaderValueTexture(adaptSh, adLum, lumRT.texture);
+        SetShaderValueTexture(adaptSh, adPrev, adaptRT[adaptIdx_].texture);
+        DrawRectangle(0, 0, 1, 1, WHITE);
+        EndShaderMode();
+        EndTextureMode();
+        adaptIdx_ = next;
+        adaptFresh_ = false;
+    }
     Rectangle src{0, 0, float(target.texture.width), -float(target.texture.height)};
     Rectangle dst{0, 0, float(GetScreenWidth()), float(GetScreenHeight())};
     BeginShaderMode(post);
+    {
+        static const float ref = tune("EXPREF", -0.9f), pw = tune("EXPPOW", 0.6f);
+        float on = meter ? 1.0f : 0.0f;
+        SetShaderValue(post, postAutoOn, &on, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(post, postExpRef, &ref, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(post, postExpPow, &pw, SHADER_UNIFORM_FLOAT);
+        SetShaderValueTexture(post, postAdapt, adaptRT[adaptIdx_].id ? adaptRT[adaptIdx_].texture : white);
+    }
     float bs = (postFx && bloomLevels > 0) ? 0.075f : 0.0f, t = float(GetTime());
     SetShaderValueTexture(post, postBloom, bloomLevels > 0 ? bloom[0].texture : white);
     SetShaderValue(post, postBloomStrength, &bs, SHADER_UNIFORM_FLOAT);
@@ -901,6 +1129,9 @@ void Gfx::present() {
     SetShaderValueMatrix(post, postCamRot, camRot_);
     DrawTexturePro(target.texture, src, dst, {0, 0}, 0, WHITE);
     sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
+    skyLutReady_ = false;          // nor the physically based sky without updateSky
+    if (!meter) adaptFresh_ = true;  // and the next world scene starts measured afresh
+    autoExp_ = 0;
     EndShaderMode();
 }
 
@@ -914,6 +1145,18 @@ void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {
     set3(lit, litSkyTop, L.skyTop);
     set3(lit, litSkyHorizon, L.skyHorizon);
     set1(lit, litSpace, L.space ? 1.0f : 0.0f);
+    {
+        bool on = skyLutReady_ && L.atmo.on && !L.space;
+        Vector3 toSun = Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir));
+        for (int k = 0; k < 2; ++k) {
+            Shader sh = k ? sky : lit;
+            set1(sh, skyLocs_[k][0], on ? 1.0f : 0.0f);
+            set3(sh, skyLocs_[k][1], toSun);
+            set1(sh, skyLocs_[k][2], L.legacySky);
+        }
+        set1(lit, litSkyNight, L.night);
+        set3(sky, skySunCol, L.sunColor);
+    }
     contactOK_ = !L.space;
     set3(planet, plSunDir, Vector3Normalize(L.sunDir));
     set3(planet, plViewPos, viewPos);
@@ -970,6 +1213,30 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
     DrawMesh(m, mat, t);
+}
+
+void Gfx::renderSkyLut(const SceneLight& L) {
+    if (!skyLutRT.id || lutLocs_.size() < 13) return;
+    const Atmosphere& A = L.atmo;
+    Vector3 toSun = Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir));
+    // the sky texture works in the sun's own frame: the sun straight along +x, tilted up
+    float el = std::asin(std::clamp(toSun.y, -1.0f, 1.0f));
+    Vector3 sunF{std::cos(el), std::sin(el), 0};
+    auto s3 = [&](int i, Vector3 v) { SetShaderValue(skyLut, lutLocs_[size_t(i)], &v, SHADER_UNIFORM_VEC3); };
+    auto s1 = [&](int i, float v) { SetShaderValue(skyLut, lutLocs_[size_t(i)], &v, SHADER_UNIFORM_FLOAT); };
+    s3(0, sunF); s3(1, A.rayleigh); s1(2, A.rayleighH); s3(3, A.mieScatter); s3(4, A.mieAbsorb); s1(5, A.mieH); s3(6, A.mieG);
+    s1(7, A.planetR); s1(8, A.planetR + A.top); s1(9, A.multi); s1(10, A.intensity); s3(11, A.ground);
+    Vector2 sz{256, 128};
+    SetShaderValue(skyLut, lutLocs_[12], &sz, SHADER_UNIFORM_VEC2);
+    rlDrawRenderBatchActive();
+    BeginTextureMode(skyLutRT);
+    BeginShaderMode(skyLut);
+    DrawRectangle(0, 0, 256, 128, WHITE);
+    EndShaderMode();
+    EndTextureMode();
+    int mips = 1;
+    rlGenTextureMipmaps(skyLutRT.texture.id, 256, 128, skyLutRT.texture.format, &mips);
+    skyLutReady_ = true;
 }
 
 void Gfx::drawSky(Vector3 cam, const SceneLight& L) {

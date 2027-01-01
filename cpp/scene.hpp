@@ -28,6 +28,7 @@ struct WorldLook {
     float fog = 0.011f;
     bool water = false;  // shallow seas fill the low ground
     Color mapGround{120, 62, 38, 200};
+    Atmosphere atmo;  // its air, for the physically based sky (off: no air)
 };
 WorldLook worldLook(const Globe& g, bool ice);
 

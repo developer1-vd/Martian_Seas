@@ -251,10 +251,33 @@ void SurfaceView::clear() {
     built = false;
 }
 
+// Other worlds' air: Earth-like gas plus a haze or dust of the world's own colour.
+static Atmosphere alienAir(float gas, Vector3 hazeColour, float haze, float hazeH, float g, Vector3 ground) {
+    Atmosphere A;
+    A.on = true;
+    A.planetR = 3000, A.top = 60;
+    A.rayleigh = Vector3Scale({5.8e-3f, 13.5e-3f, 33.1e-3f}, gas);
+    A.rayleighH = 8;
+    Vector3 c{std::pow(hazeColour.x, 2.2f), std::pow(hazeColour.y, 2.2f), std::pow(hazeColour.z, 2.2f)};
+    float m = std::max({c.x, c.y, c.z, 1e-3f});
+    c = Vector3Scale(c, 1 / m);
+    A.mieScatter = Vector3Scale(c, haze);
+    A.mieAbsorb = Vector3Scale(Vector3Subtract({1, 1, 1}, c), haze * 0.5f);
+    A.mieH = hazeH;
+    A.mieG = {g, g, g};
+    A.multi = 0.3f;
+    A.intensity = 9;
+    A.ground = ground;
+    return A;
+}
+
 WorldLook worldLook(const Globe& g, bool ice) {
     WorldLook L;
     L.iceGround = ice;
-    if (g.mars()) return L;
+    if (g.mars()) {
+        L.atmo = marsAtmosphere();
+        return L;
+    }
     auto c = [](int r, int gg, int b, int a = 255) { return Color{(unsigned char)r, (unsigned char)gg, (unsigned char)b, (unsigned char)a}; };
     L.alienGround = !ice;
     switch (g.style) {
@@ -268,18 +291,21 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.dayTop = {0.32f, 0.48f, 0.72f}; L.dayHorizon = {0.78f, 0.86f, 0.95f};
             L.lowTop = {0.3f, 0.3f, 0.5f}; L.lowHorizon = {0.92f, 0.62f, 0.52f};
             L.dayAmbient = {0.32f, 0.36f, 0.45f}; L.fog = 0.012f; L.mapGround = c(170, 190, 210, 200);
+            L.atmo = alienAir(0.8f, {0.9f, 0.93f, 0.97f}, 0.012f, 1.5f, 0.8f, {0.55f, 0.6f, 0.68f});
             break;
         case STYLE_LAVA:
             L.groundDark = c(12, 10, 10); L.groundLight = c(70, 60, 56); L.rockTint = c(85, 72, 72);
             L.dayTop = {0.32f, 0.1f, 0.05f}; L.dayHorizon = {0.86f, 0.36f, 0.13f};
             L.lowTop = {0.25f, 0.06f, 0.05f}; L.lowHorizon = {0.9f, 0.25f, 0.08f};
             L.dayAmbient = {0.44f, 0.22f, 0.15f}; L.fog = 0.017f; L.mapGround = c(60, 40, 36, 200);
+            L.atmo = alienAir(0.15f, {0.95f, 0.45f, 0.2f}, 0.06f, 5, 0.7f, {0.05f, 0.03f, 0.03f});
             break;
         case STYLE_OCEAN:
             L.groundDark = c(70, 76, 58); L.groundLight = c(206, 194, 150); L.rockTint = c(150, 165, 150);
             L.dayTop = {0.2f, 0.46f, 0.6f}; L.dayHorizon = {0.64f, 0.85f, 0.86f};
             L.lowTop = {0.3f, 0.25f, 0.42f}; L.lowHorizon = {0.95f, 0.6f, 0.45f};
             L.dayAmbient = {0.3f, 0.37f, 0.39f}; L.fog = 0.01f; L.water = true; L.mapGround = c(150, 150, 110, 200);
+            L.atmo = alienAir(1.0f, {0.92f, 0.94f, 0.95f}, 0.008f, 1.2f, 0.78f, {0.2f, 0.22f, 0.15f});
             break;
         default: {  // rocky: one of a few colour schemes, picked by the seed
             switch (g.seed % 4) {
@@ -304,6 +330,9 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.lowHorizon = {0.9f, 0.55f, 0.4f};
             L.dayAmbient = Vector3Scale(L.dayHorizon, 0.45f);
             L.fog = 0.009f;
+            L.atmo = alienAir(0.55f, L.dayHorizon, 0.02f, 3, 0.72f,
+                              {std::pow(L.groundLight.r / 255.0f, 2.2f) * 0.6f, std::pow(L.groundLight.g / 255.0f, 2.2f) * 0.6f,
+                               std::pow(L.groundLight.b / 255.0f, 2.2f) * 0.6f});
             break;
         }
     }
@@ -619,6 +648,8 @@ void SurfaceView::setLight(const World& w) {
     float low = 1 - smooth(0.05f, 0.5f, std::sin(el));  // sunrise / sunset tint
     light.space = false;
     light.night = 1 - day;
+    light.atmo = look.atmo;
+    light.legacySky = 0;
     light.skySun = Vector3Negate(toSun);
     // At night the light comes softly from high up (Phobos, stars and the Milky Way).
     Vector3 moonDir{-0.3f, -0.9f, 0.3f};
@@ -649,6 +680,7 @@ void SurfaceView::setLight(const World& w) {
         light.sunColor = lerp3(light.sunColor, {1.2f, 0.45f, 0.2f}, k);
         light.fogColor = Vector3Scale(light.skyHorizon, 0.85f);
         light.night *= 1 - k;
+        light.legacySky = std::max(k, flash);
     }
 }
 
@@ -1289,11 +1321,18 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         Vector3 look = Vector3Subtract(camera.target, camera.position);
         look.y = 0;
         if (Vector3Length(look) > 1e-3f) focus = Vector3Add(focus, Vector3Scale(Vector3Normalize(look), camMode == CAM_TOP ? 0.0f : 12.0f));
-        gfx.beginShadow(light, focus, 34);
+        gfx.beginShadow(light, focus, 48);  // the wide map, reaching far
+        if (gfx.shadowPass) drawSolids(w, viewId, camMode, time, true);
+        gfx.endShadow();
+        // and a small sharp one right around you, where crisp contact shadows show most
+        Vector3 nearFocus = to3(me.x, me.y, me.z);
+        if (Vector3Length(look) > 1e-3f) nearFocus = Vector3Add(nearFocus, Vector3Scale(Vector3Normalize(look), camMode == CAM_TOP ? 0.0f : 4.0f));
+        gfx.beginShadow(light, nearFocus, 9, 1);
         if (gfx.shadowPass) drawSolids(w, viewId, camMode, time, true);
         gfx.endShadow();
     }
 
+    gfx.updateSky(light);  // the physically based sky: sets the sun, sky, haze and ambient colours
     gfx.beginScene(BLACK);
     rlSetClipPlanes(0.04, 1500);
     BeginMode3D(camera);

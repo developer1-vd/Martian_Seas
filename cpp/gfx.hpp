@@ -2,6 +2,7 @@
 // Graphics core: window-sized supersampled rendering, shaders, textures,
 // meshes built in code, fonts and small drawing helpers.
 #include <string>
+#include <vector>
 
 #include "raylib.h"
 #if defined(__GNUC__)
@@ -12,6 +13,28 @@
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+
+// A world's air, for the physically based sky: single scattering by gas
+// (Rayleigh) and dust or haze (Mie), in kilometres. Light that passes through
+// more air on its way is dimmed and reddened, so sunsets, the colour of
+// daylight and the haze on the horizon all follow from these numbers.
+struct Atmosphere {
+    bool on = false;                  // false: no air to speak of (or an old-style sky)
+    float planetR = 3390, top = 60;   // planet radius and the air's depth (km)
+    Vector3 rayleigh{};               // gas scattering at the ground, per km (RGB)
+    float rayleighH = 8;              // its scale height (km)
+    Vector3 mieScatter{}, mieAbsorb{};  // dust or haze at the ground, per km
+    float mieH = 1.2f;
+    Vector3 mieG{0.76f, 0.76f, 0.76f};  // how strongly the dust scatters forward, per colour
+    float multi = 0.3f;               // light scattered more than once (keeps shade from going black)
+    float intensity = 9;              // the sky's brightness
+    Vector3 ground{0.3f, 0.2f, 0.15f};  // the ground's colour, seen below the horizon (linear)
+};
+Atmosphere marsAtmosphere();
+// The sky's light coming from direction `dir` (unit), in linear HDR, for a viewer on the ground.
+Vector3 atmoRadiance(const Atmosphere& A, Vector3 dir, Vector3 toSun);
+// How much sunlight gets through the air to the ground (RGB, 0..1).
+Vector3 atmoSunTransmittance(const Atmosphere& A, Vector3 toSun);
 
 // Lighting for one scene.
 struct SceneLight {
@@ -25,6 +48,8 @@ struct SceneLight {
     float night = 0;  // 0 day .. 1 night (nebula and stars show through)
     Vector3 skySun{0, 0, 0};  // where the sun disk is drawn (defaults to sunDir)
     bool space = false;
+    Atmosphere atmo;          // the physically based sky (off: the old two-colour gradient)
+    float legacySky = 0;      // 0..1: blend back to the gradient (the sky burning after the doomsday blast)
 };
 
 struct Gfx {
@@ -79,7 +104,7 @@ struct Gfx {
     int postDepth = -1, postSunUV = -1, postSunOn = -1, postRayColor = -1, postAO = -1, postNearFar = -1, postTanHalf = -1, postAspect = -1;
     int postCine = -1, postCamRot = -1, postSunDirW = -1, postSunColW = -1, postFogColW = -1, postDust = -1;
     Vector2 sunUV_{}, nearFar_{0.04f, 1500}, tanHalf_{1, 1};
-    float sunOn_ = 0, aoOn_ = 0, cine_ = 0, dust_ = 0;
+    float sunOn_ = 0, aoOn_ = 0, cine_ = 0, dust_ = 0, autoExp_ = 0;
     Matrix camRot_{};
     Vector3 rayColor_{};
     bool depthSaved_ = false;
@@ -89,7 +114,9 @@ struct Gfx {
 
     // Sun shadows: draw everything that casts a shadow between these two calls
     // (gfx.draw / drawTextured skip glowing and see-through parts on their own).
-    void beginShadow(const SceneLight& L, Vector3 center, float radius);
+    // cascade 0: the wide map; 1: a small, sharp one right around you (drawn second; the
+    // Vulkan renderer has the wide one only and skips it).
+    void beginShadow(const SceneLight& L, Vector3 center, float radius, int cascade = 0);
     void endShadow();
     bool shadowPass = false;
 
@@ -116,6 +143,13 @@ struct Gfx {
     void draw(const Mesh& m, Matrix t, Color c, float emissive = 0, float specular = 0.2f);
     void drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c = WHITE, float emissive = 0);
     void drawSky(Vector3 camPos, const SceneLight& L);
+    // Before beginScene, once the scene's light is set: works the sky out from
+    // L.atmo (when on) and sets the sun's colour, the sky and fog colours and
+    // the ambient light from it. The OpenGL renderer also draws a small sky
+    // texture that the sky, reflections, ambient light and haze all read.
+    void updateSky(SceneLight& L);
+    void renderSkyLut(const SceneLight& L);  // each renderer's own part (may do nothing)
+    bool skyLutReady_ = false;
     // Ground heights for contact shading: a float texture of (size+1)^2 heights at whole units.
     void setGround(Texture2D heights, int size);
 
@@ -133,16 +167,29 @@ private:
     float cur_[4] = {-1, -1, -1, -1};
     void setSurface(float emissive, float specular, float bumpAmt, float ao);
     float slowTime = 0, fastTime = 0;
-    RenderTexture2D shadowRT{};
-    int shadowSize = 4096;
-    bool shadowReady = false;
-    Matrix lightVP{};
+    RenderTexture2D shadowRT{}, shadowNear{};
+    int shadowSize = 4096, shadowNearSize = 2048;
+    bool shadowReady = false, shadowNearReady = false;
+    int shadowCascade_ = 0;
+    Matrix lightVP{}, lightVPNear{};
     RenderTexture2D bloom[7]{};
     int bloomLevels = 0;
+    Shader skyLut{};
+    RenderTexture2D skyLutRT{};
+    std::vector<int> lutLocs_;
+    int litNearVP = -1, litNearOn = -1, litNearTexel = -1;
+    // Auto exposure: the frame's brightness measured small, then eased toward (ping-pong 1x1 targets).
+    Shader lumSh{}, adaptSh{};
+    RenderTexture2D lumRT{}, adaptRT[2]{};
+    int adaptIdx_ = 0;
+    bool adaptFresh_ = true;
+    int lumTexel = -1, adLum = -1, adPrev = -1, adRate = -1, adFresh = -1, postAdapt = -1, postAutoOn = -1, postExpRef = -1, postExpPow = -1;
+    int skyLocs_[2][3] = {{-1, -1, -1}, {-1, -1, -1}}, litSkyNight = -1, skySunCol = -1;
     void ensureTarget();
 };
 
 extern Gfx gfx;
+float tune(const char* name, float def);  // MS_TUNE_<NAME> overrides def (for tuning)
 
 // Mesh builders
 Mesh buildSphere(int rings, int slices, float (*bump)(Vector3 n, unsigned seed) = nullptr, unsigned seed = 0);

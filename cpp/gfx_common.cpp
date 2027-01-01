@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -421,6 +422,7 @@ void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, floa
         if (!done && GetTime() > std::atof(f)) vivid = !vivid, done = true;
     }
     dust_ = std::clamp(dust, 0.0f, 0.99f);
+    autoExp_ = postFx ? 1.0f : 0.0f;  // world scenes meter their own exposure
     float facing = Vector3DotProduct(fwd, toSun);
     sunOn_ = 0;
     if (fancy && facing > 0.05f && Vector3Length(rayColor) > 0.001f) {
@@ -430,7 +432,156 @@ void Gfx::setPostView(const Camera3D& cam, Vector3 toSun, Vector3 rayColor, floa
     }
 }
 
+// ---------------------------------------------------------------------------
+// The physically based sky (the same sums as the OpenGL sky shader, fewer steps)
+// ---------------------------------------------------------------------------
+Atmosphere marsAtmosphere() {
+    // Thin CO2 scatters little; the dust does nearly everything. It soaks up blue
+    // (a butterscotch sky by day) but throws blue light forward much more than
+    // red, so the sky right around a setting sun turns blue.
+    Atmosphere A;
+    A.on = true;
+    A.planetR = 3390, A.top = 60;
+    A.rayleigh = {2.3e-4f, 5.4e-4f, 1.3e-3f};
+    A.rayleighH = 11.1f;
+    A.mieScatter = {0.048f, 0.026f, 0.012f};
+    A.mieAbsorb = {0.006f, 0.022f, 0.046f};
+    A.mieH = 11;
+    A.mieG = {0.5f, 0.56f, 0.93f};
+    A.multi = 0.35f;
+    A.intensity = 9;
+    A.ground = {0.32f, 0.13f, 0.06f};
+    return A;
+}
+
+namespace {
+constexpr float kPi = 3.14159265f;
+// Where a ray from o along unit d meets a sphere of radius r around the origin (near, far); none: far < 0.
+Vector2 raySphere(Vector3 o, Vector3 d, float r) {
+    float b = Vector3DotProduct(o, d), c = Vector3DotProduct(o, o) - r * r, h = b * b - c;
+    if (h < 0) return {-1, -1};
+    h = std::sqrt(h);
+    return {-b - h, -b + h};
+}
+float hg(float c, float g) { return (1 - g * g) / (4 * kPi * std::pow(std::max(1e-4f, 1 + g * g - 2 * g * c), 1.5f)); }
+Vector3 vexp(Vector3 v) { return {std::exp(v.x), std::exp(v.y), std::exp(v.z)}; }
+Vector3 extinction(const Atmosphere& A, float odR, float odM) {
+    Vector3 m = Vector3Add(A.mieScatter, A.mieAbsorb);
+    return vexp({-(A.rayleigh.x * odR + m.x * odM), -(A.rayleigh.y * odR + m.y * odM), -(A.rayleigh.z * odR + m.z * odM)});
+}
+constexpr float kViewAlt = 0.05f;  // the viewer stands 50 m up: the ground, in the sky's terms
+// Optical depth (gas, dust) from p toward the sun to the top of the air; none if the planet is in the way.
+bool sunDepth(const Atmosphere& A, Vector3 p, Vector3 toSun, int n, float& odR, float& odM) {
+    if (raySphere(p, toSun, A.planetR).x > 0) return false;
+    float tl = raySphere(p, toSun, A.planetR + A.top).y, dl = tl / n;
+    odR = odM = 0;
+    for (int j = 0; j < n; ++j) {
+        float h = Vector3Length(Vector3Add(p, Vector3Scale(toSun, dl * (j + 0.5f)))) - A.planetR;
+        odR += std::exp(-h / A.rayleighH) * dl;
+        odM += std::exp(-h / A.mieH) * dl;
+    }
+    return true;
+}
+}  // namespace
+
+Vector3 atmoSunTransmittance(const Atmosphere& A, Vector3 toSun) {
+    float odR, odM;
+    if (!sunDepth(A, {0, A.planetR + kViewAlt, 0}, Vector3Normalize(toSun), 32, odR, odM)) return {0, 0, 0};
+    return extinction(A, odR, odM);
+}
+
+Vector3 atmoRadiance(const Atmosphere& A, Vector3 dir, Vector3 toSun) {
+    if (!A.on) return {0, 0, 0};
+    const int N = 16, NL = 6;
+    dir = Vector3Normalize(dir);
+    toSun = Vector3Normalize(toSun);
+    Vector3 o{0, A.planetR + kViewAlt, 0};
+    float tmax = raySphere(o, dir, A.planetR + A.top).y;
+    float g0 = raySphere(o, dir, A.planetR).x;
+    bool ground = g0 > 0;
+    if (ground) tmax = g0;
+    float ds = tmax / N, odR = 0, odM = 0, c = Vector3DotProduct(dir, toSun);
+    float pr = 3 / (16 * kPi) * (1 + c * c);
+    Vector3 pm{hg(c, A.mieG.x), hg(c, A.mieG.y), hg(c, A.mieG.z)};
+    float up = std::clamp((toSun.y + 0.1f) * 3, 0.0f, 1.0f);
+    Vector3 msT = extinction(A, 0, A.mieH * 0.6f);
+    Vector3 L{};
+    for (int i = 0; i < N; ++i) {
+        Vector3 p = Vector3Add(o, Vector3Scale(dir, ds * (i + 0.5f)));
+        float h = Vector3Length(p) - A.planetR;
+        float dR = std::exp(-h / A.rayleighH), dM = std::exp(-h / A.mieH);
+        Vector3 Tv = extinction(A, odR + dR * ds * 0.5f, odM + dM * ds * 0.5f);
+        odR += dR * ds, odM += dM * ds;
+        float sR, sM;
+        Vector3 Ts = sunDepth(A, p, toSun, NL, sR, sM) ? extinction(A, sR, sM) : Vector3{0, 0, 0};
+        Vector3 sc{A.rayleigh.x * dR * pr + A.mieScatter.x * dM * pm.x, A.rayleigh.y * dR * pr + A.mieScatter.y * dM * pm.y,
+                   A.rayleigh.z * dR * pr + A.mieScatter.z * dM * pm.z};
+        Vector3 ms = Vector3Scale(Vector3Add(Vector3Scale(A.rayleigh, dR), Vector3Scale(A.mieScatter, dM)), A.multi / (4 * kPi) * up);
+        L = Vector3Add(L, Vector3Scale(Vector3Multiply(Tv, Vector3Add(Vector3Multiply(Ts, sc), Vector3Multiply(ms, msT))), ds));
+    }
+    if (ground) {  // the ground far off, lit by the sun and seen through the air
+        Vector3 Tv = extinction(A, odR, odM), Ts = atmoSunTransmittance(A, toSun);
+        L = Vector3Add(L, Vector3Scale(Vector3Multiply(Vector3Multiply(Tv, Ts), A.ground), std::max(toSun.y, 0.0f) / kPi));
+    }
+    return Vector3Scale(L, A.intensity);
+}
+
+// For tuning on a signed build without rebuilding: MS_TUNE_<NAME>=value overrides a default.
+float tune(const char* name, float def) {
+    char key[64];
+    std::snprintf(key, sizeof key, "MS_TUNE_%s", name);
+    const char* v = std::getenv(key);
+    return v ? float(std::atof(v)) : def;
+}
+
+void Gfx::updateSky(SceneLight& L) {
+    skyLutReady_ = false;
+    if (!L.atmo.on || L.space) return;
+    static const float skyK = tune("SKY", 1), sunK = tune("SUN", 2.1f);
+    L.atmo.intensity *= skyK;
+    const Atmosphere& A = L.atmo;
+    Vector3 toSun = Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir));
+    float day = std::clamp((toSun.y + 0.12f) / 0.34f, 0.0f, 1.0f);
+    day = day * day * (3 - 2 * day);
+    float keep = L.legacySky;  // the doomsday sky keeps its own colours
+    auto gam = [](Vector3 v) { return Vector3{std::pow(std::max(v.x, 0.0f), 1 / 2.2f), std::pow(std::max(v.y, 0.0f), 1 / 2.2f), std::pow(std::max(v.z, 0.0f), 1 / 2.2f)}; };
+    auto mix = [&](Vector3 oldV, Vector3 newV) { return Vector3Lerp(newV, oldV, keep); };
+    // Sunlight after its trip through the air (night keeps the soft moonlight the scene set).
+    Vector3 T = atmoSunTransmittance(A, toSun);
+    Vector3 sun = gam(Vector3Scale(T, sunK));
+    L.sunColor = mix(L.sunColor, Vector3Lerp(L.sunColor, sun, day));
+    // The sky straight up, at the horizon side-on to the sun, and the haze colour.
+    Vector3 zen = atmoRadiance(A, {0.02f, 1, 0}, toSun);
+    Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3{0, 1, 0}, Vector3{toSun.x, 0, toSun.z}));
+    if (Vector3Length(side) < 0.5f) side = {1, 0, 0};
+    Vector3 hz = atmoRadiance(A, Vector3Normalize(Vector3Add(side, Vector3{0, 0.04f, 0})), toSun);
+    Vector3 top = gam(Vector3Scale(zen, 0.9f)), horizon = gam(Vector3Scale(hz, 0.9f));
+    L.skyTop = mix(L.skyTop, Vector3Lerp(L.skyTop, top, day));
+    L.skyHorizon = mix(L.skyHorizon, Vector3Lerp(L.skyHorizon, horizon, day));
+    L.fogColor = mix(L.fogColor, Vector3Scale(L.skyHorizon, 0.95f));
+    L.ambient = mix(L.ambient, Vector3Lerp(L.ambient, gam(Vector3Scale(Vector3Add(zen, hz), 0.55f)), day));
+    renderSkyLut(L);
+}
+
+// Frame timing for before-and-after comparisons: MARTIAN_SEAS_BENCH=seconds
+// prints the average and worst frame times (after 3 seconds of settling).
+static void benchFrame(float dt) {
+    static const float secs = std::getenv("MARTIAN_SEAS_BENCH") ? float(std::atof(std::getenv("MARTIAN_SEAS_BENCH"))) : 0.0f;
+    if (secs <= 0) return;
+    static double t = 0, sum = 0, worst = 0;
+    static int n = 0;
+    static bool done = false;
+    t += dt;
+    if (done || t < 3) return;
+    sum += dt, worst = std::max(worst, double(dt)), ++n;
+    if (t >= 3 + secs) {
+        std::fprintf(stderr, "bench: %d frames, average %.2f ms (%.1f fps), worst %.2f ms\n", n, sum / n * 1000, n / sum, worst * 1000);
+        done = true;
+    }
+}
+
 void Gfx::adaptQuality(float dt) {
+    benchFrame(dt);
     // If frames take too long for a few seconds, draw fewer pixels.
     if (dt > 1.0f / 40) slowTime += dt;
     else slowTime = std::max(0.0f, slowTime - dt * 0.5f);
