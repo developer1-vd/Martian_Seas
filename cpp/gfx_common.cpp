@@ -153,9 +153,13 @@ Color groundLayersFn(float u, float v) {
     return surf(gh, gs, bh, bs);
 }
 // Noise for the ground: large soft patches, fine grain height and shade, a second patch field.
+// The grain shade is sharp per-texel speckle (single sand grains) over soft clumps.
 Color groundNoiseFn(float u, float v) {
-    return surf(tileNoise(u * 4, v * 4, 4, 5), tileNoise(u * 64, v * 64, 64, 3), tileNoise(u * 64 + 17, v * 64 + 9, 64, 2),
-                tileNoise(u * 6 + 3.3f, v * 6 + 8.1f, 6, 4));
+    int tx = int(u * 512), ty = int(v * 512);
+    float speck = hash2(tx * 7 + 3, ty * 13 + 5);
+    float grainH = tileNoise(u * 64, v * 64, 64, 3) * 0.6f + speck * 0.4f;
+    float grainS = tileNoise(u * 64 + 17, v * 64 + 9, 64, 2) * 0.45f + speck * 0.55f;
+    return surf(tileNoise(u * 4, v * 4, 4, 5), grainH, grainS, tileNoise(u * 6 + 3.3f, v * 6 + 8.1f, 6, 4));
 }
 Color rockFn(float u, float v) {
     float n = tileNoise(u * 6, v * 6, 6, 6), c = tileNoise(u * 20, v * 20, 20, 2);

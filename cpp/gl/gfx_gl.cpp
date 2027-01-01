@@ -165,7 +165,15 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
         vec2 gG;
         vec4 g = hGrad(noiseMap, G_, p / 2.0, px / 2.0, py / 2.0, gG);
         dh += gG * 0.008 * near;
-        col *= mix(1.0, 0.84 + 0.32 * g.b, near);
+        col *= mix(1.0, 0.78 + 0.44 * g.b, near);
+    }
+    if (layers.x > 0.0) {                                           // a few pebbles everywhere
+        vec2 gP, uP = rot * p / 2.2 + 0.13;
+        vec4 L = hGrad(layerMap, R_, uP, rot * px / 2.2, rot * py / 2.2, gP);
+        float wP = smoothstep(0.66, 0.74, L.r) * (1.0 - smoothstep(25.0, 45.0, dist));
+        col = mix(col, gravelCol * (0.55 + 0.9 * L.g), wP);
+        dh = mix(dh, gP * 0.03, wP); rough = mix(rough, 0.7, wP);
+        h = mix(h, L.r, wP);
     }
     if (layers.x > 0.0) {                                           // gravel, the stones poking out first
         float mask = layers.x * smoothstep(0.4, 0.6, big.a) * (0.6 + 0.4 * ng.y);
