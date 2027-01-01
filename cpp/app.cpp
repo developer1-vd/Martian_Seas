@@ -3275,7 +3275,15 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         prof.played(dt);
         if (haveSnap) tracker.update(w, myId, prof);
         if (me && haveSnap) {
-            if (!look.set || (me->alive && !wasAlive)) { look.yaw = me->a; look.pitch = 0; look.set = true; }
+            if (!look.set || (me->alive && !wasAlive)) {
+                look.yaw = me->a; look.pitch = 0;
+                // for screenshots: MARTIAN_SEAS_LOOK="turn,tilt" in degrees, from where you first face
+                if (const char* lk = std::getenv("MARTIAN_SEAS_LOOK"); lk && !look.set) {
+                    float t = 0, p = 0;
+                    if (std::sscanf(lk, "%f,%f", &t, &p) >= 1) look.yaw = wrapAngle(look.yaw + t * DEG2RAD), look.pitch = std::clamp(p * DEG2RAD, -1.45f, 1.45f);
+                }
+                look.set = true;
+            }
             wasAlive = me->alive;
         }
         char buf[192];
