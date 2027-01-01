@@ -850,14 +850,15 @@ void main() {
         // light gathered by the waves onto the shallow floor
         float caus = pow(textureGrad(noiseMap, q * 0.45 + N.xz * 2.0 + time * 0.03, dFdx(q * 0.45), dFdy(q * 0.45)).r, 4.0);
         under += lin(sunColor) * caus * 0.5 * exp(-deep * 2.0) * max(L.y, 0.0) * fall.g;
-        vec3 col = mix(under, refl, clamp(fres * strength, 0.0, 1.0));
+        vec3 col = mix(under, refl, clamp(fres * strength, 0.0, 1.0) * smoothstep(0.0, 0.03, deep));
+        col *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.2, deep)) * smoothstep(0.0, 0.01, deep);  // wet, darker sand under the thin edge
         // foam: lapping bands at the shore, a little on the highest crests
         float fn = textureGrad(noiseMap, q * 0.9 + vec2(time * 0.05, 0.0), dFdx(q * 0.9), dFdy(q * 0.9)).r;
         float fn2 = textureGrad(noiseMap, q * 2.3 - vec2(0.0, time * 0.04), dFdx(q * 2.3), dFdy(q * 2.3)).g;
         float shore = (1.0 - smoothstep(0.0, 0.12, deep)) * smoothstep(0.6, 0.85, 0.5 + 0.5 * sin(deep * 70.0 - time * 1.8 + fn * 6.0));
-        shore = max(shore, 1.0 - smoothstep(0.0, 0.025, deep));
+        shore *= smoothstep(0.0, 0.015, deep);  // a film of water at the very edge is just wet sand
         float crest = smoothstep(0.1, 0.16, crestH) * smoothstep(0.5, 0.75, fn);
-        float foam = clamp((shore * 0.75 + crest * 0.4) * smoothstep(0.4, 0.7, fn2 * 0.6 + fn * 0.6), 0.0, 1.0);
+        float foam = clamp((shore * 0.6 + crest * 0.4) * smoothstep(0.55, 0.8, fn2 * 0.6 + fn * 0.6), 0.0, 1.0);
         col = mix(col, lightIn * 0.95 + lin(sunColor) * 0.15, foam * (1.0 - fog));
         col = mix(col, lin(fogColor) * 1.15, fog);
         finalColor = vec4(col, 1.0);
