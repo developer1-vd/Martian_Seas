@@ -168,11 +168,13 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
         col *= mix(1.0, 0.78 + 0.44 * g.b, near);
     }
     if (layers.x > 0.0) {                                           // a few pebbles everywhere
-        vec2 gP, uP = rot * p / 2.2 + 0.13;
+        // warped, so the stones come out irregular rather than round
+        vec2 warp = (textureGrad(noiseMap, p / 0.9, px / 0.9, py / 0.9).ga - 0.5) * 0.035;
+        vec2 gP, uP = rot * p / 2.2 + 0.13 + warp;
         vec4 L = hGrad(layerMap, R_, uP, rot * px / 2.2, rot * py / 2.2, gP);
         // only about one stone in eight, each its own shade
-        float pick = fract(L.g * 13.7);
-        float wP = smoothstep(0.6, 0.72, L.r) * (1.0 - smoothstep(0.1, 0.13, pick)) * (1.0 - smoothstep(25.0, 45.0, dist));
+        float pick = fract(L.g * 13.7), size = fract(L.g * 3.1) * 0.2;
+        float wP = smoothstep(0.58 + size, 0.66 + size, L.r) * (1.0 - smoothstep(0.08, 0.1, pick)) * (1.0 - smoothstep(20.0, 40.0, dist));
         col = mix(col, gravelCol * (0.6 + 0.7 * fract(L.g * 5.3)), wP);
         dh = mix(dh, gP * 0.03, wP); rough = mix(rough, 0.7, wP);
         h = mix(h, L.r, wP);
