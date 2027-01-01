@@ -1406,6 +1406,27 @@ void SurfaceView::updateParticles(const World& w, float dt, int viewId, int camM
         if (shot) emitGunShot(look->fx, muzzle, end, hit, particles_);
         emitGunHeld(look->fx, muzzle, dir, dt, heldAcc_[id], particles_);
     }
+    // For testing (MARTIAN_SEAS_FXTEST=1): every few seconds, shots into what is in
+    // front of you and a blast a few metres ahead.
+    static const bool fxTest = std::getenv("MARTIAN_SEAS_FXTEST") != nullptr;
+    if (fxTest && viewId >= 0 && size_t(viewId) < w.players.size()) {
+        static double next = 0;
+        const Player& me = w.players[size_t(viewId)];
+        if (me.alive && GetTime() > next) {
+            next = GetTime() + 2.5;
+            float eye = me.z + kEye;
+            for (int k = 0; k < 6; ++k) {
+                float a = me.a + (k - 2.5f) * 0.06f, pt = me.pitch - 0.05f * float(k % 3);
+                float d = w.castShot(me.x, me.y, eye, a, pt, 40);
+                Vector3 dir = Vector3Normalize(to3(std::cos(a) * std::cos(pt), std::sin(a) * std::cos(pt), std::sin(pt)));
+                if (d < 39.9f) shotLanded(w, me.gun, to3(me.x + std::cos(a) * std::cos(pt) * d, me.y + std::sin(a) * std::cos(pt) * d, eye + std::sin(pt) * d), dir, false);
+            }
+            float bx = me.x + std::cos(me.a + 0.4f) * 5, by = me.y + std::sin(me.a + 0.4f) * 5;
+            Vector3 at = to3(bx, by, w.terrain(bx, by) + 0.1f);
+            scorches_.push_back({at, 1.5f, GetTime()});
+            blastFx(at, false);
+        }
+    }
     // smoke still curling up from fresh blasts
     if (emit)
         for (const Scorch& sc : scorches_) {
