@@ -19,6 +19,13 @@ says so when you try to join.
   few metres; it has sand grains and scattered pebbles close up, gravel
   patches, bedrock on slopes and high ground, dust in hollows and frost on the
   heights, in each world's own colours.
+- **Terrain and buildings (OpenGL and web; looks only, collision unchanged).**
+  Boulders are broken rock with flat fracture faces. Cliffs and the map's edge
+  show rock strata stepping out in ledges. Loose rocks of many sizes lie over
+  the ground, which is twice as finely shaped in and around the play area.
+  Colony walls and towers have a capping lip, a plinth, red dust kicked up
+  against their feet and streaks down their faces. Blasts leave soot that fades
+  over a minute and a half.
 - For testing: `MARTIAN_SEAS_BENCH=seconds` prints frame times;
   `MARTIAN_SEAS_LOOK=turn,tilt` (degrees) sets the first view.
 
