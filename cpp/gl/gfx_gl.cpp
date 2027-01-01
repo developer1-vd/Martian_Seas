@@ -53,7 +53,7 @@ uniform vec3 skyTop; uniform vec3 skyHorizon; uniform float space;
 uniform mat4 lightVP; uniform float shadowOn; uniform float shadowTexel;
 uniform sampler2D shadowNear; uniform mat4 lightVPNear; uniform float shadowNearOn; uniform float shadowNearTexel;
 uniform float bump; uniform float contactAO;
-uniform sampler2D groundMap; uniform vec4 groundRect; uniform float skyNight;
+uniform sampler2D groundMap; uniform vec4 groundRect; uniform float skyNight; uniform float ambK;
 out vec4 finalColor;
 const float PI = 3.14159265;
 // The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
@@ -168,7 +168,7 @@ void main() {
         // the sunlit ground bouncing from below, moonlight and starlight at night.
         vec3 skyN = skyL(normalize(n + vec3(0.0, 0.7, 0.0)), 6.0), skyUp = skyL(vec3(0.0, 1.0, 0.0), 7.0);
         vec3 gnd = skyUp * vec3(0.9, 0.62, 0.45) * 0.45 + lin(sunColor) * max(L.y, 0.0) * vec3(0.3, 0.16, 0.09);
-        vec3 a2 = mix(gnd, skyN * 1.15, hemi) + skyAmb * skyNight;
+        vec3 a2 = (mix(gnd, skyN * 1.15, hemi)) * ambK + skyAmb * skyNight;
         amb = mix(a2, amb, legacySky);
     }
     float ao = 0.78 + 0.22 * hemi;
@@ -811,6 +811,11 @@ bool Gfx::init() {
         skyLocs_[sh == &sky][2] = GetShaderLocation(*sh, "legacySky");
     }
     litSkyNight = GetShaderLocation(lit, "skyNight");
+    {
+        int loc = GetShaderLocation(lit, "ambK");
+        float k = tune("AMB", 0.85f);
+        SetShaderValue(lit, loc, &k, SHADER_UNIFORM_FLOAT);
+    }
     skySunCol = GetShaderLocation(sky, "sunCol");
     for (const char* n : {"toSunS", "bR", "hR", "bMs", "bMa", "hM", "gM", "Rp", "Rt", "multi", "intensity", "groundAlb", "lutSize"})
         lutLocs_.push_back(GetShaderLocation(skyLut, n));
@@ -1099,7 +1104,7 @@ void Gfx::present() {
     Rectangle dst{0, 0, float(GetScreenWidth()), float(GetScreenHeight())};
     BeginShaderMode(post);
     {
-        static const float ref = tune("EXPREF", -0.9f), pw = tune("EXPPOW", 0.6f);
+        static const float ref = tune("EXPREF", -1.6f), pw = tune("EXPPOW", 0.6f);
         float on = meter ? 1.0f : 0.0f;
         SetShaderValue(post, postAutoOn, &on, SHADER_UNIFORM_FLOAT);
         SetShaderValue(post, postExpRef, &ref, SHADER_UNIFORM_FLOAT);

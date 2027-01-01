@@ -291,7 +291,7 @@ WorldLook worldLook(const Globe& g, bool ice) {
             L.dayTop = {0.32f, 0.48f, 0.72f}; L.dayHorizon = {0.78f, 0.86f, 0.95f};
             L.lowTop = {0.3f, 0.3f, 0.5f}; L.lowHorizon = {0.92f, 0.62f, 0.52f};
             L.dayAmbient = {0.32f, 0.36f, 0.45f}; L.fog = 0.012f; L.mapGround = c(170, 190, 210, 200);
-            L.atmo = alienAir(0.8f, {0.9f, 0.93f, 0.97f}, 0.012f, 1.5f, 0.8f, {0.55f, 0.6f, 0.68f});
+            L.atmo = alienAir(0.8f, {0.9f, 0.93f, 0.97f}, 0.005f, 1.2f, 0.8f, {0.55f, 0.6f, 0.68f});
             break;
         case STYLE_LAVA:
             L.groundDark = c(12, 10, 10); L.groundLight = c(70, 60, 56); L.rockTint = c(85, 72, 72);

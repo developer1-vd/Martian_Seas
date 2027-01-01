@@ -444,10 +444,10 @@ Atmosphere marsAtmosphere() {
     A.planetR = 3390, A.top = 60;
     A.rayleigh = {2.3e-4f, 5.4e-4f, 1.3e-3f};
     A.rayleighH = 11.1f;
-    A.mieScatter = {0.048f, 0.026f, 0.012f};
-    A.mieAbsorb = {0.006f, 0.022f, 0.046f};
+    A.mieScatter = {0.046f, 0.024f, 0.022f};
+    A.mieAbsorb = {0.008f, 0.024f, 0.028f};
     A.mieH = 11;
-    A.mieG = {0.5f, 0.56f, 0.93f};
+    A.mieG = {0.5f, 0.6f, 0.94f};
     A.multi = 0.35f;
     A.intensity = 9;
     A.ground = {0.32f, 0.13f, 0.06f};
@@ -537,7 +537,7 @@ float tune(const char* name, float def) {
 void Gfx::updateSky(SceneLight& L) {
     skyLutReady_ = false;
     if (!L.atmo.on || L.space) return;
-    static const float skyK = tune("SKY", 1), sunK = tune("SUN", 2.1f);
+    static const float skyK = tune("SKY", 0.75f), sunK = tune("SUN", 2.1f);
     L.atmo.intensity *= skyK;
     const Atmosphere& A = L.atmo;
     Vector3 toSun = Vector3Normalize(Vector3Negate(Vector3Length(L.skySun) > 0 ? L.skySun : L.sunDir));
