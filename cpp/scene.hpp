@@ -23,7 +23,7 @@ struct WorldLook {
     Color groundDark{}, groundLight{};
     Color rockTint{255, 255, 255, 255};
     // the ground's layers over its base texture (see SceneLight)
-    Vector3 gravelCol{0.3f, 0.19f, 0.15f}, bedrockCol{0.56f, 0.32f, 0.2f}, dustCol{0.8f, 0.53f, 0.35f}, frostCol{0.86f, 0.88f, 0.92f};
+    Vector3 gravelCol{0.3f, 0.19f, 0.15f}, bedrockCol{0.56f, 0.32f, 0.2f}, dustCol{0.74f, 0.46f, 0.29f}, frostCol{0.86f, 0.88f, 0.92f};
     Vector4 layers{0.75f, 1.0f, 0.8f, 0.6f};
     float frostAbove = 18;
     Vector3 dayTop{0.52f, 0.38f, 0.29f}, dayHorizon{0.86f, 0.67f, 0.5f};

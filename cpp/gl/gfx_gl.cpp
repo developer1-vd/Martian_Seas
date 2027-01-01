@@ -177,7 +177,7 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
     }
     if (layers.y > 0.0) {                                           // bedrock: steep ground and the heights
         float slope = 1.0 - ng.y;
-        float mask = layers.y * max(smoothstep(0.16, 0.38, slope), smoothstep(9.0, 24.0, fragPos.y) * smoothstep(0.45, 0.7, mid.g));
+        float mask = layers.y * max(smoothstep(0.16, 0.38, slope), smoothstep(9.0, 24.0, fragPos.y) * smoothstep(0.45, 0.7, mid.r));
         if (mask > 0.0) {
             // strata follow the contours: the pattern climbs with height
             vec2 uR = vec2(p.x / 6.0, p.y / 6.0 + fragPos.y * 0.3);
@@ -191,13 +191,13 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
         }
     }
     if (layers.z > 0.0) {                                           // soft dust settling in flat hollows
-        float mask = layers.z * smoothstep(0.9, 0.985, ng.y) * smoothstep(0.35, 0.7, mid.b);
-        float wD = clamp((mask - h * 0.8) * 3.0, 0.0, 1.0);
+        float mask = layers.z * smoothstep(0.9, 0.985, ng.y) * smoothstep(0.5, 0.78, 1.0 - mid.r);
+        float wD = clamp((mask - h * 0.6) * 1.6, 0.0, 1.0) * 0.85;
         col = mix(col, dustCol * (0.92 + 0.16 * big.g), wD);
         dh *= 1.0 - 0.85 * wD; rough = mix(rough, 0.95, wD); cav = mix(cav, 1.0, wD);
     }
     if (layers.w > 0.0) {                                           // frost on the heights
-        float mask = layers.w * smoothstep(frostAbove, frostAbove + 6.0, fragPos.y) * smoothstep(0.55, 0.9, ng.y) * smoothstep(0.3, 0.6, big.b);
+        float mask = layers.w * smoothstep(frostAbove, frostAbove + 6.0, fragPos.y) * smoothstep(0.55, 0.9, ng.y) * smoothstep(0.35, 0.6, big.r);
         float wF = clamp((mask - (1.0 - h) * 0.4) * 3.0, 0.0, 1.0);
         col = mix(col, frostCol * (0.9 + 0.1 * h), wF);
         dh *= 1.0 - 0.6 * wF; rough = mix(rough, 0.32, wF); cav = mix(cav, 1.0, wF);

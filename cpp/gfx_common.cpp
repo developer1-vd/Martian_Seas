@@ -117,9 +117,10 @@ Color cliffSurfFn(float u, float v) {
 Color metalSurfFn(float u, float v) {
     float g = tileNoise(u * 16, v * 16, 16, 2), s = tileNoise(u * 96, v * 24, 96, 3);
     float pu = std::fmod(u * 4, 1.0f), pv = std::fmod(v * 2, 1.0f);
-    // brushed panels, slightly domed, with scuffs and grime that roughen them
+    // painted panels, slightly domed; where the paint is worn through, bare brushed metal
     float dome = 1 - 4 * ((pu - 0.5f) * (pu - 0.5f) + (pv - 0.5f) * (pv - 0.5f)) * 0.5f;
-    float h = 0.55f + 0.1f * dome + 0.04f * s, rough = 0.3f + 0.18f * g + 0.12f * s, metal = 0.92f, cav = 1;
+    float worn = std::clamp((tileNoise(u * 24, v * 24, 24, 4) - 0.66f) * 8.0f, 0.0f, 1.0f);
+    float h = 0.55f + 0.1f * dome + 0.02f * s - 0.03f * worn, rough = 0.42f + 0.16f * g + 0.06f * s - 0.12f * worn, metal = 0.08f + 0.84f * worn, cav = 1;
     if (v > 0.12f && v < 0.17f) rough = 0.5f, metal = 0.0f, h += 0.02f;  // painted stripe
     if (pu < 0.02f || pv < 0.02f) h = 0.1f, rough = 0.75f, metal = 0.4f, cav = 0.35f;  // panel seams
     float rv = std::hypot((pu - 0.06f) / 0.012f, (pv - 0.08f) / 0.025f);
