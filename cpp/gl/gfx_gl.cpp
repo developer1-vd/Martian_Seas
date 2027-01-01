@@ -170,8 +170,10 @@ vec3 groundMaterial(vec3 ng, float dist, out float rough, out float cav, out vec
     if (layers.x > 0.0) {                                           // a few pebbles everywhere
         vec2 gP, uP = rot * p / 2.2 + 0.13;
         vec4 L = hGrad(layerMap, R_, uP, rot * px / 2.2, rot * py / 2.2, gP);
-        float wP = smoothstep(0.66, 0.74, L.r) * (1.0 - smoothstep(25.0, 45.0, dist));
-        col = mix(col, gravelCol * (0.55 + 0.9 * L.g), wP);
+        // only about one stone in eight, each its own shade
+        float pick = fract(L.g * 13.7);
+        float wP = smoothstep(0.6, 0.72, L.r) * (1.0 - smoothstep(0.1, 0.13, pick)) * (1.0 - smoothstep(25.0, 45.0, dist));
+        col = mix(col, gravelCol * (0.6 + 0.7 * fract(L.g * 5.3)), wP);
         dh = mix(dh, gP * 0.03, wP); rough = mix(rough, 0.7, wP);
         h = mix(h, L.r, wP);
     }
