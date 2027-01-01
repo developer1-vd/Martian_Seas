@@ -165,7 +165,9 @@ struct Gfx {
     void setGround(Texture2D heights, int size);
     // The ground's heightfield chunks, with its layered material (the plain texture on Vulkan).
     void drawGround(const Mesh& m, Texture2D tex);
-    void setMaterialMode(float surfOn, float terrain);
+    void setMaterialMode(float surfOn, float terrain, float grime);
+    // Scorch marks: up to 16 (centre, radius) with strengths 0..1; n = 0 clears them.
+    void setScorches(const Vector4* at, const float* strength, int n);
 
     // shared by the renderers: find the assets, load/unload textures, meshes and fonts
     bool findAssets();
@@ -193,7 +195,7 @@ private:
     std::vector<int> lutLocs_;
     int litNearVP = -1, litNearOn = -1, litNearTexel = -1;
     std::vector<int> matLocs_;
-    float curMat_[2] = {-1, -1};
+    float curMat_[3] = {-1, -1, -1};
     bool groundNext_ = false;
     // Auto exposure: the frame's brightness measured small, then eased toward (ping-pong 1x1 targets).
     Shader lumSh{}, adaptSh{};

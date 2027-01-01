@@ -309,7 +309,8 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
 
 // The Vulkan renderer has no sky texture yet: updateSky's colours drive its gradient sky.
 void Gfx::renderSkyLut(const SceneLight&) {}
-void Gfx::setMaterialMode(float, float) {}
+void Gfx::setMaterialMode(float, float, float) {}
+void Gfx::setScorches(const Vector4*, const float*, int) {}
 void Gfx::drawGround(const Mesh& m, Texture2D tex) {
     if (!shadowPass) drawTextured(m, MatrixIdentity(), tex);
 }

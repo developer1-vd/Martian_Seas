@@ -62,6 +62,11 @@ private:
     std::vector<Mesh> boulderMeshes_;
     struct Boulder { float x, y, rot, sx, sy, sz; int mesh; float ground = 0; };
     std::vector<Boulder> boulders_;
+    struct Scorch { Vector3 at; float radius; double born; };
+    std::vector<Scorch> scorches_;  // soot left where things blew up, fading over a minute and a half
+    void updateScorches(const World& w);
+    Mesh debris_{};  // loose rocks over the ground, one mesh
+    bool hasDebris_ = false;
     Texture2D groundTex_{};
     int groundSize_ = 0;
     std::vector<Particle> particles_;

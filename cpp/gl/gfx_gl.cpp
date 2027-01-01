@@ -60,6 +60,8 @@ uniform sampler2D surfMap; uniform sampler2D layerMap; uniform sampler2D noiseMa
 uniform float surfOn; uniform float terrain; uniform float detailOn;
 uniform vec3 gravelCol; uniform vec3 bedrockCol; uniform vec3 dustCol; uniform vec3 frostCol;
 uniform vec4 layers; uniform float frostAbove;
+// Buildings gather dust at their feet and in streaks; blasts leave scorch marks (xyz, radius; strength).
+uniform float grime; uniform vec4 scorch[16]; uniform float scorchK[16]; uniform float scorchN;
 out vec4 finalColor;
 const float PI = 3.14159265;
 // The sky texture (see kSkyLutFS): the light from direction d; lod blurs it (ambient, rough reflections).
@@ -251,6 +253,29 @@ void main() {
     }
     vec4 base = tex * colDiffuse * fragColor;
     vec3 albedo = lin(base.rgb);
+    if (grime > 0.5) {
+        // red dust kicked up against the foot of the wall, and streaks where it has run down
+        float gh = groundRect.z > 0.0 ? texture(groundMap, (fragPos.xz + groundRect.xy) * groundRect.z).r * groundRect.w : 0.0;
+        float rag = texture(noiseMap, fragPos.xz * 0.37 + fragPos.y * 0.21).r;
+        float splash = 1.0 - smoothstep(0.0, 0.5 + 0.35 * rag, fragPos.y - gh);
+        float along = dot(fragPos.xz, normalize(vec2(-n.z, n.x) + 1e-5));
+        float streak = smoothstep(0.56, 0.74, texture(noiseMap, vec2(along * 4.0, fragPos.y * 0.2)).r)
+                     * smoothstep(0.35, 0.6, texture(noiseMap, vec2(along * 0.15, 0.37)).a);
+        float g = clamp(splash * 0.75 + streak * 0.35 * (1.0 - abs(n.y)), 0.0, 0.85);
+        albedo = mix(albedo, lin(dustCol) * 0.7, g);
+        if (matRough >= 0.0) { matRough = mix(matRough, 0.92, g); matMetal *= 1.0 - g; }
+    }
+    if (scorchN > 0.5) {  // soot round where things blew up, ragged at the edge
+        float burn = 0.0, rag = texture(noiseMap, fragPos.xz * 0.45).r;
+        for (int i = 0; i < 16; ++i) {
+            if (float(i) >= scorchN) break;
+            float d = length(fragPos - scorch[i].xyz) / scorch[i].w;
+            burn = max(burn, scorchK[i] * (1.0 - smoothstep(0.3, 1.0, d + (rag - 0.5) * 0.5)));
+        }
+        albedo *= 1.0 - 0.82 * burn;
+        if (matRough >= 0.0) matRough = mix(matRough, 0.95, burn);
+        cav *= 1.0 - 0.3 * burn;
+    }
     if (bump > 0.0 && matRough < 0.0) {
         // bump detail from the texture's brightness (screen-space derivatives, no tangents needed)
         float h = dot(tex.rgb, vec3(0.3, 0.59, 0.11)) * bump;
@@ -936,7 +961,8 @@ bool Gfx::init() {
     lit.locs[SHADER_LOC_MAP_EMISSION] = GetShaderLocation(lit, "surfMap");
     lit.locs[SHADER_LOC_MAP_HEIGHT] = GetShaderLocation(lit, "layerMap");
     lit.locs[SHADER_LOC_MAP_BRDF] = GetShaderLocation(lit, "noiseMap");
-    for (const char* n : {"surfOn", "terrain", "detailOn", "gravelCol", "bedrockCol", "dustCol", "frostCol", "layers", "frostAbove"})
+    for (const char* n : {"surfOn", "terrain", "detailOn", "gravelCol", "bedrockCol", "dustCol", "frostCol", "layers", "frostAbove", "grime",
+                          "scorch", "scorchK", "scorchN"})
         matLocs_.push_back(GetShaderLocation(lit, n));
     lit.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(lit, "skyLut");
     sky.locs[SHADER_LOC_MAP_OCCLUSION] = GetShaderLocation(sky, "skyLut");
@@ -1338,16 +1364,27 @@ void Gfx::draw(const Mesh& m, Matrix t, Color c, float emissive, float specular)
         return;
     }
     setSurface(emissive, specular, 0, contactOK_ ? 1.0f : 0.0f);
-    setMaterialMode(0, 0);
+    setMaterialMode(0, 0, 0);
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = white;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
     DrawMesh(m, mat, t);
 }
 
-void Gfx::setMaterialMode(float surfOn, float terrain) {
-    if (matLocs_.size() < 2) return;
+void Gfx::setMaterialMode(float surfOn, float terrain, float grime) {
+    if (matLocs_.size() < 13) return;
     if (surfOn != curMat_[0]) { set1(lit, matLocs_[0], surfOn); curMat_[0] = surfOn; }
     if (terrain != curMat_[1]) { set1(lit, matLocs_[1], terrain); curMat_[1] = terrain; }
+    if (grime != curMat_[2]) { set1(lit, matLocs_[9], grime); curMat_[2] = grime; }
+}
+
+void Gfx::setScorches(const Vector4* at, const float* strength, int n) {
+    if (matLocs_.size() < 13) return;
+    n = std::clamp(n, 0, 16);
+    if (n > 0) {
+        SetShaderValueV(lit, matLocs_[10], at, SHADER_UNIFORM_VEC4, n);
+        SetShaderValueV(lit, matLocs_[11], strength, SHADER_UNIFORM_FLOAT, n);
+    }
+    set1(lit, matLocs_[12], float(n));
 }
 
 void Gfx::drawGround(const Mesh& m, Texture2D tex) {
@@ -1376,7 +1413,7 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
     float ao = (contactOK_ && tex.id != sand.id && tex.id != ice.id && !(alien.id && tex.id == alien.id)) ? 1.0f : 0.0f;
     setSurface(emissive, spec, b, ao);
     Texture2D sf = surfFor(tex);
-    setMaterialMode(sf.id ? 1.0f : 0.0f, groundNext_ && sf.id ? 1.0f : 0.0f);
+    setMaterialMode(sf.id ? 1.0f : 0.0f, groundNext_ && sf.id ? 1.0f : 0.0f, tex.id == metal.id && contactOK_ ? 1.0f : 0.0f);
     mat.maps[MATERIAL_MAP_EMISSION].texture = sf.id ? sf : white;
     mat.maps[MATERIAL_MAP_DIFFUSE].texture = tex;
     mat.maps[MATERIAL_MAP_DIFFUSE].color = c;
