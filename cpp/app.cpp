@@ -9048,8 +9048,14 @@ bool accountMenu(Profile& prof) {
 void onlineServerMenu() {
     OnlineServer s = loadOnlineServer();
     std::string addr = s.on() ? s.label() : "";
-    if (!Menu::ask(tr("Online server: your Supabase project's URL, like https://abcd.supabase.co (empty: off)"), addr, false, 200)) return;
+    if (!Menu::ask(tr("Online server: your Supabase project's URL, like https://abcd.supabase.co (empty: off, official: the official one)"), addr, false, 200)) return;
     OnlineServer n = s;
+    for (auto& c : addr) c = char(std::tolower((unsigned char)c));
+    if (addr == "official") {
+        n = officialOnlineServer();
+        n.matchHost = s.matchHost;
+        addr = n.label();
+    }
     std::string err;
     if (!parseServerAddress(addr, n, err)) { Menu::tell(err); return; }
     if (n.on()) {

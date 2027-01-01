@@ -27,7 +27,9 @@ struct OnlineServer {
     std::string label() const;  // "https://host" (":port" when not 443), or "http://host:port" at home
 };
 
+// The player's choice from online.txt; the official project until they choose.
 OnlineServer loadOnlineServer();
+OnlineServer officialOnlineServer();
 bool saveOnlineServer(const OnlineServer& s, std::string& err);
 // Reads a project URL ("https://abcd.supabase.co", "abcd.supabase.co", or just
 // the project's id "abcd") into out (an empty text turns online accounts off).

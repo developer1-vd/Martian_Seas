@@ -149,9 +149,24 @@ bool serverHttp(const OnlineServer& s, const std::string& method, const std::str
 }
 }  // namespace
 
+// The official online accounts (the owner's Supabase project), used until a
+// player picks another project or turns online accounts off. The key is the
+// project's publishable key: public by design, it only lets the game call the
+// ms_* functions in server/supabase/schema.sql.
+const char* const kOfficialHost = "yzobextqdilidhhnmzzx.supabase.co";
+const char* const kOfficialKey = "sb_publishable_gU1Y9AtGF19c6JZssrhG_g_XP1muA08";
+
+OnlineServer officialOnlineServer() {
+    OnlineServer s;
+    s.host = kOfficialHost;
+    s.key = kOfficialKey;
+    return s;
+}
+
 OnlineServer loadOnlineServer() {
     OnlineServer s;
     std::ifstream in(settingsPath());
+    if (!in) return officialOnlineServer();  // nothing chosen yet
     std::string line;
     bool supabase = false;
     while (std::getline(in, line)) {
@@ -167,8 +182,10 @@ OnlineServer loadOnlineServer() {
         else if (k == "kind") supabase = v == "supabase";
     }
     if (!supabase) {  // an online.txt from before v1.3 (another kind of server): its accounts can't be reached any more
-        if (s.matchHost.empty()) s.matchHost = s.host;  // but its match servers can
-        s.host.clear();
+        std::string match = s.matchHost.empty() ? s.host : s.matchHost;  // but its match servers can
+        s = officialOnlineServer();
+        s.matchHost = match;
+        return s;
     }
     if (s.port <= 0 || s.port > 65535) s.port = s.tls ? 443 : 54321;
     if (s.on() && !s.tls && !privateHost(s.host)) s.host.clear();  // never plain HTTP across the internet

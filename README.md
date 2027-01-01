@@ -807,7 +807,13 @@ macOS or Linux and you have the same name and the same stats, and nobody else
 can take your name. They're kept in a [Supabase](https://supabase.com) project
 (its free plan is plenty); `server/supabase/` has everything it needs.
 
-**Set up the project** (once, about five minutes):
+The game comes set up for the **official online accounts**, so players just
+pick *Create an online account* at the start. The rest of this section is for
+running your own: then everyone who should share accounts points their game at
+your project. (Typing `official` under Settings → Online server goes back to
+the official one; leaving it empty turns online accounts off.)
+
+**Set up your own project** (once, about five minutes):
 
 1. Make a project at [supabase.com](https://supabase.com/dashboard) (New
    project). Any region close to your players.
