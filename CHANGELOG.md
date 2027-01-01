@@ -7,6 +7,20 @@ says so when you try to join.
 
 - Staff accounts: developer, tester and admin (online accounts) can turn on
   dev mode, as the owner can.
+- **Sky and light (OpenGL and web).** The sky is worked out from how sunlight
+  scatters through each world's air: on Mars a butterscotch day and a blue glow
+  round the setting sun. Sky, reflections, fill light, distant haze and the
+  sun's colour all come from it. A second, sharp shadow map close to you, the
+  wide one reaching further, and exposure that adjusts to the scene. Vulkan gets
+  the new sky colours.
+- **Materials (OpenGL and web).** Sand, ice, rock, cliffs and metal get maps for
+  surface height, roughness and metalness: painted colony panels worn at the
+  edges, glassy clean ice, layered cliffs. The ground no longer repeats every
+  few metres; it has sand grains and scattered pebbles close up, gravel
+  patches, bedrock on slopes and high ground, dust in hollows and frost on the
+  heights, in each world's own colours.
+- For testing: `MARTIAN_SEAS_BENCH=seconds` prints frame times;
+  `MARTIAN_SEAS_LOOK=turn,tilt` (degrees) sets the first view.
 
 ## v1.3.1
 
