@@ -92,6 +92,16 @@ private:
     void drawSkyBodies(const World& w, float time);
     float storm_ = 0;  // this frame's dust storm (0 .. 1)
     void drawStormDust(float time);
+    // Lights and marks (phase 6): brief flashes (muzzles, hits), bullet marks, window lights
+    struct Flash { Vector3 p, col; float r, k; double born; float dur; };
+    std::vector<Flash> flashes_;
+    struct Decal { Vector3 p, n; float size; double born; };
+    std::vector<Decal> decals_;
+    std::vector<Vector3> windowLights_;  // in front of the lit windows
+    void shotLanded(const World& w, int gun, Vector3 end, Vector3 dir, bool onPlayer);
+    void blastFx(Vector3 at, bool big);
+    void gatherLights(const World& w);
+    void drawDecals();
     void drawDoom(const World& w, float time);
     void drawSurvival(const World& w, float time);  // the incoming world, falling rocks, blasts
     void drawPumps(const World& w, float time);      // pumpjacks

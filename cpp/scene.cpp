@@ -411,6 +411,9 @@ void SurfaceView::build(const World& w) {
     look = worldLook(w.globe, w.style.ice);
     if (look.alienGround) gfx.makeAlienGround(look.groundDark, look.groundLight);
     waterLevel_ = -1e9f;
+    windowLights_.clear();
+    decals_.clear();
+    flashes_.clear();
     if (look.water) {  // the lowest fifth of the land is under water
         std::vector<float> hs;
         for (int y = 0; y <= H; y += 2)
@@ -553,12 +556,15 @@ void SurfaceView::build(const World& w) {
                             for (int half = 0; half < 2; ++half) {
                                 unsigned hsh = unsigned(x * 73856093) ^ unsigned(y * 19349663) ^ unsigned(row * 83492791) ^ unsigned(k * 2654435761u + half * 97);
                                 hsh ^= hsh >> 13; hsh *= 0x5bd1e995; hsh ^= hsh >> 15;
-                                MB& wm = mb[(hsh % 10) < 7 ? kLitWindows : kDarkWindows];
+                                bool litW = (hsh % 10) < 7;
+                                MB& wm = mb[litW ? kLitWindows : kDarkWindows];
                                 float f0 = half ? 0.58f : 0.12f, f1 = f0 + 0.3f;
                                 auto pt = [&](float f, float yy) {
                                     return Vector3Add(roundOff({ax + (bx - ax) * f, yy, ay + (by - ay) * f}), Vector3Scale(nn, 0.02f));
                                 };
                                 wm.quad(pt(f0, wy), pt(f1, wy), pt(f1, wy + 0.42f), pt(f0, wy + 0.42f), nn, {0, 0}, {1, 0}, {1, 1}, {0, 1});
+                                if (litW && (hsh >> 8) % 3 == 0)  // every third lit window throws light out
+                                    windowLights_.push_back(Vector3Add(pt((f0 + f1) * 0.5f, wy + 0.21f), Vector3Scale(nn, 0.5f)));
                             }
                         }
                     }
@@ -1353,14 +1359,14 @@ void SurfaceView::updateParticles(const World& w, float dt, int viewId, int camM
                     1.0f, 1.0f, {175, 115, 80, 90}, false);
         }
     }
-    // gun looks' particles (the Particle maker): a new shot shows as the muzzle flash starting again
+    // Every new shot (the muzzle flash starting again): a flash of light at the
+    // muzzle, and where it lands sparks, dust and a mark; then the gun looks'
+    // own particles (the Particle maker).
     for (const auto& p : w.players) {
         int id = std::clamp(p.id, 0, World::kMaxPlayers - 1);
         bool shot = p.flash > lastFlash_[id] + 0.01f;
         lastFlash_[id] = p.flash;
         if (!p.alive || p.gliding || w.mode == Mode::Explore) { heldAcc_[id] = 0; continue; }
-        const GunLook* look = gunLookFor(p.gunLook);
-        if (!look || !look->fx.any()) continue;
         float cp = std::cos(p.pitch);
         Vector3 dir = Vector3Normalize(to3(std::cos(p.a) * cp, std::sin(p.a) * cp, std::sin(p.pitch)));
         if (dir.x == 0 && dir.y == 0 && dir.z == 0) continue;
@@ -1373,10 +1379,13 @@ void SurfaceView::updateParticles(const World& w, float dt, int viewId, int camM
         } else {
             muzzle = to3(p.x + std::cos(p.a) * cp * 0.75f, p.y + std::sin(p.a) * cp * 0.75f, p.z + 0.72f + std::sin(p.pitch) * 0.75f);
         }
+        Vector3 end{};
+        bool hit = false;
         if (shot) {
             const float eye = p.z + kEye;
             float range = 80, d = w.castShot(p.x, p.y, eye, p.a, p.pitch, range);
-            bool hit = d < range - 0.1f;
+            hit = d < range - 0.1f;
+            bool onPlayer = false;
             float dx = std::cos(p.a) * cp, dy = std::sin(p.a) * cp, dz = std::sin(p.pitch);
             for (const auto& q : w.players) {  // the first player in the way
                 if (q.id == p.id || !q.alive) continue;
@@ -1384,16 +1393,141 @@ void SurfaceView::updateParticles(const World& w, float dt, int viewId, int camM
                 float t = ox * dx + oy * dy + oz * dz;
                 if (t <= 0 || t >= d) continue;
                 float m2 = ox * ox + oy * oy + oz * oz - t * t;
-                if (m2 < 0.45f * 0.45f) d = t, hit = true;
+                if (m2 < 0.45f * 0.45f) d = t, hit = true, onPlayer = true;
             }
-            emitGunShot(look->fx, muzzle, to3(p.x + dx * d, p.y + dy * d, eye + dz * d), hit, particles_);
+            end = to3(p.x + dx * d, p.y + dy * d, eye + dz * d);
+            const GunInfo& gi = kGuns[std::clamp(p.gun, 0, GUN_SLOTS - 1)];
+            Vector3 gc{gi.r / 255.0f, gi.g / 255.0f, gi.b / 255.0f};
+            flashes_.push_back({muzzle, Vector3Lerp(gc, {1.0f, 0.75f, 0.45f}, 0.5f), 5.0f, 2.2f, GetTime(), 0.07f});
+            if (hit) shotLanded(w, p.gun, end, dir, onPlayer);
         }
+        const GunLook* look = gunLookFor(p.gunLook);
+        if (!look || !look->fx.any()) continue;
+        if (shot) emitGunShot(look->fx, muzzle, end, hit, particles_);
         emitGunHeld(look->fx, muzzle, dir, dt, heldAcc_[id], particles_);
     }
+    // smoke still curling up from fresh blasts
+    if (emit)
+        for (const Scorch& sc : scorches_) {
+            float age = float(GetTime() - sc.born);
+            if (age > 12 || GetRandomValue(0, 99) > int(30 * (1 - age / 12))) continue;
+            float r = sc.radius * 0.5f;
+            add(Vector3Add(sc.at, {GetRandomValue(-100, 100) / 100.0f * r, 0.2f, GetRandomValue(-100, 100) / 100.0f * r}),
+                {GetRandomValue(-20, 20) / 100.0f, 0.5f + GetRandomValue(0, 40) / 100.0f, GetRandomValue(-20, 20) / 100.0f}, 5.0f, 1.6f,
+                {58, 50, 46, 95}, false);
+            particles_.back().grav = -0.12f;
+            particles_.back().drag = 0.5f;
+        }
     stepParticles(particles_, dt);
 }
 
 void SurfaceView::drawParticles() { drawParticleList(particles_, camera); }
+
+// A shot landed: sparks fly off, a little dust puffs up, the spot lights up for
+// a moment and, on a wall or the ground, it leaves a mark.
+void SurfaceView::shotLanded(const World& w, int gun, Vector3 end, Vector3 dir, bool onPlayer) {
+    const GunInfo& gi = kGuns[std::clamp(gun, 0, GUN_SLOTS - 1)];
+    if (gi.blast > 0) return;  // the blast does its own
+    auto rnd = [](float a) { return GetRandomValue(-1000, 1000) / 1000.0f * a; };
+    Vector3 gc{gi.r / 255.0f, gi.g / 255.0f, gi.b / 255.0f};
+    Vector3 n{0, 1, 0};
+    float ex = end.x, ey = end.z, ground = w.groundAt(ex, ey);
+    if (end.y - ground > 0.12f) {  // a wall: which face it went into
+        float px = ex - dir.x * 0.25f, py = ey - dir.z * 0.25f, qx = ex + dir.x * 0.25f, qy = ey + dir.z * 0.25f;
+        if (w.solid(qx, qy) && std::floor(px) != std::floor(qx) && std::floor(py) == std::floor(qy)) n = {dir.x > 0 ? -1.0f : 1.0f, 0, 0};
+        else if (w.solid(qx, qy) && std::floor(py) != std::floor(qy)) n = {0, 0, dir.z > 0 ? -1.0f : 1.0f};
+        else n = Vector3Negate(dir);
+    }
+    flashes_.push_back({Vector3Add(end, Vector3Scale(n, 0.2f)), Vector3Lerp(gc, {1, 0.85f, 0.6f}, 0.4f), 3.0f, 1.6f, GetTime(), 0.1f});
+    auto add = [&](Vector3 p, Vector3 v, float life, float size, Color c, bool glow, float grav, float drag) {
+        if (particles_.size() < 1500) particles_.push_back({p, v, life, life, size, c, glow, {0, 0, 0, 0}, grav, drag});
+    };
+    Vector3 bounce = Vector3Subtract(dir, Vector3Scale(n, 2 * Vector3DotProduct(dir, n)));
+    int sparks = onPlayer ? 4 : 9;
+    for (int i = 0; i < sparks; ++i)
+        add(end, Vector3Add(Vector3Scale(bounce, 2.5f + rnd(1.5f)), {rnd(1.8f), rnd(1.5f) + 0.8f, rnd(1.8f)}), 0.3f + rnd(0.12f), 0.07f,
+            {255, 225, 160, 255}, true, 3.7f, 0.6f);
+    if (onPlayer) return;
+    Color dust = w.solid(ex + dir.x * 0.25f, ey + dir.z * 0.25f) ? Color{150, 140, 130, 120} : Color{170, 112, 78, 120};
+    for (int i = 0; i < 3; ++i)
+        add(Vector3Add(end, Vector3Scale(n, 0.05f)), Vector3Add(Vector3Scale(n, 0.5f), {rnd(0.3f), 0.2f, rnd(0.3f)}), 0.9f, 0.3f, dust, false, -0.1f, 1.2f);
+    if (gi.laser) return;  // lasers scorch nothing small
+    decals_.push_back({Vector3Add(end, Vector3Scale(n, 0.004f)), n, 0.03f + GetRandomValue(0, 100) / 100.0f * 0.025f, GetTime()});
+    if (decals_.size() > 96) decals_.erase(decals_.begin());
+}
+
+// A blast: a ball of fire, a shower of sparks, then a column of smoke (kept up by
+// the scorch it leaves, see updateParticles) and a bright flash of light.
+void SurfaceView::blastFx(Vector3 at, bool big) {
+    auto rnd = [](float a) { return GetRandomValue(-1000, 1000) / 1000.0f * a; };
+    float s = big ? 2.2f : 1.0f;
+    auto add = [&](Vector3 p, Vector3 v, float life, float size, Color c, Color c2, bool glow, float grav, float drag) {
+        if (particles_.size() < 1500) particles_.push_back({p, v, life, life, size, c, glow, c2, grav, drag});
+    };
+    for (int i = 0; i < int(14 * s); ++i)  // fire
+        add(Vector3Add(at, {rnd(0.3f * s), 0.3f, rnd(0.3f * s)}), {rnd(3.0f * s), 1.0f + rnd(2.0f), rnd(3.0f * s)}, 0.45f + rnd(0.15f), 1.3f * s,
+            {255, 190, 90, 255}, {200, 60, 20, 255}, true, -1.0f, 2.5f);
+    for (int i = 0; i < int(36 * s); ++i)  // sparks
+        add(at, {rnd(7.0f * s), 2.5f + rnd(3.0f) * s, rnd(7.0f * s)}, 0.8f + rnd(0.5f), 0.08f, {255, 230, 170, 255}, {255, 120, 40, 255}, true, 3.7f,
+            0.35f);
+    for (int i = 0; i < int(12 * s); ++i)  // the first thick smoke
+        add(Vector3Add(at, {rnd(0.6f * s), 0.4f, rnd(0.6f * s)}), {rnd(1.2f), 0.8f + rnd(0.5f), rnd(1.2f)}, 3.5f + rnd(1.0f), 1.8f * s,
+            {70, 60, 54, 150}, {0, 0, 0, 0}, false, -0.15f, 0.7f);
+    flashes_.push_back({Vector3Add(at, {0, 1.0f, 0}), {1.0f, 0.62f, 0.3f}, 14.0f * (big ? 1.8f : 1.0f), 6.0f, GetTime(), 0.7f});
+}
+
+// Up to 32 lights this frame, the ones that matter most where you are: flashes,
+// beams, blasts, jets and, after dark, the windows near you.
+void SurfaceView::gatherLights(const World& w) {
+    struct C { float score; Vector4 pos, col; };
+    std::vector<C> cs;
+    Vector3 cam = camera.position;
+    auto add = [&](Vector3 p, Vector3 c, float r, float k) {
+        if (k <= 0.01f) return;
+        float d = Vector3Distance(p, cam);
+        if (d > r + 70) return;
+        cs.push_back({k * r / (1 + d * 0.15f), {p.x, p.y, p.z, r}, {c.x, c.y, c.z, k}});
+    };
+    double now = GetTime();
+    flashes_.erase(std::remove_if(flashes_.begin(), flashes_.end(), [&](const Flash& f) { return now - f.born > f.dur; }), flashes_.end());
+    for (const Flash& f : flashes_) add(f.p, f.col, f.r, f.k * (1 - float(now - f.born) / f.dur));
+    for (const Effect& e : w.effects) {
+        const GunInfo& gi = kGuns[std::clamp(e.gun, 0, GUN_SLOTS - 1)];
+        Vector3 gc{gi.r / 255.0f, gi.g / 255.0f, gi.b / 255.0f};
+        if (e.kind == FX_BEAM) add(to3(e.x, e.y, e.z), gc, 3.5f, 2.0f * e.ttl / 0.25f);
+        else if (e.kind == FX_IMPACT) add(to3(e.x, e.y, e.z + 2), {1.0f, 0.5f, 0.2f}, 28, 6 * std::min(1.0f, e.ttl / 3));
+        else if (e.kind == FX_IMPLODE) add(to3(e.x, e.y, e.z), {0.6f, 0.35f, 1.0f}, 8, 3 * std::min(1.0f, e.ttl / 0.4f));
+    }
+    for (const auto& p : w.players)
+        if (p.alive && p.thrusting && p.vehicle < 0) add(to3(p.x, p.y, p.z + 0.15f), {1.0f, 0.55f, 0.25f}, 4, 1.5f);
+    float dusk = std::max(light.night, storm_ * 0.6f);
+    if (dusk > 0.05f)
+        for (const Vector3& wl : windowLights_) add(wl, {1.0f, 0.78f, 0.5f}, 4.5f, 0.9f * dusk);
+    std::sort(cs.begin(), cs.end(), [](const C& a, const C& b) { return a.score > b.score; });
+    Vector4 pos[32], col[32];
+    int n = std::min<int>(32, int(cs.size()));
+    for (int i = 0; i < n; ++i) pos[i] = cs[size_t(i)].pos, col[i] = cs[size_t(i)].col;
+    gfx.setPointLights(pos, col, n);
+}
+
+// Bullet marks: a dark pit with a faint sooty ring, fading after half a minute.
+void SurfaceView::drawDecals() {
+    double now = GetTime();
+    decals_.erase(std::remove_if(decals_.begin(), decals_.end(), [&](const Decal& d) { return now - d.born > 40; }), decals_.end());
+    if (decals_.empty()) return;
+    BeginBlendMode(BLEND_ALPHA);
+    rlDisableDepthMask();
+    for (const Decal& d : decals_) {
+        float a = 1 - smooth(28, 40, float(now - d.born));
+        gfx.draw(gfx.cylinder, stretch(Vector3Subtract(d.p, Vector3Scale(d.n, 0.003f)), Vector3Add(d.p, Vector3Scale(d.n, 0.002f)), d.size * 2.4f),
+                 {35, 28, 24, (unsigned char)(70 * a)}, 0, 0.05f);
+        gfx.draw(gfx.cylinder, stretch(Vector3Subtract(d.p, Vector3Scale(d.n, 0.003f)), Vector3Add(d.p, Vector3Scale(d.n, 0.004f)), d.size),
+                 {22, 18, 16, (unsigned char)(230 * a)}, 0, 0.05f);
+    }
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
+    EndBlendMode();
+}
 
 void SurfaceView::drawViewModel(const World& w, int viewId, float time) {
     const Player& p = w.players[size_t(viewId)];
@@ -1508,7 +1642,10 @@ void SurfaceView::updateScorches(const World& w) {
         bool known = false;
         for (const Scorch& s : scorches_)
             if (now - s.born < 2.0 && Vector3Distance(s.at, at) < 0.4f) known = true;
-        if (!known) scorches_.push_back({at, e.kind == FX_IMPACT ? 3.2f : e.gun == GUN_REGOLITH ? 1.1f : 1.5f, now});
+        if (!known) {
+            scorches_.push_back({at, e.kind == FX_IMPACT ? 3.2f : e.gun == GUN_REGOLITH ? 1.1f : 1.5f, now});
+            blastFx(at, e.kind == FX_IMPACT);
+        }
     }
     scorches_.erase(std::remove_if(scorches_.begin(), scorches_.end(), [&](const Scorch& s) { return now - s.born > life; }), scorches_.end());
     if (scorches_.size() > 16) scorches_.erase(scorches_.begin(), scorches_.end() - 16);
@@ -1559,7 +1696,8 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
     }
 
     gfx.updateSky(light);
-    updateScorches(w);  // the physically based sky: sets the sun, sky, haze and ambient colours
+    updateScorches(w);
+    gatherLights(w);  // the physically based sky: sets the sun, sky, haze and ambient colours
     gfx.beginScene(BLACK);
     rlSetClipPlanes(0.04, 1500);
     BeginMode3D(camera);
@@ -1580,6 +1718,7 @@ void SurfaceView::render(const World& w, int viewId, int camMode, float yaw, flo
         gfx.setPostView(camera, toSun, rays, 0.04f, 1500, true, airDust);
     }
     drawSolids(w, viewId, camMode, time, false);
+    drawDecals();
     const float sea = std::max(waterLevel_, w.seaNow());  // a time paradox can bring the old seas back
     bool reflective = sea > -1e8f || look.iceGround;
     if (reflective) gfx.copyScene();  // reflections pick their colours from this frame

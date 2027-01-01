@@ -98,6 +98,27 @@ vec3 skyL(vec3 d, float lod) { return textureLod(skyLut, lutUV(d), lod).rgb; }
 
 const float SUN = 2.5, AMB = 1.9;
 vec3 lin(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+// Point lights: flashes, blasts, jets, windows (xyz, radius; rgb, strength).
+uniform vec4 ptPos[32]; uniform vec4 ptCol[32]; uniform float ptN;
+vec3 pointLit(vec3 p, vec3 n, vec3 diffuse, float rough) {
+    vec3 sum = vec3(0.0);
+    vec3 V = normalize(viewPos - p);
+    float shin = mix(96.0, 6.0, rough);
+    for (int i = 0; i < 32; ++i) {
+        if (float(i) >= ptN) break;
+        vec3 d = ptPos[i].xyz - p;
+        float r = ptPos[i].w, dd = dot(d, d);
+        if (dd > r * r) continue;
+        vec3 L = d * inversesqrt(max(dd, 1e-4));
+        float fall = 1.0 - dd / (r * r);
+        float att = fall * fall / (1.0 + dd * 0.6);
+        float nl = max(dot(n, L), 0.0);
+        vec3 H = normalize(L + V);
+        float sp = pow(max(dot(n, H), 0.0), shin) * (shin + 2.0) / 8.0 * 0.06;
+        sum += lin(ptCol[i].rgb) * ptCol[i].a * att * nl * (diffuse + sp);
+    }
+    return sum;
+}
 float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 const vec2 poisson[16] = vec2[](
     vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725), vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
@@ -333,6 +354,7 @@ void main() {
     float sh = sunShadow(fragPos, n, ndl) * cloudShade(fragPos);
     vec3 sun = lin(sunColor) * SUN * sh;
     vec3 col = (kd * albedo + spec * PI) * ndl * sun;
+    if (ptN > 0.5) col += pointLit(fragPos, n, kd * albedo, rough) * 3.0;
 
     // ambient: sky above, red dust bounce below, darker in creases and near the ground
     float hemi = 0.5 + 0.5 * n.y;
@@ -1320,6 +1342,7 @@ void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float st
 
 void Gfx::present() {
     benchFrame(GetFrameTime());
+    setPointLights(nullptr, nullptr, 0);  // each frame sets its own
     rlDrawRenderBatchActive();
     auto pass = [](Texture2D src, RenderTexture2D& dst) {
         DrawTexturePro(src, {0, 0, float(src.width), -float(src.height)}, {0, 0, float(dst.texture.width), float(dst.texture.height)}, {0, 0}, 0,
@@ -1502,6 +1525,17 @@ void Gfx::setMaterialMode(float surfOn, float terrain, float grime) {
     if (surfOn != curMat_[0]) { set1(lit, matLocs_[0], surfOn); curMat_[0] = surfOn; }
     if (terrain != curMat_[1]) { set1(lit, matLocs_[1], terrain); curMat_[1] = terrain; }
     if (grime != curMat_[2]) { set1(lit, matLocs_[9], grime); curMat_[2] = grime; }
+}
+
+void Gfx::setPointLights(const Vector4* pos, const Vector4* col, int n) {
+    static int locP = -2, locC, locN;
+    if (locP == -2) locP = GetShaderLocation(lit, "ptPos"), locC = GetShaderLocation(lit, "ptCol"), locN = GetShaderLocation(lit, "ptN");
+    n = fancy ? std::clamp(n, 0, 32) : 0;
+    if (n > 0) {
+        SetShaderValueV(lit, locP, pos, SHADER_UNIFORM_VEC4, n);
+        SetShaderValueV(lit, locC, col, SHADER_UNIFORM_VEC4, n);
+    }
+    set1(lit, locN, float(n));
 }
 
 void Gfx::setScorches(const Vector4* at, const float* strength, int n) {

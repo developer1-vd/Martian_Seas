@@ -170,6 +170,8 @@ struct Gfx {
     void setMaterialMode(float surfOn, float terrain, float grime);
     // Scorch marks: up to 16 (centre, radius) with strengths 0..1; n = 0 clears them.
     void setScorches(const Vector4* at, const float* strength, int n);
+    // Up to 32 point lights: (x, y, z, radius) and (r, g, b, strength); n = 0 turns them off.
+    void setPointLights(const Vector4* pos, const Vector4* col, int n);
 
     // shared by the renderers: find the assets, load/unload textures, meshes and fonts
     bool findAssets();

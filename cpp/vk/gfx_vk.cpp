@@ -311,6 +311,7 @@ void Gfx::drawTextured(const Mesh& m, Matrix t, Texture2D tex, Color c, float em
 void Gfx::renderSkyLut(const SceneLight&) {}
 void Gfx::setMaterialMode(float, float, float) {}
 void Gfx::setScorches(const Vector4*, const float*, int) {}
+void Gfx::setPointLights(const Vector4*, const Vector4*, int) {}
 void Gfx::drawGround(const Mesh& m, Texture2D tex) {
     if (!shadowPass) drawTextured(m, MatrixIdentity(), tex);
 }
