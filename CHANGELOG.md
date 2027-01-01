@@ -3,6 +3,11 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
+## Unreleased
+
+- Staff accounts: developer, tester and admin (online accounts) can turn on
+  dev mode, as the owner can.
+
 ## v1.3.1
 
 - The game draws its own window bar: drag it to move the window, double-click

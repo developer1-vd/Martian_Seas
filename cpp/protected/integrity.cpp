@@ -32,9 +32,9 @@ const unsigned char kOwnerKey[32] = {
 
 // Online accounts (server usernames, lower case) that may turn on dev mode,
 // besides the owner. Add names here; it changes the code, so it needs signing.
-const std::vector<std::string> kDevelopers = {};
-const std::vector<std::string> kTesters = {};
-const std::vector<std::string> kAdmins = {};
+const std::vector<std::string> kDevelopers = {"developer"};
+const std::vector<std::string> kTesters = {"tester"};
+const std::vector<std::string> kAdmins = {"admin"};
 
 int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
