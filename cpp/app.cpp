@@ -1148,6 +1148,16 @@ struct Look {
 
 bool chatTyping();
 
+// For screenshots: MARTIAN_SEAS_LOOK="turn,tilt" in degrees turns the first view from where you face.
+void startLook(Look& look) {
+    static bool done = false;
+    const char* lk = std::getenv("MARTIAN_SEAS_LOOK");
+    if (done || !lk) return;
+    done = true;
+    float t = 0, p = 0;
+    if (std::sscanf(lk, "%f,%f", &t, &p) >= 1) look.yaw = wrapAngle(look.yaw + t * DEG2RAD), look.pitch = std::clamp(p * DEG2RAD, -1.45f, 1.45f);
+}
+
 // The emote wheel: hold H, point the mouse at one and let go (or press its number).
 // On a touch screen the Emote button opens it and a tap picks one.
 struct EmoteWheel {
@@ -2941,7 +2951,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             // --- simulate
             inputs.assign(w.players.size(), Input());
             const Player& me = w.players[0];
-            if (me.alive && !wasAlive) { look.yaw = me.a; look.pitch = 0; }  // face where you spawned
+            if (me.alive && !wasAlive) { look.yaw = me.a; look.pitch = 0; startLook(look); }  // face where you spawned
             wasAlive = me.alive;
             inputs[0] = active ? readInput(look, captured) : Input();
             if (active) inputs[0].gun = gunInput(&me);
@@ -3277,11 +3287,7 @@ Next runJoin(const std::string& host, int port, Profile& prof) {
         if (me && haveSnap) {
             if (!look.set || (me->alive && !wasAlive)) {
                 look.yaw = me->a; look.pitch = 0;
-                // for screenshots: MARTIAN_SEAS_LOOK="turn,tilt" in degrees, from where you first face
-                if (const char* lk = std::getenv("MARTIAN_SEAS_LOOK"); lk && !look.set) {
-                    float t = 0, p = 0;
-                    if (std::sscanf(lk, "%f,%f", &t, &p) >= 1) look.yaw = wrapAngle(look.yaw + t * DEG2RAD), look.pitch = std::clamp(p * DEG2RAD, -1.45f, 1.45f);
-                }
+                startLook(look);
                 look.set = true;
             }
             wasAlive = me->alive;
