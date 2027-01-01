@@ -813,15 +813,18 @@ can take your name. They're kept in a [Supabase](https://supabase.com) project
    project). Any region close to your players.
 2. **SQL Editor** → New query: paste all of `server/supabase/schema.sql`, Run.
    Then the same with `server/supabase/prices.sql`. Running them again later
-   (after an update) is safe: accounts are kept.
-3. **Authentication → Sign In / Providers → Email**: turn **Confirm email**
-   off and save. The game gives every account a made-up address
-   (`<name>@players.martianseas.invalid`) that can't receive mail, so a
-   confirmation could never arrive.
-4. **Project Settings → API Keys**: copy the **publishable** key (or the
-   legacy `anon` key). It's meant to be public: it only lets players log in
-   and call the game's functions. Never give out the `secret` or
-   `service_role` key.
+   (after an update) is safe: accounts are kept. Every table and function it
+   makes starts with `ms_`, so the rest of the project is left alone.
+3. **Project Settings → API Keys**: copy the **publishable** key (or the
+   legacy `anon` key). It's meant to be public: it only lets players call the
+   game's functions. Never give out the `secret` or `service_role` key.
+
+The game doesn't use Supabase Auth (its email logins), so its settings don't
+matter: accounts are a name and a password, checked by the database itself.
+Passwords are kept as bcrypt hashes; logging in gives a random session token
+(kept only as a hash) that lasts until it goes unused for 90 days or the
+password changes. Ten wrong passwords in 15 minutes lock an account for a
+while, and each network address can make 10 accounts an hour.
 
 **Point the game at it**: Settings → Online server, paste the project URL
 (`https://<project id>.supabase.co`, or just the project id), then the
@@ -846,9 +849,11 @@ Online passwords need at least 8 characters.
   name the owner, in the SQL editor:
   `update ms_private.config set value = 'newname' where key = 'owner';`
 - **Admin**: the dashboard's **Table Editor** shows `ms_accounts` (every
-  account's stats), `ms_reports` and `ms_crash_reports`; **Authentication → Users**
-  lists the accounts and can ban or delete one. What the checks below took
-  back is logged in `ms_private.cheat_log`.
+  account and its stats), `ms_reports` and `ms_crash_reports`. To ban an
+  account (it's logged out at once), tick its `banned` box there, or in the SQL
+  editor: `update ms_accounts set banned = true where username = 'name';`.
+  Deleting its row deletes the account. What the checks below took back is
+  logged in `ms_private.cheat_log`.
 
 A self-hosted Supabase on this computer or your home network (`localhost`,
 `192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, Tailscale's `100.64-127.x.x`, or
@@ -927,8 +932,8 @@ g++ -std=c++17 -Icpp tools/export_prices.cpp -o /tmp/export_prices && /tmp/expor
 ```
 
 `server/supabase/tests/run.sh` tests the whole thing (sign up, saves, the
-checks, alts, reports, deleting) with the game's own client code, against
-Supabase's login service and database API running in Docker.
+checks, alts, reports, deleting, the login limits) with the game's own client
+code, against Supabase's database API running in Docker.
 
 ### Free on Oracle Cloud
 
@@ -1255,9 +1260,8 @@ it works wherever multiplayer works, with no extra ports.
 - **The host** can also **mute for everyone**, **kick** and **ban**. A ban
   covers the player's name and their network address in all games you host;
   lift it in **Settings → Chat and voice → Banned players**.
-- The project's admin can ban an online account (Supabase dashboard →
-  Authentication → Users → Ban user); the game then tells the player the
-  account is banned.
+- The project's admin can ban an online account (the `banned` box in the
+  `ms_accounts` table); the game then tells the player the account is banned.
 
 ## Anti-cheat
 

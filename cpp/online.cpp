@@ -14,7 +14,6 @@
 
 namespace {
 
-const char* kEmailDomain = "@players.martianseas.invalid";  // never mailed: .invalid is reserved
 
 std::string lowerCase(std::string s) {
     for (auto& c : s) c = char(std::tolower((unsigned char)c));
@@ -201,6 +200,16 @@ bool checkOnlineServer(const OnlineServer& s, std::string& err) {
         err = trf("{0} answered, but it does not look like a Supabase project.", {s.label()});
         return false;
     }
+    // Is schema.sql in? (ms_logout with no session changes nothing.)
+    if (!serverHttp(s, "POST", "/rest/v1/rpc/ms_logout", {"Content-Type: application/json", "Accept: application/json", "apikey: " + s.key},
+                    "{\"p_token\":\"\"}", r, netErr)) {
+        err = trf("Could not reach the online server {0}: {1}", {s.label(), netErr});
+        return false;
+    }
+    if (r.status != 200) {
+        err = tr("The project isn't set up for Martian Seas yet: run server/supabase/schema.sql in its SQL editor.");
+        return false;
+    }
     return true;
 }
 
@@ -244,82 +253,61 @@ bool parseServerAddress(const std::string& text, OnlineServer& out, std::string&
 struct Online::Reply {
     int status = 0;
     Json json;
-    // Supabase Auth says what went wrong in msg (or error_description), the database in message.
     std::string message() const {
-        for (const char* k : {"msg", "message", "error_description", "error"})
+        for (const char* k : {"message", "msg", "error_description"})
             if (json[k].type == Json::String && !json[k].str.empty()) return json[k].str;
         return "HTTP " + std::to_string(status);
     }
-    std::string code() const { return json["error_code"].text(json["code"].text()); }
+    std::string error() const { return json["error"].text(); }  // a function's own {error} answer
 };
+
+namespace {
+// What the project said, in the player's language when it's one of the game's sentences.
+std::string serverText(const std::string& msg) {
+    return knownText(msg) ? std::string(tr(msg.c_str())) : trf("The online server said: {0}", {msg});
+}
+}  // namespace
 
 Online::~Online() { stopWorker(); }
 
-Online::Result Online::call(const std::string& method, const std::string& path, const std::string& body, bool asUser,
-                            Reply& r, std::string& err) {
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        OnlineServer server;
-        std::string token;
-        {
-            std::lock_guard<std::mutex> g(m_);
-            server = server_;
-            token = token_;
-        }
-        std::vector<std::string> headers = {"Content-Type: application/json", "Accept: application/json", "apikey: " + server.key};
-        if (asUser) headers.push_back("Authorization: Bearer " + token);
-        HttpReply http;
-        std::string netErr;
-        if (!serverHttp(server, method, path, headers, body, http, netErr)) {
-            err = trf("Could not reach the online server {0}: {1}", {server.label(), netErr});
-            return UNREACHABLE;
-        }
-        r.status = http.status;
-        r.json = Json();
-        Json::parse(http.body, r.json);
-        if (asUser && r.status == 401 && attempt == 0 && refreshSession()) continue;  // the session ran out: renew it once
-        if (r.status >= 200 && r.status < 300) return OK;
-        if (r.status == 401 && (r.message().find("API key") != std::string::npos || r.message().find("apikey") != std::string::npos)) {
-            err = tr("The project's key is wrong: check Settings -> Online server.");
-            r.status = 0;  // not a wrong password
-            return REFUSED;
-        }
-        if (r.status == 404 && path.compare(0, 13, "/rest/v1/rpc/") == 0) {
-            err = tr("The project isn't set up for Martian Seas yet: run server/supabase/schema.sql in its SQL editor.");
-            return REFUSED;
-        }
-        err = trf("The online server said: {0}", {r.message()});
-        return REFUSED;
-    }
-    err = tr("Your online session has ended. Log in again.");
-    return REFUSED;
-}
-
-void Online::takeSession(const Reply& r) {
-    std::lock_guard<std::mutex> g(m_);
-    token_ = r.json["access_token"].text();
-    if (!r.json["refresh_token"].text().empty()) refresh_ = r.json["refresh_token"].text();
-}
-
-bool Online::refreshSession(bool* reached) {
+// One database function (server/supabase/schema.sql), with the project's publishable key.
+Online::Result Online::call(const std::string& fn, const std::string& args, Reply& r, std::string& err) {
     OnlineServer server;
-    std::string refresh;
     {
         std::lock_guard<std::mutex> g(m_);
         server = server_;
-        refresh = refresh_;
     }
-    if (refresh.empty()) return false;
+    std::vector<std::string> headers = {"Content-Type: application/json", "Accept: application/json", "apikey: " + server.key};
     HttpReply http;
-    std::string err;
-    if (!serverHttp(server, "POST", "/auth/v1/token?grant_type=refresh_token",
-                    {"Content-Type: application/json", "apikey: " + server.key}, "{\"refresh_token\":" + jsonQuote(refresh) + "}", http, err))
-        return false;
-    if (reached) *reached = true;
-    if (http.status != 200) return false;
-    Reply r;
-    if (!Json::parse(http.body, r.json) || r.json["access_token"].text().empty()) return false;
-    takeSession(r);
-    return true;
+    std::string netErr;
+    if (!serverHttp(server, "POST", "/rest/v1/rpc/" + fn, headers, args, http, netErr)) {
+        err = trf("Could not reach the online server {0}: {1}", {server.label(), netErr});
+        return UNREACHABLE;
+    }
+    r.status = http.status;
+    r.json = Json();
+    Json::parse(http.body, r.json);
+    if (r.status >= 200 && r.status < 300) return OK;
+    std::string msg = r.message();
+    if (r.status == 401 && (msg.find("API key") != std::string::npos || msg.find("apikey") != std::string::npos)) {
+        err = tr("The project's key is wrong: check Settings -> Online server.");
+    } else if (r.status == 404 || msg.find("Could not find the function") != std::string::npos) {
+        err = tr("The project isn't set up for Martian Seas yet: run server/supabase/schema.sql in its SQL editor.");
+    } else {
+        err = serverText(msg);
+    }
+    return REFUSED;
+}
+
+// A function that needs the session: the token goes in as p_token.
+Online::Result Online::rpc(const std::string& fn, const std::string& args, Reply& r, std::string& err) {
+    std::string token;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        token = token_;
+    }
+    std::string withToken = "{\"p_token\":" + jsonQuote(token) + (args.size() > 2 ? "," + args.substr(1) : std::string("}"));
+    return call(fn, withToken, r, err);
 }
 
 Online::Result Online::authenticate(const OnlineServer& server, const std::string& name, const std::string& password,
@@ -328,46 +316,19 @@ Online::Result Online::authenticate(const OnlineServer& server, const std::strin
     if (create && isTestAccountName(name)) { err = tr("test and demo are only for local test accounts. Pick another name."); return REFUSED; }
     if (password.size() < 8) { err = tr("Online passwords must be at least 8 characters."); return REFUSED; }
     std::lock_guard<std::mutex> calls(callM_);
-    std::string email = lowerCase(name) + kEmailDomain;
     {
         std::lock_guard<std::mutex> g(m_);
         server_ = server;
         token_.clear();
-        refresh_.clear();
     }
     Reply r;
-    Result res = create ? call("POST", "/auth/v1/signup",
-                               "{\"email\":" + jsonQuote(email) + ",\"password\":" + jsonQuote(password) +
-                                   ",\"data\":{\"username\":" + jsonQuote(name) + "}}",
-                               false, r, err)
-                        : call("POST", "/auth/v1/token?grant_type=password",
-                               "{\"email\":" + jsonQuote(email) + ",\"password\":" + jsonQuote(password) + "}", false, r, err);
-    if (res == UNREACHABLE) return res;
-    if (res == REFUSED) {
-        std::string code = r.code(), msg = lowerCase(r.message());
-        if (r.status == 0) return REFUSED;  // the key
-        if (code == "email_provider_disabled" || code == "signup_disabled" || msg.find("signups are disabled") != std::string::npos ||
-            msg.find("logins are disabled") != std::string::npos) {
-            err = tr("The project has email sign-in turned off: turn Email on, with Confirm email off (Authentication -> Sign In / Providers -> Email).");
-            return REFUSED;
-        }
-        if (create && (code == "user_already_exists" || code == "email_exists" || msg.find("already registered") != std::string::npos))
-            err = tr("That name is taken.");
-        else if (create && (r.status == 500 || msg.find("database error") != std::string::npos))
-            err = tr("That name is not allowed. Pick another.");  // the project's own name check (schema.sql)
-        else if (code == "user_banned" || msg.find("banned") != std::string::npos)
-            err = tr("This account is banned from the online server.");
-        else if (!create && (code == "invalid_credentials" || r.status == 400))
-            err = tr("Wrong name or password.");
-        else if (code == "over_request_rate_limit" || code == "over_email_send_rate_limit" || r.status == 429)
-            err = tr("Too many tries: wait a minute and try again.");
-        return REFUSED;
+    Result res = call(create ? "ms_signup" : "ms_login", "{\"p_name\":" + jsonQuote(name) + ",\"p_password\":" + jsonQuote(password) + "}", r, err);
+    if (res != OK) return res;
+    if (!r.error().empty()) { err = serverText(r.error()); return REFUSED; }
+    {
+        std::lock_guard<std::mutex> g(m_);
+        token_ = r.json["token"].text();
     }
-    if (r.json["access_token"].text().empty()) {  // the project wants the email confirmed, which can never happen
-        err = tr("The project needs \"Confirm email\" turned off (Authentication -> Sign In / Providers -> Email).");
-        return REFUSED;
-    }
-    takeSession(r);
     return loadAccount(err);
 }
 
@@ -403,19 +364,7 @@ Online::Result Online::resume(const OnlineServer& server, const std::string& ref
         {
             std::lock_guard<std::mutex> g(m_);
             server_ = server;
-            token_.clear();
-            refresh_ = refreshToken;
-        }
-        bool reached = false;
-        if (!refreshSession(&reached)) {
-            std::lock_guard<std::mutex> g(m_);
-            refresh_.clear();
-            if (!reached) {
-                err = trf("Could not reach the online server {0}", {server.label()});
-                return UNREACHABLE;
-            }
-            err = tr("Your online session has ended. Log in again.");
-            return REFUSED;
+            token_ = refreshToken;
         }
         res = loadAccount(err);
     }
@@ -423,14 +372,13 @@ Online::Result Online::resume(const OnlineServer& server, const std::string& ref
     else {
         std::lock_guard<std::mutex> g(m_);
         token_.clear();
-        refresh_.clear();
     }
     return res;
 }
 
-std::string Online::refreshToken() const {
+std::string Online::refreshToken() const {  // the session lasts until it's unused for 90 days
     std::lock_guard<std::mutex> g(m_);
-    return refresh_;
+    return token_;
 }
 
 Online::Result Online::create(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err) {
@@ -451,7 +399,6 @@ void Online::logout() {
     stopWorker();
     std::lock_guard<std::mutex> g(m_);
     token_.clear();
-    refresh_.clear();
     username_.clear();
     main_.clear();
     display_.clear();
@@ -472,24 +419,6 @@ std::string Online::displayName() const {
 std::string Online::serverLabel() const {
     std::lock_guard<std::mutex> g(m_);
     return server_.label();
-}
-
-Online::Result Online::rpc(const std::string& fn, const std::string& args, Reply& r, std::string& err) {
-    return call("POST", "/rest/v1/rpc/" + fn, args, true, r, err);
-}
-
-// Checks the account's password without touching this session (a separate login).
-bool Online::passwordOk(const std::string& password, int& status, std::string& err) {
-    std::string user;
-    {
-        std::lock_guard<std::mutex> g(m_);
-        user = username_;
-    }
-    Reply check;
-    Result res = call("POST", "/auth/v1/token?grant_type=password",
-                      "{\"email\":" + jsonQuote(user + kEmailDomain) + ",\"password\":" + jsonQuote(password) + "}", false, check, err);
-    status = res == REFUSED && check.status == 400 ? 400 : 0;
-    return res == OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -550,25 +479,18 @@ void Online::queueStats(const Stats& delta) {
 bool Online::changePassword(const std::string& oldPw, const std::string& newPw, std::string& err) {
     if (newPw.size() < 8) { err = tr("Online passwords must be at least 8 characters."); return false; }
     std::lock_guard<std::mutex> calls(callM_);
-    int status = 0;
-    if (!passwordOk(oldPw, status, err)) {
-        if (status == 400) err = tr("Current password is wrong.");
-        return false;
-    }
     Reply r;
-    if (call("PUT", "/auth/v1/user", "{\"password\":" + jsonQuote(newPw) + "}", true, r, err) == OK) return true;
-    if (r.code() == "same_password") err = tr("That is the password you have now.");
-    return false;
+    if (rpc("ms_change_password", "{\"p_old\":" + jsonQuote(oldPw) + ",\"p_new\":" + jsonQuote(newPw) + "}", r, err) != OK) return false;
+    if (!r.error().empty()) { err = serverText(r.error()); return false; }
+    return true;
 }
 
 bool Online::remove(const std::string& password, std::string& err) {
     {
         std::lock_guard<std::mutex> calls(callM_);
         Reply r;
-        if (rpc("ms_delete_account", "{\"p_password\":" + jsonQuote(password) + "}", r, err) != OK) {
-            if (r.message() == "Wrong password.") err = tr("Wrong password.");
-            return false;
-        }
+        if (rpc("ms_delete_account", "{\"p_password\":" + jsonQuote(password) + "}", r, err) != OK) return false;
+        if (!r.error().empty()) { err = serverText(r.error()); return false; }
     }
     {
         std::lock_guard<std::mutex> g(m_);
@@ -611,6 +533,7 @@ bool Online::linkMain(const std::string& main, const std::string& password, std:
     std::lock_guard<std::mutex> calls(callM_);
     Reply r;
     if (rpc("ms_link_main", "{\"p_main\":" + jsonQuote(main) + ",\"p_password\":" + jsonQuote(password) + "}", r, err) != OK) return false;
+    if (!r.error().empty()) { err = serverText(r.error()); return false; }
     std::string m;
     std::vector<std::string> alts;
     readLinks(m, alts, nullptr, err);

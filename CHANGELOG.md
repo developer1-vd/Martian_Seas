@@ -5,13 +5,14 @@ says so when you try to join.
 
 ## Unreleased
 
-- **Online accounts move to Supabase.** The account server is now a Supabase project (its free plan is enough) instead of a self-hosted Nakama server: `server/supabase/schema.sql` sets it up in the project's SQL editor, with the same checks on every save as before (earning allowances, the server's daily reward, paying for every item, no spending what you don't have), linked alts, reports and crash reports. Players can't write to the tables at all; every change goes through a checked database function. Nakama, its Lua modules and the Caddy HTTPS setup are gone.
+- **Online accounts move to Supabase.** The account server is now a Supabase project (its free plan is enough) instead of a self-hosted Nakama server: `server/supabase/schema.sql` sets it up in the project's SQL editor (every table and function starts with `ms_`, so nothing else in the project is touched), with the same checks on every save as before (earning allowances, the server's daily reward, paying for every item, no spending what you don't have), linked alts, reports and crash reports. Players can't write to the tables at all; every change goes through a checked database function. Accounts are a name and a password kept by the database (bcrypt), with session tokens kept only as hashes, a lockout after ten wrong passwords and a limit on sign-ups per address; Supabase Auth isn't used, so none of its settings matter. Nakama, its Lua modules and the Caddy HTTPS setup are gone.
 - Settings -> Online server asks for the project's URL and its publishable key, and separately for the machine running the official match servers (which used to have to be the Nakama machine). An online server set in an older version is turned off, since its accounts can't be reached; its address is kept for the match servers.
+- Web requests are HTTP/1.1 (Supabase, behind Cloudflare, refuses 1.0), and chunked replies are read.
 - Text boxes take Ctrl+V (Cmd+V on a Mac) to paste.
-- `server/supabase/tests/run.sh` tests the accounts end to end with the game's own client code against Supabase's login service and database API in Docker.
+- `server/supabase/tests/run.sh` tests the accounts end to end with the game's own client code against Supabase's database API in Docker; `client_test.cpp` can also run against a real project.
 - The website and 404 page restyled to match the new home screen: Anton headlines, Fira Sans Extra Condensed text (served as small web fonts), bone, rust and black, hard edges and numbered sections ruled like the menu columns. The 404 page has the in-game hazard stripes.
 
-**For server hosts.** Make a Supabase project and follow "Online accounts" in README.md (run schema.sql and prices.sql, turn off Confirm email). Accounts on an old Nakama server don't move over by themselves: players can export them to a file first (Account -> Export to a file) and add the stats to a new online account. `docker compose up -d` in `server/` now starts only the match servers.
+**For server hosts.** Make a Supabase project and follow "Online accounts" in README.md (run schema.sql and prices.sql). Accounts on an old Nakama server don't move over by themselves: players can export them to a file first (Account -> Export to a file) and add the stats to a new online account. `docker compose up -d` in `server/` now starts only the match servers.
 
 ## v1.2.0
 

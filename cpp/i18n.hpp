@@ -15,5 +15,7 @@ void loadLanguage();
 void saveLanguage();
 
 const char* tr(const char* english);
+// Whether the game has this English text in its tables (so tr() can translate it).
+bool knownText(const std::string& english);
 // tr() with {0}, {1}, ... filled in from args (the translation may reorder them).
 std::string trf(const char* english, std::initializer_list<std::string> args);

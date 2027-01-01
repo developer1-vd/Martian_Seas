@@ -5,16 +5,16 @@
 -- safe: it replaces the functions and keeps every account.
 --
 -- How it fits together
---   * Logging in is Supabase Auth (email + password). The game gives each
---     account a made-up address, <name in lower case>@players.martianseas.invalid,
---     that is never mailed, so "Confirm email" must be OFF (Authentication ->
---     Sign In / Providers -> Email). The name as typed goes in the user's
---     metadata ("username") and a trigger checks it here.
---   * Everything an account has (stats, MarsCoin, MarsGems, what it owns) is
---     one JSON value in public.ms_accounts. (Every table and function here
---     starts with ms_, so nothing else in the project is touched.) Players can't touch the tables: Row
---     Level Security is on with no policies, so the only way in is the ms_*
---     functions below, which check every save first:
+--   * Every table and function here starts with ms_, so nothing else in the
+--     project is touched. Supabase Auth isn't used: the game's accounts are a
+--     name and a password, kept here (the password as a bcrypt hash). Logging
+--     in gives a random session token, kept only as a SHA-256 hash; it lasts
+--     until the player logs out elsewhere by changing their password, or goes
+--     unused for 90 days. Failed logins and sign-ups are limited per account
+--     and per network address.
+--   * The game calls only the public ms_* functions, with the project's
+--     publishable key; players can't touch the tables (Row Level Security is
+--     on with no policies). Every save is checked first:
 --       - MarsCoin, MarsGems and counts can't grow faster than a very good
 --         player manages (an allowance that refills with time, half an hour's
 --         worth at most), and counts never go down.
@@ -26,11 +26,10 @@
 --     keep its extra coins or free items.
 --   * The owner (ms_private.config 'owner', developer1xd) has unlimited
 --     MarsCoin and MarsGems in the game and isn't checked.
---   * Reports and crash reports land in public.ms_reports and public.ms_crash_reports:
---     read them in the Table Editor.
---   * To ban someone: Authentication -> Users -> the user -> Ban user, or
---       update auth.users set banned_until = 'infinity'
---       where email = '<name>@players.martianseas.invalid';
+--   * Accounts are in public.ms_accounts, reports and crash reports in
+--     public.ms_reports and public.ms_crash_reports: read them in the Table Editor.
+--   * To ban someone (their sessions end at once):
+--       update public.ms_accounts set banned = true where username = '<name in lower case>';
 
 create extension if not exists pgcrypto with schema extensions;
 create schema if not exists ms_private;
@@ -45,15 +44,39 @@ insert into ms_private.config values ('owner', 'developer1xd') on conflict (key)
 create table if not exists ms_private.prices (id text primary key, coins int not null, gems int not null);
 
 create table if not exists public.ms_accounts (
-  user_id      uuid primary key references auth.users (id) on delete cascade,
-  username     text not null unique,          -- lower case: "Dev" and "dev" are one account
-  display_name text not null,                 -- as it was typed
-  stats        jsonb not null default '{}',
-  version      bigint not null default 0,     -- goes up with every save
-  main_id      uuid references public.ms_accounts (user_id) on delete set null,  -- a linked alt's main
-  created_at   timestamptz not null default now()
+  user_id       uuid primary key default gen_random_uuid(),
+  username      text not null unique,          -- lower case: "Dev" and "dev" are one account
+  display_name  text not null,                 -- as it was typed
+  password_hash text not null default '',      -- bcrypt
+  banned        boolean not null default false,
+  stats         jsonb not null default '{}',
+  version       bigint not null default 0,     -- goes up with every save
+  main_id       uuid references public.ms_accounts (user_id) on delete set null,  -- a linked alt's main
+  created_at    timestamptz not null default now()
 );
+-- (an earlier version of this file tied accounts to Supabase Auth's users)
+alter table public.ms_accounts drop constraint if exists ms_accounts_user_id_fkey;
+alter table public.ms_accounts alter column user_id set default gen_random_uuid();
+alter table public.ms_accounts add column if not exists password_hash text not null default '';
+alter table public.ms_accounts add column if not exists banned boolean not null default false;
 create index if not exists ms_accounts_main on public.ms_accounts (main_id);
+
+-- logged-in sessions: the SHA-256 of each token, never the token itself
+create table if not exists ms_private.sessions (
+  token_hash text primary key,
+  user_id    uuid not null references public.ms_accounts (user_id) on delete cascade,
+  created_at timestamptz not null default now(),
+  used_at    timestamptz not null default now()
+);
+create index if not exists sessions_user on ms_private.sessions (user_id);
+
+-- failed logins and sign-ups, for the limits (kept a day)
+create table if not exists ms_private.attempts (
+  kind text not null,     -- 'signup', 'fail' (a wrong password, by account) or 'failip' (by address)
+  key  text not null,
+  at   timestamptz not null default now()
+);
+create index if not exists attempts_key on ms_private.attempts (kind, key, at);
 
 -- server-only: when each account last saved, and what it may still earn
 create table if not exists ms_private.save_meta (
@@ -89,30 +112,84 @@ alter table public.ms_crash_reports enable row level security;
 revoke all on public.ms_accounts, public.ms_reports, public.ms_crash_reports from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
--- New accounts: the name must be good, and match the made-up address
+-- Names, passwords, sessions and limits
 -- ---------------------------------------------------------------------------
-create or replace function ms_private.on_new_user() returns trigger
-language plpgsql security definer set search_path = '' as $$
-declare
-  name text := coalesce(new.raw_user_meta_data ->> 'username', '');
-  low text := lower(name);
+-- (an earlier version of this file made accounts from Supabase Auth sign-ups)
+do $$ begin
+  if to_regclass('auth.users') is not null then execute 'drop trigger if exists ms_on_new_user on auth.users'; end if;
+end $$;
+drop function if exists ms_private.on_new_user();
+
+-- The caller's network address, as Supabase's gateway passes it on.
+create or replace function ms_private.client_ip() returns text
+language sql stable set search_path = '' as $$
+  select coalesce(nullif(h ->> 'cf-connecting-ip', ''), nullif(trim(split_part(h ->> 'x-forwarded-for', ',', 1)), ''), 'unknown')
+  from (select coalesce(nullif(current_setting('request.headers', true), ''), '{}')::json as h) x
+$$;
+
+create or replace function ms_private.attempts_since(p_kind text, p_key text, p_since interval) returns bigint
+language sql stable security definer set search_path = '' as $$
+  select count(*) from ms_private.attempts where kind = p_kind and key = p_key and at > now() - p_since
+$$;
+
+create or replace function ms_private.note_attempt(p_kind text, p_key text) returns void
+language sql volatile security definer set search_path = '' as $$
+  delete from ms_private.attempts where at < now() - interval '1 day';
+  insert into ms_private.attempts (kind, key) values (p_kind, p_key);
+$$;
+
+-- Too many wrong passwords lately, for this account or from this address?
+create or replace function ms_private.locked(p_user text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select ms_private.attempts_since('fail', p_user, interval '15 minutes') >= 10
+      or ms_private.attempts_since('failip', ms_private.client_ip(), interval '15 minutes') >= 50
+$$;
+
+create or replace function ms_private.name_error(p_name text) returns text
+language sql immutable set search_path = '' as $$
+  select case
+    when length(coalesce(p_name, '')) < 3 or length(p_name) > 12 then 'Name must be 3 to 12 characters.'
+    when p_name !~ '^[A-Za-z0-9_-]+$' then 'Use only letters, numbers, _ and -.'
+    when lower(p_name) in ('guest', 'player') then 'That name is reserved.'
+    when lower(p_name) in ('test', 'demo') then 'test and demo are only for local test accounts. Pick another name.'
+  end
+$$;
+
+create or replace function ms_private.password_ok(uid uuid, password text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select coalesce((select password_hash = extensions.crypt(password, password_hash)
+                   from public.ms_accounts where user_id = uid and password_hash like '$2%'), false)
+$$;
+
+-- A new session for an account: gives the token (shown to the player once).
+create or replace function ms_private.new_session(uid uuid) returns text
+language plpgsql volatile security definer set search_path = '' as $$
+declare token text := encode(extensions.gen_random_bytes(32), 'hex');
 begin
-  if name !~ '^[A-Za-z0-9_-]{3,12}$' then
-    raise exception 'Name must be 3 to 12 characters: letters, numbers, _ and -';
-  end if;
-  if low in ('guest', 'player', 'test', 'demo') then
-    raise exception 'That name is reserved';
-  end if;
-  if lower(coalesce(new.email, '')) <> low || '@players.martianseas.invalid' then
-    raise exception 'Sign up from the game';
-  end if;
-  insert into public.ms_accounts (user_id, username, display_name) values (new.id, low, name);
-  return new;
+  insert into ms_private.sessions (token_hash, user_id) values (encode(extensions.digest(token, 'sha256'), 'hex'), uid);
+  delete from ms_private.sessions where user_id = uid and token_hash in (
+    select token_hash from ms_private.sessions where user_id = uid order by used_at desc offset 20);  -- 20 computers at most
+  return token;
 end $$;
 
-drop trigger if exists ms_on_new_user on auth.users;
-create trigger ms_on_new_user after insert on auth.users
-  for each row execute function ms_private.on_new_user();
+-- The account a session token belongs to (else: the session has ended).
+create or replace function ms_private.me(p_token text) returns public.ms_accounts
+language plpgsql volatile security definer set search_path = '' as $$
+declare p public.ms_accounts; s ms_private.sessions;
+begin
+  select * into s from ms_private.sessions where token_hash = encode(extensions.digest(coalesce(p_token, ''), 'sha256'), 'hex');
+  if found and s.used_at < now() - interval '90 days' then
+    delete from ms_private.sessions where token_hash = s.token_hash;
+    s := null;
+  end if;
+  if s.user_id is not null then select * into p from public.ms_accounts where user_id = s.user_id; end if;
+  if p.user_id is null or p.banned then
+    raise exception using message = case when p.banned then 'This account is banned from the online server.'
+                                         else 'Your online session has ended. Log in again.' end, errcode = '28000';
+  end if;
+  if s.used_at < now() - interval '1 hour' then update ms_private.sessions set used_at = now() where token_hash = s.token_hash; end if;
+  return p;
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- The checks (the same rules the game's own numbers follow)
@@ -392,29 +469,100 @@ language sql stable security definer set search_path = '' as $$
   from public.ms_accounts where user_id = main
 $$;
 
--- Checks a password against an account's (Supabase Auth keeps bcrypt hashes).
-create or replace function ms_private.password_ok(uid uuid, password text) returns boolean
-language sql stable security definer set search_path = '' as $$
-  select coalesce((select encrypted_password = extensions.crypt(password, encrypted_password)
-                   from auth.users where id = uid and encrypted_password like '$2%'), false)
-$$;
+drop function if exists ms_private.me();
 
-create or replace function ms_private.me() returns public.ms_accounts
-language plpgsql stable security definer set search_path = '' as $$
-declare p public.ms_accounts;
+-- ---------------------------------------------------------------------------
+-- What the game calls (POST /rest/v1/rpc/<name>). Failures that must still be
+-- counted (a wrong password) come back as {error}, since raising an error
+-- would undo the count; the rest raise.
+-- ---------------------------------------------------------------------------
+-- (the earlier versions, without session tokens)
+drop function if exists public.ms_account();
+drop function if exists public.ms_get_stats();
+drop function if exists public.ms_save_stats(jsonb, bigint);
+drop function if exists public.ms_link_main(text, text);
+drop function if exists public.ms_unlink(text);
+drop function if exists public.ms_report(text, text, jsonb);
+drop function if exists public.ms_crash_report(jsonb);
+drop function if exists public.ms_delete_account(text);
+
+-- A new account: {token, username, display_name} or {error}.
+create or replace function public.ms_signup(p_name text, p_password text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare e text := ms_private.name_error(p_name); ip text := ms_private.client_ip(); uid uuid;
 begin
-  select * into p from public.ms_accounts where user_id = auth.uid();
-  if not found then raise exception 'Your online session has ended. Log in again.' using errcode = '28000'; end if;
-  return p;
+  if e is not null then return jsonb_build_object('error', e); end if;
+  if length(coalesce(p_password, '')) < 8 or length(p_password) > 200 then
+    return jsonb_build_object('error', 'Online passwords must be at least 8 characters.');
+  end if;
+  if ms_private.attempts_since('signup', ip, interval '1 hour') >= 10 then
+    return jsonb_build_object('error', 'Too many tries: wait a minute and try again.');
+  end if;
+  insert into public.ms_accounts (username, display_name, password_hash)
+  values (lower(p_name), p_name, extensions.crypt(p_password, extensions.gen_salt('bf', 10)))
+  on conflict (username) do nothing
+  returning user_id into uid;
+  if uid is null then return jsonb_build_object('error', 'That name is taken.'); end if;
+  perform ms_private.note_attempt('signup', ip);
+  return jsonb_build_object('token', ms_private.new_session(uid), 'username', lower(p_name), 'display_name', p_name);
 end $$;
 
--- ---------------------------------------------------------------------------
--- What the game calls (POST /rest/v1/rpc/<name>)
--- ---------------------------------------------------------------------------
+-- Logging in: {token, username, display_name} or {error}.
+create or replace function public.ms_login(p_name text, p_password text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare p public.ms_accounts; low text := lower(coalesce(p_name, ''));
+begin
+  if ms_private.locked(low) then return jsonb_build_object('error', 'Too many tries: wait a minute and try again.'); end if;
+  select * into p from public.ms_accounts where username = low;
+  if p.user_id is null or not ms_private.password_ok(p.user_id, coalesce(p_password, '')) then
+    perform ms_private.note_attempt('fail', low);
+    perform ms_private.note_attempt('failip', ms_private.client_ip());
+    return jsonb_build_object('error', 'Wrong name or password.');  -- the same either way
+  end if;
+  if p.banned then return jsonb_build_object('error', 'This account is banned from the online server.'); end if;
+  return jsonb_build_object('token', ms_private.new_session(p.user_id), 'username', p.username, 'display_name', p.display_name);
+end $$;
+
+create or replace function public.ms_logout(p_token text) returns jsonb
+language sql volatile security definer set search_path = '' as $$
+  delete from ms_private.sessions where token_hash = encode(extensions.digest(coalesce(p_token, ''), 'sha256'), 'hex');
+  select '{}'::jsonb;
+$$;
+
+-- Checks the password (counting a wrong one) for the account behind a session.
+create or replace function ms_private.check_password(p public.ms_accounts, p_password text) returns boolean
+language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if ms_private.locked(p.username) then return false; end if;
+  if ms_private.password_ok(p.user_id, coalesce(p_password, '')) then return true; end if;
+  perform ms_private.note_attempt('fail', p.username);
+  perform ms_private.note_attempt('failip', ms_private.client_ip());
+  return false;
+end $$;
+
+-- A new password; every other session (other computers) ends. {} or {error}.
+create or replace function public.ms_change_password(p_token text, p_old text, p_new text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare p public.ms_accounts := ms_private.me(p_token);
+begin
+  if not ms_private.check_password(p, p_old) then
+    return jsonb_build_object('error', case when ms_private.locked(p.username) then 'Too many tries: wait a minute and try again.'
+                                            else 'Current password is wrong.' end);
+  end if;
+  if length(coalesce(p_new, '')) < 8 or length(p_new) > 200 then
+    return jsonb_build_object('error', 'Online passwords must be at least 8 characters.');
+  end if;
+  if p_new = p_old then return jsonb_build_object('error', 'That is the password you have now.'); end if;
+  update public.ms_accounts set password_hash = extensions.crypt(p_new, extensions.gen_salt('bf', 10)) where user_id = p.user_id;
+  delete from ms_private.sessions
+   where user_id = p.user_id and token_hash <> encode(extensions.digest(p_token, 'sha256'), 'hex');
+  return '{}';
+end $$;
+
 -- {id, username, display_name, main, alts, wallet (for an alt)}
-create or replace function public.ms_account() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
-declare p public.ms_accounts := ms_private.me(); main text;
+create or replace function public.ms_account(p_token text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare p public.ms_accounts := ms_private.me(p_token); main text;
 begin
   select username into main from public.ms_accounts where user_id = p.main_id;
   return jsonb_build_object('id', p.user_id, 'username', p.username, 'display_name', p.display_name, 'main', main,
@@ -423,27 +571,28 @@ begin
 end $$;
 
 -- {value, version, main, wallet}: the account's stats (an alt's wallet is its main's)
-create or replace function public.ms_get_stats() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
-declare p public.ms_accounts := ms_private.me(); a jsonb := public.ms_account();
+create or replace function public.ms_get_stats(p_token text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare p public.ms_accounts := ms_private.me(p_token); main text;
 begin
-  return jsonb_build_object('value', p.stats, 'version', p.version, 'main', a -> 'main', 'wallet', a -> 'wallet');
+  select username into main from public.ms_accounts where user_id = p.main_id;
+  return jsonb_build_object('value', p.stats, 'version', p.version, 'main', main,
+                            'wallet', case when p.main_id is null then null else ms_private.wallet(p.main_id) end);
 end $$;
 
 -- Saves the stats if nobody saved since `version` (else {conflict: true}: read
 -- again and retry). Everything is checked first; gives {version}.
-create or replace function public.ms_save_stats(p_value jsonb, p_version bigint) returns jsonb
+create or replace function public.ms_save_stats(p_token text, p_value jsonb, p_version bigint) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
-  p public.ms_accounts;
+  p public.ms_accounts := ms_private.me(p_token);
   t bigint := floor(extract(epoch from now()))::bigint;
   owner text := (select lower(value) from ms_private.config where key = 'owner');
   is_owner boolean;
   old jsonb; meta ms_private.save_meta; bank jsonb; value jsonb := p_value; fixed text[] := '{}'; f text;
   shared jsonb;
 begin
-  select * into p from public.ms_accounts where user_id = auth.uid() for update;
-  if not found then raise exception 'Your online session has ended. Log in again.' using errcode = '28000'; end if;
+  select * into p from public.ms_accounts where user_id = p.user_id for update;
   if p.version <> p_version then return jsonb_build_object('conflict', true); end if;
   if jsonb_typeof(p_value) <> 'object' or octet_length(p_value::text) > 400000 then raise exception 'Those stats are not right.'; end if;
   is_owner := p.username = owner;
@@ -469,23 +618,29 @@ begin
   return jsonb_build_object('version', p.version + 1);
 end $$;
 
--- The caller becomes an alt of p_main (its password proves it's yours).
-create or replace function public.ms_link_main(p_main text, p_password text) returns jsonb
+-- The caller becomes an alt of p_main (its password proves it's yours). {main} or {error}.
+create or replace function public.ms_link_main(p_token text, p_main text, p_password text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
-  me public.ms_accounts := ms_private.me();
+  me public.ms_accounts := ms_private.me(p_token);
   m public.ms_accounts;
   bal bigint; gbal bigint;
 begin
   select * into m from public.ms_accounts where username = lower(coalesce(p_main, ''));
-  if not found or not ms_private.password_ok(m.user_id, coalesce(p_password, '')) then
-    raise exception 'wrong name or password for the main account';
+  if ms_private.locked(lower(coalesce(p_main, ''))) then return jsonb_build_object('error', 'Too many tries: wait a minute and try again.'); end if;
+  if m.user_id is null or not ms_private.check_password(m, p_password) then
+    if m.user_id is null then perform ms_private.note_attempt('failip', ms_private.client_ip()); end if;
+    return jsonb_build_object('error', 'Wrong name or password for the main account.');
   end if;
-  if m.user_id = me.user_id then raise exception 'an account can''t be its own alt'; end if;
-  if m.main_id is not null then raise exception 'that account is an alt itself'; end if;
-  if me.main_id is not null then raise exception 'this account is already an alt'; end if;
-  if exists (select 1 from public.ms_accounts where main_id = me.user_id) then raise exception 'this account has alts of its own'; end if;
-  if (select count(*) from public.ms_accounts where main_id = m.user_id) >= 10 then raise exception 'that account has 10 alts already'; end if;
+  if m.user_id = me.user_id then return jsonb_build_object('error', 'An account can''t be its own alt.'); end if;
+  if m.main_id is not null then return jsonb_build_object('error', 'That account is an alt itself.'); end if;
+  if me.main_id is not null then return jsonb_build_object('error', 'This account is already an alt.'); end if;
+  if exists (select 1 from public.ms_accounts where main_id = me.user_id) then
+    return jsonb_build_object('error', 'This account has alts of its own, so it can''t be an alt.');
+  end if;
+  if (select count(*) from public.ms_accounts where main_id = m.user_id) >= 10 then
+    return jsonb_build_object('error', 'That account has 10 alts already.');
+  end if;
   -- what the alt has moves to the main; the alt keeps its own stats
   bal := greatest(0, ms_private.num(me.stats, 'coins') - ms_private.num(me.stats, 'spent'));
   gbal := greatest(0, ms_private.num(me.stats, 'gems') - ms_private.num(me.stats, 'gems_spent'));
@@ -500,23 +655,23 @@ end $$;
 
 -- An alt leaves its main (p_alt empty), or a main lets an alt go. The shared
 -- things stay with the main.
-create or replace function public.ms_unlink(p_alt text default '') returns jsonb
+create or replace function public.ms_unlink(p_token text, p_alt text default '') returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.ms_accounts := ms_private.me();
+declare me public.ms_accounts := ms_private.me(p_token);
 begin
   if coalesce(p_alt, '') <> '' then
     update public.ms_accounts set main_id = null where main_id = me.user_id and username = lower(p_alt);
-    if not found then raise exception 'not one of your alts'; end if;
+    if not found then raise exception 'That account is not one of your alts.'; end if;
   else
-    if me.main_id is null then raise exception 'this account is not an alt'; end if;
+    if me.main_id is null then raise exception 'This account is not an alt.'; end if;
     update public.ms_accounts set main_id = null where user_id = me.user_id;
   end if;
   return '{}';
 end $$;
 
-create or replace function public.ms_report(p_target text, p_reason text, p_chat jsonb) returns jsonb
+create or replace function public.ms_report(p_token text, p_target text, p_reason text, p_chat jsonb) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.ms_accounts := ms_private.me();
+declare me public.ms_accounts := ms_private.me(p_token);
 begin
   if (select count(*) from public.ms_reports where reporter = me.username and at > now() - interval '1 hour') >= 30 then
     raise exception 'Too many reports: try again later.';
@@ -527,9 +682,9 @@ begin
   return '{}';
 end $$;
 
-create or replace function public.ms_crash_report(p_report jsonb) returns jsonb
+create or replace function public.ms_crash_report(p_token text, p_report jsonb) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.ms_accounts := ms_private.me();
+declare me public.ms_accounts := ms_private.me(p_token);
 begin
   if (select count(*) from public.ms_crash_reports where username = me.username and at > now() - interval '1 hour') >= 20 then
     return '{}';
@@ -539,21 +694,29 @@ begin
   return '{}';
 end $$;
 
--- Deletes the caller's account and everything it has, once the password is right.
-create or replace function public.ms_delete_account(p_password text) returns jsonb
+-- Deletes the caller's account and everything it has, once the password is right. {} or {error}.
+create or replace function public.ms_delete_account(p_token text, p_password text) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare me public.ms_accounts := ms_private.me();
+declare me public.ms_accounts := ms_private.me(p_token);
 begin
-  if not ms_private.password_ok(me.user_id, coalesce(p_password, '')) then raise exception 'Wrong password.'; end if;
-  delete from auth.users where id = me.user_id;
+  if not ms_private.check_password(me, p_password) then
+    return jsonb_build_object('error', case when ms_private.locked(me.username) then 'Too many tries: wait a minute and try again.'
+                                            else 'Wrong password.' end);
+  end if;
+  delete from public.ms_accounts where user_id = me.user_id;
   return '{}';
 end $$;
 
--- Only logged-in players may call the game's functions; nothing else is reachable.
+-- Only the game's functions can be called; nothing else is reachable.
 revoke all on all functions in schema ms_private from public, anon, authenticated;
-revoke all on function public.ms_account(), public.ms_get_stats(), public.ms_save_stats(jsonb, bigint),
-  public.ms_link_main(text, text), public.ms_unlink(text), public.ms_report(text, text, jsonb),
-  public.ms_crash_report(jsonb), public.ms_delete_account(text) from public, anon;
-grant execute on function public.ms_account(), public.ms_get_stats(), public.ms_save_stats(jsonb, bigint),
-  public.ms_link_main(text, text), public.ms_unlink(text), public.ms_report(text, text, jsonb),
-  public.ms_crash_report(jsonb), public.ms_delete_account(text) to authenticated;
+do $$
+declare f text;
+begin
+  foreach f in array array['ms_signup(text, text)', 'ms_login(text, text)', 'ms_logout(text)', 'ms_change_password(text, text, text)',
+                           'ms_account(text)', 'ms_get_stats(text)', 'ms_save_stats(text, jsonb, bigint)',
+                           'ms_link_main(text, text, text)', 'ms_unlink(text, text)', 'ms_report(text, text, text, jsonb)',
+                           'ms_crash_report(text, jsonb)', 'ms_delete_account(text, text)'] loop
+    execute format('revoke all on function public.%s from public', f);
+    execute format('grant execute on function public.%s to anon, authenticated', f);
+  end loop;
+end $$;

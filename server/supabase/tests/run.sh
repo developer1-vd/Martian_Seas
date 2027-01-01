@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests server/supabase/schema.sql with the game's own client code (cpp/online.cpp):
-# Supabase's login service (GoTrue) and database API (PostgREST) run in Docker
-# on a fresh Postgres, behind a small stand-in for Supabase's gateway, then
+# Supabase's database API (PostgREST) runs in Docker on a fresh Postgres set up
+# like a Supabase project, behind a small stand-in for Supabase's gateway, then
 # client_test.cpp signs up, saves, cheats, links alts, reports and deletes.
 #   server/supabase/tests/run.sh [build dir]
 # Needs Docker, psql, python3, g++ and a configured build (cmake -B build), for mbedtls.
@@ -12,7 +12,7 @@ T=$(mktemp -d)
 NET=ms-sb-test
 SECRET=super-secret-jwt-token-with-at-least-32-characters
 cleanup() {
-    docker rm -f ms-sb-pg ms-sb-auth ms-sb-rest >/dev/null 2>&1 || true
+    docker rm -f ms-sb-pg ms-sb-rest >/dev/null 2>&1 || true
     docker network rm $NET >/dev/null 2>&1 || true
     [ -n "${GW:-}" ] && kill "$GW" 2>/dev/null || true
     rm -rf "$T"
@@ -37,18 +37,9 @@ $P <<'SQL'
 create schema extensions; create extension pgcrypto with schema extensions;
 create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
 create role authenticator login password 'pw' noinherit; grant anon, authenticated, service_role to authenticator;
-create role supabase_auth_admin login password 'pw' createrole; create schema auth authorization supabase_auth_admin;
-grant usage on schema auth, public, extensions to anon, authenticated, service_role;
-grant create on database postgres to supabase_auth_admin;
-alter role supabase_auth_admin set search_path = auth;
+create schema auth; create table auth.users (id uuid primary key default gen_random_uuid());  -- Supabase Auth's, unused
+grant usage on schema public, extensions to anon, authenticated, service_role;
 SQL
-docker run -d --name ms-sb-auth --network $NET -p 127.0.0.1:9999:9999 \
-    -e GOTRUE_API_HOST=0.0.0.0 -e PORT=9999 -e API_EXTERNAL_URL=http://localhost:54321 -e GOTRUE_SITE_URL=http://localhost \
-    -e GOTRUE_DB_DRIVER=postgres -e "GOTRUE_DB_DATABASE_URL=postgres://supabase_auth_admin:pw@ms-sb-pg:5432/postgres?search_path=auth" \
-    -e GOTRUE_JWT_SECRET=$SECRET -e GOTRUE_JWT_EXP=3600 -e GOTRUE_JWT_AUD=authenticated -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
-    -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=true -e GOTRUE_DISABLE_SIGNUP=false \
-    supabase/gotrue:v2.177.0 >/dev/null
-for _ in $(seq 60); do curl -s 127.0.0.1:9999/health | grep -q version && break; sleep 1; done
 # a project that already has a table of its own called profiles (Supabase's
 # starter templates make one): schema.sql must leave it alone
 $P <<'SQL'

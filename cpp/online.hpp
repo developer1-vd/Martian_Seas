@@ -3,12 +3,11 @@
 // one set of stats on every computer. The project is set under Settings ->
 // Online server and saved in online.txt next to the local accounts.
 //
-// Logging in is Supabase Auth: each account is a user whose email is made up
-// from its name, <name in lower case>@players.martianseas.invalid (never mailed),
-// so "Dev" and "dev" can never be two accounts; the name as typed is kept too.
-// Everything else goes through the database functions in
-// server/supabase/schema.sql, which check every save (MarsCoin, MarsGems,
-// purchases) before keeping it.
+// Everything goes through the database functions in server/supabase/schema.sql
+// (POST /rest/v1/rpc/ms_*, with the project's publishable key): sign up and log
+// in by name and password (names aren't case sensitive, so "Dev" and "dev" can
+// never be two accounts), which gives a session token; every save is checked
+// there (MarsCoin, MarsGems, purchases) before it's kept.
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -50,7 +49,7 @@ public:
 
     Result create(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err);
     Result login(const OnlineServer& server, const std::string& name, const std::string& password, std::string& err);
-    // Logs back in with a refresh token saved by "Stay logged in", without the
+    // Logs back in with the session token saved by "Stay logged in", without the
     // password. REFUSED means the token is no good any more (ran out, password
     // changed, account deleted); UNREACHABLE that the server did not answer.
     Result resume(const OnlineServer& server, const std::string& refreshToken, std::string& err);
@@ -89,7 +88,7 @@ private:
     mutable std::mutex m_;      // guards everything below except the worker's own use of call()
     std::mutex callM_;          // one request at a time
     OnlineServer server_;
-    std::string token_, refresh_, username_, display_;
+    std::string token_, username_, display_;  // token_: the session (schema.sql's sessions)
     std::string main_;          // linked alt: the main's name
     Stats queued_;              // waiting to be sent
     bool hasQueued_ = false, stop_ = false;
@@ -98,12 +97,8 @@ private:
 
     Result authenticate(const OnlineServer& server, const std::string& name, const std::string& password, bool create,
                         std::string& err);
-    Result call(const std::string& method, const std::string& path, const std::string& body, bool asUser, Reply& r,
-                std::string& err);
-    bool refreshSession(bool* reached = nullptr);
-    void takeSession(const Reply& r);
+    Result call(const std::string& fn, const std::string& args, Reply& r, std::string& err);
     Result loadAccount(std::string& err);
-    bool passwordOk(const std::string& password, int& status, std::string& err);
     bool readStats(Stats& out, long long& version, std::string& err);
     Result rpc(const std::string& fn, const std::string& args, Reply& r, std::string& err);
     bool readLinks(std::string& main, std::vector<std::string>& alts, Stats* wallet, std::string& err);

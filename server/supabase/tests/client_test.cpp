@@ -1,4 +1,4 @@
-// Drives the game's Online class against a local Supabase stand-in (GoTrue + PostgREST),
+// Drives the game's Online class against a local Supabase stand-in (PostgREST),
 // or a real project: MS_TEST_URL=https://<id>.supabase.co MS_TEST_KEY=<publishable key>.
 // It makes two accounts (PilotNNNNN, AltNNNNN), one report and one crash report,
 // and deletes both accounts at the end.
@@ -58,10 +58,20 @@ int main(int argc, char** argv) {
     std::string refresh = a.refreshToken();
     Online b;
     check("stay logged in (resume)", b.resume(s, refresh, err) == Online::OK && b.displayName() == name, err);
+    b.logout();
+    check("log in on another computer", b.login(s, name, "password123", err) == Online::OK, err);
     check("change password: wrong old one", !b.changePassword("nope12345", "newpass1234", err) && err == "Current password is wrong.", err);
     check("change password", b.changePassword("password123", "newpass1234", err), err);
+    Stats none;
+    check("the other computer's session ended", !a.fetchStats(none, err) && err == "Your online session has ended. Log in again.", err);
     b.logout();
+    check("old password refused", b.login(s, name, "password123", err) == Online::REFUSED, err);
     check("log in with the new password", b.login(s, name, "newpass1234", err) == Online::OK, err);
+    Online z;
+    std::string nobody = "Nobody" + run;
+    for (int i = 0; i < 10; ++i) z.login(s, nobody, "guess" + std::to_string(i) + "xyz", err);
+    check("wrong passwords: locked for a while", z.login(s, nobody, "anything123", err) == Online::REFUSED &&
+                                                     err == "Too many tries: wait a minute and try again.", err);
 
     Online c;
     check("create alt", c.create(s, alt, "altpass1234", err) == Online::OK, err);
@@ -79,6 +89,8 @@ int main(int argc, char** argv) {
     check("delete alt", c.remove("altpass1234", err) && !c.loggedIn(), err);
     check("deleted account can't log in", c.login(s, alt, "altpass1234", err) == Online::REFUSED, err);
     check("delete the main too (cleaning up)", b.remove("newpass1234", err), err);
+    Online gone;
+    check("stay logged in after deleting: refused", gone.resume(s, refresh, err) == Online::REFUSED, err);
     a.logout();
     std::printf("%d failed\n", fails);
     return fails ? 1 : 0;
