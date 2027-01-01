@@ -1459,7 +1459,7 @@ void SurfaceView::shotLanded(const World& w, int gun, Vector3 end, Vector3 dir, 
         else if (w.solid(qx, qy) && std::floor(py) != std::floor(qy)) n = {0, 0, dir.z > 0 ? -1.0f : 1.0f};
         else n = Vector3Negate(dir);
     }
-    flashes_.push_back({Vector3Add(end, Vector3Scale(n, 0.2f)), Vector3Lerp(gc, {1, 0.85f, 0.6f}, 0.4f), 3.0f, 1.6f, GetTime(), 0.1f});
+    flashes_.push_back({Vector3Add(end, Vector3Scale(n, 0.2f)), Vector3Lerp(gc, {1, 0.85f, 0.6f}, 0.4f), 3.0f, 1.2f, GetTime(), 0.1f});
     auto add = [&](Vector3 p, Vector3 v, float life, float size, Color c, bool glow, float grav, float drag) {
         if (particles_.size() < 1500) particles_.push_back({p, v, life, life, size, c, glow, {0, 0, 0, 0}, grav, drag});
     };
@@ -1494,7 +1494,7 @@ void SurfaceView::blastFx(Vector3 at, bool big) {
     for (int i = 0; i < int(12 * s); ++i)  // the first thick smoke
         add(Vector3Add(at, {rnd(0.6f * s), 0.4f, rnd(0.6f * s)}), {rnd(1.2f), 0.8f + rnd(0.5f), rnd(1.2f)}, 3.5f + rnd(1.0f), 1.8f * s,
             {70, 60, 54, 150}, {0, 0, 0, 0}, false, -0.15f, 0.7f);
-    flashes_.push_back({Vector3Add(at, {0, 1.0f, 0}), {1.0f, 0.62f, 0.3f}, 14.0f * (big ? 1.8f : 1.0f), 6.0f, GetTime(), 0.7f});
+    flashes_.push_back({Vector3Add(at, {0, 1.0f, 0}), {1.0f, 0.62f, 0.3f}, 14.0f * (big ? 1.8f : 1.0f), 4.0f, GetTime(), 0.7f});
 }
 
 // Up to 32 lights this frame, the ones that matter most where you are: flashes,

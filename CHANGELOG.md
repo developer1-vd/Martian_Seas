@@ -38,11 +38,18 @@ says so when you try to join.
   Mars and the dusty rocky worlds: rusty haze closes in, the sun dims and
   sheets of dust stream past; matches stay clear. The colony's windows glow
   brighter at dusk, at night and in storms, and nights stay properly dark.
+- **Lights and effects (OpenGL and web; looks only).** Up to 32 moving lights:
+  muzzle flashes, shots and beams landing, blasts and meteor strikes and
+  jetpack flames light up the walls, ground and people around them, and after
+  dark the colony's windows throw warm light outside. Shots that land throw
+  sparks and dust and leave marks on walls and the ground that fade after half
+  a minute. Blasts burst into fire and sparks, then smoke keeps curling up.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
-- For testing: `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
+- For testing: `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
+  every few seconds; `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
   `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
   `MARTIAN_SEAS_BENCH=seconds` prints frame times;
   `MARTIAN_SEAS_LOOK=turn,tilt` (degrees) sets the first view.
