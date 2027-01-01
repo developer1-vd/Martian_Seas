@@ -3,7 +3,7 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
-## Unreleased
+## v1.3.1
 
 - The game draws its own window bar: drag it to move the window, double-click
   to maximize, and fullscreen, minimize, maximize and close buttons. The edges
