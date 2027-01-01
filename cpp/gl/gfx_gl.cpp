@@ -1599,12 +1599,47 @@ void Gfx::present() {
     SetShaderValue(post, postVivid, &vv, SHADER_UNIFORM_FLOAT);
     SetShaderValue(post, postDust, &dust_, SHADER_UNIFORM_FLOAT);
     SetShaderValueMatrix(post, postCamRot, camRot_);
+    // Behind a menu: the finished picture goes to a texture first, to be blurred.
+    int sw = GetScreenWidth(), sh = GetScreenHeight();
+    bool blurMenu = menuBlur > 0.01f && sw >= 64 && sh >= 64;
+    if (blurMenu && (menuRT_[0].texture.width != sw || menuRT_[0].texture.height != sh || !menuRT_[0].id)) {
+        for (auto& r : menuRT_) if (r.id) UnloadRenderTexture(r);
+        for (int i = 0; i < 4; ++i) {
+            menuRT_[i] = LoadRenderTexture(std::max(1, sw >> i), std::max(1, sh >> i));
+            SetTextureFilter(menuRT_[i].texture, TEXTURE_FILTER_BILINEAR);
+        }
+    }
+    if (blurMenu) {
+        EndShaderMode();
+        BeginTextureMode(menuRT_[0]);
+        ClearBackground(BLACK);
+        BeginShaderMode(post);
+    }
     DrawTexturePro(scene, src, dst, {0, 0}, 0, WHITE);
     sunOn_ = aoOn_ = cine_ = 0;  // a scene that does not call setPostView gets none of these
     skyLutReady_ = false;          // nor the physically based sky without updateSky
     if (!meter) adaptFresh_ = true;  // and the next world scene starts measured afresh
     autoExp_ = 0;
     EndShaderMode();
+    if (blurMenu) {
+        EndTextureMode();
+        for (int i = 1; i < 4; ++i) {  // halve three times, softening each time
+            BeginTextureMode(menuRT_[i]);
+            BeginShaderMode(down);
+            Vector2 tx{1.0f / menuRT_[i - 1].texture.width, 1.0f / menuRT_[i - 1].texture.height};
+            float pre = 0;
+            SetShaderValue(down, downTexel, &tx, SHADER_UNIFORM_VEC2);
+            SetShaderValue(down, downPrefilter, &pre, SHADER_UNIFORM_FLOAT);
+            pass(menuRT_[i - 1].texture, menuRT_[i]);
+            EndShaderMode();
+            EndTextureMode();
+        }
+        float k = std::clamp(menuBlur, 0.0f, 1.0f);
+        Texture2D b = menuRT_[3].texture, s0 = menuRT_[0].texture;
+        DrawTexturePro(b, {0, 0, float(b.width), -float(b.height)}, dst, {0, 0}, 0, WHITE);
+        DrawTexturePro(s0, {0, 0, float(s0.width), -float(s0.height)}, dst, {0, 0}, 0, Fade(WHITE, 1 - k));
+        DrawRectangle(0, 0, sw, sh, {6, 5, 10, (unsigned char)(90 * k)});  // a little darker, for the menu to read
+    }
 }
 
 void Gfx::applyLight(const SceneLight& L, Vector3 viewPos) {

@@ -249,6 +249,12 @@ float drawLogo(float x, float y, float s, float t, bool centred, bool tagline = 
     return total;
 }
 
+// While a surface match's pause menu is open: draws the match (its 3D, no HUD)
+// for the menus to sit on, blurred; set by drawSurfaceFrame.
+std::function<void(float dt)> gGameBack;
+bool gGameBackOn = false;
+double gGameBackT0 = 0;
+
 struct Backdrop {
     Space space{7};
     SpaceView view;
@@ -257,6 +263,18 @@ struct Backdrop {
     void draw() {
         float dt = std::min(0.05f, GetFrameTime());
         time += dt;
+        if (gGameBackOn && gGameBack) {
+            gGameBack(dt);
+            float t = float(GetTime() - gGameBackT0);
+            gfx.menuBlur = 1 - std::pow(1 - std::clamp(t / 0.3f, 0.0f, 1.0f), 3.0f);  // eases in
+            BeginDrawing();
+            ClearBackground(BLACK);
+            gfx.present();
+            gfx.menuBlur = 0;
+            int sw = GetScreenWidth(), sh = GetScreenHeight();
+            DrawRectangleGradientH(0, 0, int(sw * 0.55f), sh, {5, 3, 8, 150}, {5, 3, 8, 0});
+            return;
+        }
         space.autopilot(dt);
         view.render(space, SCAM_COCKPIT, time, false, 0, dt);
         if (settings.autoQuality) gfx.adaptQuality(dt);
@@ -2013,7 +2031,7 @@ void fpsCorner() {
 // "Label: value" for menus.
 std::string opt(const char* label, const std::string& value) { return std::string(tr(label)) + ": " + value; }
 std::string onOff(bool on) { return tr(on ? "on" : "off"); }
-std::string qualityName() { return tr(gfx.ssaa >= 2 ? "Ultra (4K supersampled)" : gfx.ssaa >= 1.5f ? "High" : "Standard"); }
+std::string qualityName() { return tr(gfx.ssaa >= 2 ? "Ultra" : gfx.ssaa >= 1.5f ? "High" : "Standard"); }
 
 // Every language, each written in itself, so anyone can find their own.
 void languageMenu() {
@@ -2034,7 +2052,7 @@ bool gChatAsked = false;  // "Chat" was chosen in the Esc menu: open the chat bo
 bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
     EnableCursor();
     int sel = 0;
-    enum { RESUME, SAY, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, VIVID, TOUCH, LANGUAGE, PLAYERS, CHAT, LEAVE };
+    enum { RESUME, SAY, CAMERA, GRAPHICS, MOUSE, INVERT, FULLSCREEN, FPS, VIVID, TOUCH, LANGUAGE, PLAYERS, CHAT, LEAVE, BLUR };
     for (;;) {
         if (closing()) return true;
         std::vector<std::string> items;
@@ -2046,6 +2064,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
         add(CAMERA, opt("Camera", space ? spaceCamName(settings.spaceCam) : camName(settings.camMode)));
         add(GRAPHICS, opt("Graphics", qualityName()));
         add(VIVID, opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic")));
+        add(BLUR, opt("Motion blur", onOff(gfx.motionBlur)));
         add(MOUSE, opt("Mouse speed", std::to_string(int(settings.sensitivity * 4000 + 0.5f))));
         add(INVERT, opt("Invert mouse", onOff(settings.invertY)));
         add(FULLSCREEN, opt("Fullscreen", onOff(winbar::fullscreen())));
@@ -2075,6 +2094,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
             case FULLSCREEN: winbar::toggleFullscreen(); break;
             case FPS: settings.showFps = !settings.showFps; break;
             case VIVID: gfx.vivid = !gfx.vivid; break;
+            case BLUR: gfx.motionBlur = !gfx.motionBlur; break;
             case LANGUAGE: languageMenu(); break;
             case PLAYERS: players(); break;
             case CHAT: chatAndVoiceMenu(); break;
@@ -2520,6 +2540,10 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     if (vp.alive && vp.emoteT > 0 && vp.emote > 0 && vp.vehicle < 0) cam = CAM_EMOTE;  // turn round to see the face
     shotSounds(w, viewId);
     sv.render(w, viewId, cam, yaw, pitch, time, dt);
+    gGameBack = [&sv, &w, viewId, cam, yaw, pitch, t = time](float d) mutable {
+        t += d;
+        sv.render(w, std::clamp(viewId, 0, int(w.players.size()) - 1), cam, yaw, pitch, t, d);
+    };
     if (settings.autoQuality) gfx.adaptQuality(dt);
     BeginDrawing();
     ClearBackground(BLACK);
@@ -2582,7 +2606,14 @@ bool commonKeys(Hud& hud, bool& captured, bool space = false, const std::functio
     if (IsKeyPressed(KEY_F1)) settings.showFps = !settings.showFps;
     if (IsKeyPressed(KEY_F11)) winbar::toggleFullscreen();
     hud.scores = IsKeyDown(KEY_TAB) || touch::held(touch::SCORES);
-    if (IsKeyPressed(KEY_ESCAPE) || touch::pressed(touch::MENU)) {
+    static double autoPause = [] { const char* e = std::getenv("MARTIAN_SEAS_PAUSE"); return e ? std::atof(e) : -1.0; }();  // testing
+    bool autoOpen = autoPause > 0 && GetTime() > autoPause;
+    if (autoOpen) autoPause = -1;
+    if (IsKeyPressed(KEY_ESCAPE) || touch::pressed(touch::MENU) || autoOpen) {
+        struct GameBack {  // the match stays in view behind the menu
+            explicit GameBack(bool on) { gGameBackOn = on && gGameBack != nullptr; gGameBackT0 = GetTime(); }
+            ~GameBack() { gGameBackOn = false; }
+        } back(!space);
         if (pauseMenu(space, players)) return false;
         if (!touch::active()) {
             DisableCursor();
@@ -9419,7 +9450,7 @@ void controllerScreen() {
 }
 
 void settingsMenu() {
-    enum { LANG, GRAPHICS, AUTOQ, CAMFOOT, CAMSPACE, MOUSE, INVERT, FULL, WINBAR, FPS, TOUCH, DOOM, PARADOX, SOUND, SERVER, PAD, COLOUR, BACK };
+    enum { LANG, GRAPHICS, AUTOQ, CAMFOOT, CAMSPACE, MOUSE, INVERT, FULL, WINBAR, FPS, TOUCH, DOOM, PARADOX, SOUND, SERVER, PAD, COLOUR, MBLUR, BACK };
     int selId = LANG;
     for (;;) {
         std::vector<std::pair<int, std::string>> rows = {
@@ -9443,6 +9474,7 @@ void settingsMenu() {
              }())},
             {PAD, tr("Controller")},
             {COLOUR, opt("Colour style", tr(gfx.vivid ? "Vivid" : "Classic"))},
+            {MBLUR, opt("Motion blur", onOff(gfx.motionBlur))},
             {BACK, tr("Back")},
         };
         // No multiplayer in the browser demo, and there the page is the window.
@@ -9478,6 +9510,7 @@ void settingsMenu() {
             case SERVER: onlineServerMenu(); break;
             case PAD: controllerScreen(); break;
             case COLOUR: gfx.vivid = !gfx.vivid; break;
+            case MBLUR: gfx.motionBlur = !gfx.motionBlur; break;
         }
     }
 }

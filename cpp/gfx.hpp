@@ -122,6 +122,8 @@ struct Gfx {
     Vector3 rayColor_{};
     bool depthSaved_ = false;
     void setFabric(bool on);  // cloth shading (suits) for what is drawn next
+    float menuBlur = 0;       // 0..1: present() blurs the picture (behind a menu)
+    RenderTexture2D menuRT_[4]{};
     // TAA and motion blur (phase 7)
     bool taa = true;         // temporal smoothing in place of drawing at twice the size
     bool motionBlur = true;  // a short smear as the view moves
