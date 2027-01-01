@@ -26,6 +26,12 @@ says so when you try to join.
   Colony walls and towers have a capping lip, a plinth, red dust kicked up
   against their feet and streaks down their faces. Blasts leave soot that fades
   over a minute and a half.
+- **Water (OpenGL and web).** Seas have wave trains crossing under the wind
+  with fine ripples drifting over them and a sharp sun glitter. You see the
+  sea floor through the water, bent by the waves, fading into deep blue-green
+  with depth, with sunlight dancing on the shallows. Foam laps at the shore
+  and rides the highest crests; the thin edge is wet, darker sand. Polished
+  ice shows cracks and trapped bubbles deep inside it.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
