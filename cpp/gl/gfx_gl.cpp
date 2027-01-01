@@ -67,10 +67,11 @@ float cNoise(vec2 p) {
     return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float cloudAt(vec2 q) {  // q: metres on the cloud layer; 0 clear .. 1 thick
-    vec2 p = q * vec2(0.0016, 0.0042) + vec2(cloudT * 0.004, cloudT * 0.0011);  // stretched along the wind
-    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * 4.1 + 3.3) + 0.0625 * cNoise(p * 8.3 + 1.7);
-    float lo = 0.78 - cloudK * 0.36;
-    return smoothstep(lo, lo + 0.22, n);
+    vec2 p = q * vec2(0.0011, 0.0052) + vec2(cloudT * 0.003, cloudT * 0.0008);  // long streaks along the wind
+    p.x += 0.9 * cNoise(p * vec2(0.6, 0.25) + 5.0);                                   // bent and frayed
+    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * vec2(4.1, 6.0) + 3.3) + 0.0625 * cNoise(p * vec2(8.3, 14.0) + 1.7);
+    float lo = 0.74 - cloudK * 0.3;
+    return smoothstep(lo, lo + 0.3, n) * (0.55 + 0.45 * cNoise(p * 3.0 + 9.0));
 }
 float cloudShade(vec3 p) {
     if (cloudK <= 0.0) return 1.0;
@@ -389,10 +390,11 @@ float cNoise(vec2 p) {
     return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 float cloudAt(vec2 q) {  // q: metres on the cloud layer; 0 clear .. 1 thick
-    vec2 p = q * vec2(0.0016, 0.0042) + vec2(cloudT * 0.004, cloudT * 0.0011);  // stretched along the wind
-    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * 4.1 + 3.3) + 0.0625 * cNoise(p * 8.3 + 1.7);
-    float lo = 0.78 - cloudK * 0.36;
-    return smoothstep(lo, lo + 0.22, n);
+    vec2 p = q * vec2(0.0011, 0.0052) + vec2(cloudT * 0.003, cloudT * 0.0008);  // long streaks along the wind
+    p.x += 0.9 * cNoise(p * vec2(0.6, 0.25) + 5.0);                                   // bent and frayed
+    float n = 0.5 * cNoise(p) + 0.25 * cNoise(p * 2.03 + 7.1) + 0.125 * cNoise(p * vec2(4.1, 6.0) + 3.3) + 0.0625 * cNoise(p * vec2(8.3, 14.0) + 1.7);
+    float lo = 0.74 - cloudK * 0.3;
+    return smoothstep(lo, lo + 0.3, n) * (0.55 + 0.45 * cNoise(p * 3.0 + 9.0));
 }
 
 const float PI = 3.14159265;
@@ -461,8 +463,8 @@ void main() {
             float c = cloudAt(cp.xz) * smoothstep(0.015, 0.16, d.y);
             // lit from the sun behind them (a bright silver edge), from the sky around them, and dim at night
             vec3 amb = skyOn > 0.5 ? mix(skyL(vec3(0.0, 1.0, 0.0), 4.0), lin(skyTop), legacySky) : lin(skyTop);
-            vec3 cc = amb * 1.6 + lin(sunCol) * (0.55 + 2.2 * pow(sd, 6.0)) * (1.0 - night * 0.9);
-            col = mix(col, cc, c * 0.8);
+            vec3 cc = (amb * 0.7 + lin(sunCol) * (0.4 + 1.6 * pow(sd, 6.0))) * (1.0 - night * 0.97);
+            col = mix(col, cc, c * mix(0.6, 0.85, night));  // at night they just blot out stars
         }
     }
     finalColor = vec4(col, 1.0);
