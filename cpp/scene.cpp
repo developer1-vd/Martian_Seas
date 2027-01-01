@@ -1510,8 +1510,9 @@ void SurfaceView::gatherLights(const World& w) {
         cs.push_back({k * r / (1 + d * 0.15f), {p.x, p.y, p.z, r}, {c.x, c.y, c.z, k}});
     };
     double now = GetTime();
-    flashes_.erase(std::remove_if(flashes_.begin(), flashes_.end(), [&](const Flash& f) { return now - f.born > f.dur; }), flashes_.end());
-    for (const Flash& f : flashes_) add(f.p, f.col, f.r, f.k * (1 - float(now - f.born) / f.dur));
+    static const float slow = std::getenv("MARTIAN_SEAS_FXTEST") ? 40.0f : 1.0f;  // testing on a slow machine: flashes linger
+    flashes_.erase(std::remove_if(flashes_.begin(), flashes_.end(), [&](const Flash& f) { return now - f.born > f.dur * slow; }), flashes_.end());
+    for (const Flash& f : flashes_) add(f.p, f.col, f.r, f.k * (1 - float(now - f.born) / (f.dur * slow)));
     for (const Effect& e : w.effects) {
         const GunInfo& gi = kGuns[std::clamp(e.gun, 0, GUN_SLOTS - 1)];
         Vector3 gc{gi.r / 255.0f, gi.g / 255.0f, gi.b / 255.0f};
