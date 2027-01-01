@@ -205,6 +205,7 @@ void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float st
 }
 
 void Gfx::present() {
+    benchFrame(GetFrameTime());
     vkr::flush();
     // Bloom: bright parts are blurred down a chain of smaller images, then added back up.
     if (postFx && bloomLevels > 0) {

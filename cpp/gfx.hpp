@@ -189,6 +189,7 @@ private:
 };
 
 extern Gfx gfx;
+void benchFrame(float dt);  // MARTIAN_SEAS_BENCH: frame times, from each world frame
 float tune(const char* name, float def);  // MS_TUNE_<NAME> overrides def (for tuning)
 
 // Mesh builders

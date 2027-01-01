@@ -566,7 +566,7 @@ void Gfx::updateSky(SceneLight& L) {
 
 // Frame timing for before-and-after comparisons: MARTIAN_SEAS_BENCH=seconds
 // prints the average and worst frame times (after 3 seconds of settling).
-static void benchFrame(float dt) {
+void benchFrame(float dt) {
     static const float secs = std::getenv("MARTIAN_SEAS_BENCH") ? float(std::atof(std::getenv("MARTIAN_SEAS_BENCH"))) : 0.0f;
     if (secs <= 0) return;
     static double t = 0, sum = 0, worst = 0;
@@ -582,7 +582,6 @@ static void benchFrame(float dt) {
 }
 
 void Gfx::adaptQuality(float dt) {
-    benchFrame(dt);
     // If frames take too long for a few seconds, draw fewer pixels.
     if (dt > 1.0f / 40) slowTime += dt;
     else slowTime = std::max(0.0f, slowTime - dt * 0.5f);

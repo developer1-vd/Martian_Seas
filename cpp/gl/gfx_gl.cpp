@@ -1039,6 +1039,7 @@ void Gfx::drawReflective(const Mesh& m, Matrix t, Color base, int mode, float st
 }
 
 void Gfx::present() {
+    benchFrame(GetFrameTime());
     rlDrawRenderBatchActive();
     auto pass = [](Texture2D src, RenderTexture2D& dst) {
         DrawTexturePro(src, {0, 0, float(src.width), -float(src.height)}, {0, 0, float(dst.texture.width), float(dst.texture.height)}, {0, 0}, 0,
