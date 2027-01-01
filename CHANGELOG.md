@@ -32,11 +32,18 @@ says so when you try to join.
   with depth, with sunlight dancing on the shallows. Foam laps at the shore
   and rides the highest crests; the thin edge is wet, darker sand. Polished
   ice shows cracks and trapped bubbles deep inside it.
+- **Sky and weather (OpenGL and web; looks only).** Thin high clouds streak
+  across the sky of worlds with air, lit by the sun, and their shadows sweep
+  over the ground. In Explore, about one day in three a dust storm blows up on
+  Mars and the dusty rocky worlds: rusty haze closes in, the sun dims and
+  sheets of dust stream past; matches stay clear. The colony's windows glow
+  brighter at dusk, at night and in storms, and nights stay properly dark.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
-- For testing: `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
+- For testing: `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
+  `MARTIAN_SEAS_FULLSCREEN=1` starts in fullscreen;
   `MARTIAN_SEAS_BENCH=seconds` prints frame times;
   `MARTIAN_SEAS_LOOK=turn,tilt` (degrees) sets the first view.
 
