@@ -64,12 +64,18 @@ says so when you try to join.
   menu, softly blurred and darkened, easing in as the menu opens (in
   multiplayer it stays live). Motion blur has its own switch in the pause
   menu and in Settings, and the Graphics option now just says Ultra.
+- **Graphics levels.** There's a new Low level for slower computers, and High
+  is now really between Standard and Ultra (since the smoother edges came in
+  it drew the same as Standard). Auto quality steps down a level at a time,
+  to Low, before it turns effects off. The browser demo runs at Standard or
+  below. Motion blur costs nothing while the view is still.
 - Fix: the fullscreen button (and F11 and the menus' Fullscreen) did nothing on
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
 - For testing: `MARTIAN_SEAS_START=tutorial` (with `MARTIAN_SEAS_TUTSTEP=n` to
-  start at a step); `MARTIAN_SEAS_PAUSE=seconds` opens the pause menu by itself;
+  start at a step); `MARTIAN_SEAS_QUALITY=0.75|1|1.5|2` fixes the graphics level;
+  `MARTIAN_SEAS_PAUSE=seconds` opens the pause menu by itself;
   `MARTIAN_SEAS_TAA=0` and `MARTIAN_SEAS_MOTIONBLUR=0` turn those
   off; `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
   every few seconds; `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
