@@ -5,6 +5,12 @@ says so when you try to join.
 
 ## Unreleased
 
+- **Tutorial.** New players get a practice match on Mars with just them (no
+  bots) and a card that walks through the controls one at a time: looking,
+  walking, jumping, the jetpack, shooting, the pistol, melee, grenades, the
+  camera and the big map. Each step ticks off when you do it. At the end, play
+  Free For All against the bots or go back to the menu. It's offered the first
+  time the game starts and is always on the start screen (Tutorial).
 - Staff accounts: developer, tester and admin (online accounts) can turn on
   dev mode, as the owner can.
 - **Sky and light (OpenGL and web).** The sky is worked out from how sunlight
@@ -62,7 +68,8 @@ says so when you try to join.
   many desktops, Wayland and GNOME-style panels among them. The game now uses
   the system's own fullscreen at the screen's resolution, and alt-tab leaves it
   without minimizing.
-- For testing: `MARTIAN_SEAS_PAUSE=seconds` opens the pause menu by itself;
+- For testing: `MARTIAN_SEAS_START=tutorial` (with `MARTIAN_SEAS_TUTSTEP=n` to
+  start at a step); `MARTIAN_SEAS_PAUSE=seconds` opens the pause menu by itself;
   `MARTIAN_SEAS_TAA=0` and `MARTIAN_SEAS_MOTIONBLUR=0` turn those
   off; `MARTIAN_SEAS_FXTEST=1` fires shots and a blast in front of you
   every few seconds; `MARTIAN_SEAS_STORM=0..1` forces a dust storm;
