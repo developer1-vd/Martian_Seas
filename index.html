@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Martian Seas - a shooter on the red planet</title>
+<meta name="description" content="Martian Seas: a free 3D shooter on Mars. Battle bots, make your own guns and game modes, explore Mars and space, and play with friends. Play in your browser or download it for Windows, macOS and Linux.">
+<meta property="og:title" content="Martian Seas">
+<meta property="og:description" content="A free 3D shooter on the red planet. Make your own guns, modes and looks; play in your browser or download it.">
+<meta property="og:image" content="img/golden-hour.jpg">
+<meta name="theme-color" content="#0b0a0d">
+<link rel="icon" href="icon.png">
+<link rel="preload" href="fonts/Anton-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  /* The game's own faces: Anton for headlines, Fira Sans Extra Condensed for everything else (both SIL OFL). */
+  @font-face { font-family: "Anton"; src: url("fonts/Anton-Regular.woff2") format("woff2"), url("assets/fonts/Anton-Regular.ttf") format("truetype"); font-display: swap; }
+  @font-face { font-family: "Fira XC"; font-weight: 400; src: url("fonts/FiraSansExtraCondensed-Regular.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "Fira XC"; font-weight: 600; src: url("fonts/FiraSansExtraCondensed-SemiBold.woff2") format("woff2"), url("assets/fonts/FiraSansExtraCondensed-SemiBold.ttf") format("truetype"); font-display: swap; }
+  @font-face { font-family: "Fira XC"; font-weight: 900; src: url("fonts/FiraSansExtraCondensed-Black.woff2") format("woff2"), url("assets/fonts/FiraSansExtraCondensed-Black.ttf") format("truetype"); font-display: swap; }
+
+  :root {
+    --bone: #f1ece2; --rust: #ec5c2e; --ash: #928c92; --dim: #b9b3b4; --ink: #0e0c10; --bg: #0b0a0d; --line: rgba(241, 236, 226, .16);
+    --display: "Anton", "Impact", "Haettenschweiler", "Arial Narrow Bold", sans-serif;
+    --text: "Fira XC", "Arial Narrow", "Roboto Condensed", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 72px; }
+  body { margin: 0; background: var(--bg); color: var(--bone); font: 400 19px/1.5 var(--text); -webkit-font-smoothing: antialiased; }
+  a { color: var(--bone); text-decoration-color: var(--rust); text-underline-offset: 3px; }
+  a:hover { color: #fff; }
+  img { max-width: 100%; display: block; }
+  .wrap { width: min(1240px, 100% - 64px); margin: 0 auto; }
+  @media (max-width: 600px) { .wrap { width: calc(100% - 36px); } }
+
+  /* labels like the game's column headers: a rust number, then spaced capitals */
+  .label { font: 900 14px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--ash); display: flex; gap: 14px; align-items: baseline; }
+  .label b { color: var(--rust); font-weight: 900; }
+  h1, h2, h3 { font-family: var(--display); font-weight: 400; text-transform: uppercase; margin: 0; line-height: .95; letter-spacing: .01em; }
+
+  /* the bar along the top */
+  nav { position: fixed; inset: 0 0 auto; z-index: 50; transition: background .25s, border-color .25s; border-bottom: 1px solid transparent; }
+  nav.solid { background: rgba(11, 10, 13, .94); border-color: var(--line); }
+  nav .wrap { display: flex; align-items: center; gap: 30px; height: 64px; }
+  .brand { font: 400 24px/1 var(--display); letter-spacing: .02em; color: var(--bone); text-decoration: none; display: flex; gap: 10px; align-items: center; }
+  .brand img { width: 30px; height: 30px; }
+  .brand span { color: var(--rust); }
+  nav .links { display: flex; gap: 26px; margin-left: auto; }
+  nav .links a { font: 600 15px/1 var(--text); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); text-decoration: none; }
+  nav .links a:hover { color: var(--bone); }
+  @media (max-width: 900px) { nav .links { display: none; } nav .wrap { justify-content: space-between; } }
+
+  /* buttons: the game's pick bar - a bone block with a rust edge */
+  .btn { display: inline-flex; align-items: center; gap: 14px; padding: 14px 24px 14px 20px; font: 900 18px/1 var(--text); letter-spacing: .06em; text-transform: uppercase;
+    text-decoration: none; color: var(--bone); border: 1.5px solid var(--bone); background: transparent; transition: background .15s, color .15s, transform .15s; }
+  .btn:hover { background: rgba(241, 236, 226, .08); color: var(--bone); transform: translateX(3px); }
+  .btn.primary { background: var(--bone); color: var(--ink); border-color: var(--bone); box-shadow: inset 6px 0 0 var(--rust); padding-left: 28px; }
+  .btn.primary:hover { background: #fff; color: var(--ink); }
+  .btn .k { font-size: 13px; letter-spacing: .1em; color: var(--rust); }
+  .btn.small { padding: 10px 16px 10px 22px; font-size: 15px; }
+
+  /* the hero: a poster */
+  .hero { position: relative; min-height: min(100vh, 960px); display: flex; align-items: flex-end; padding: 130px 0 72px; overflow: hidden; isolation: isolate; }
+  .hero .bg { position: absolute; inset: 0; z-index: -2; background: url("img/golden-hour.jpg") 62% 40% / cover no-repeat; }
+  .hero::after { content: ""; position: absolute; inset: 0; z-index: -1;
+    background: linear-gradient(90deg, rgba(11, 10, 13, .96) 0%, rgba(11, 10, 13, .82) 34%, rgba(11, 10, 13, .15) 72%), linear-gradient(0deg, var(--bg) 0%, rgba(11, 10, 13, 0) 30%); }
+  .kicker { font: 900 17px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--rust); margin-bottom: 18px; }
+  h1 { font-size: clamp(96px, 17vw, 236px); line-height: .86; color: var(--bone); }
+  h1 .seas { color: var(--rust); display: inline-flex; align-items: flex-end; gap: .12em; }
+  h1 svg { width: .62em; height: .2em; margin-bottom: .1em; }
+  .lede { max-width: 560px; margin: 30px 0 34px; font-size: clamp(20px, 2.1vw, 24px); line-height: 1.4; color: var(--dim); }
+  .lede strong { color: var(--bone); font-weight: 600; }
+  .cta { display: flex; flex-wrap: wrap; gap: 14px; }
+  .platforms { margin-top: 30px; font: 600 14px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--ash); display: flex; flex-wrap: wrap; gap: 10px 22px; }
+  .platforms span::before { content: ""; display: inline-block; width: 8px; height: 8px; background: var(--rust); margin-right: 9px; vertical-align: 1px; }
+
+  /* the facts strip */
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .facts div { padding: 26px 28px 24px 0; }
+  .facts div + div { padding-left: 28px; border-left: 1px solid var(--line); }
+  .facts b { display: block; font: 400 54px/1 var(--display); color: var(--bone); }
+  .facts span { font: 600 15px/1.3 var(--text); letter-spacing: .1em; text-transform: uppercase; color: var(--ash); }
+  @media (max-width: 760px) { .facts { grid-template-columns: 1fr 1fr; } .facts div:nth-child(3) { padding-left: 0; border-left: 0; } .facts div:nth-child(n+3) { border-top: 1px solid var(--line); } }
+
+  section { padding: 110px 0 40px; }
+  .head { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: end; margin-bottom: 56px; padding-bottom: 22px; border-bottom: 2px solid var(--bone); }
+  .head h2 { font-size: clamp(52px, 7vw, 104px); margin-top: 16px; }
+  .head p { margin: 0; color: var(--dim); font-size: 21px; max-width: 520px; justify-self: end; }
+  @media (max-width: 860px) { .head { grid-template-columns: 1fr; } .head p { justify-self: start; } }
+
+  /* what's new: numbered, picture and words */
+  .feature { display: grid; grid-template-columns: 80px 1.35fr 1fr; gap: 0 44px; padding: 44px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  .feature .n { font: 400 64px/.9 var(--display); color: var(--rust); }
+  .feature .pic { position: relative; overflow: hidden; background: #111; }
+  .feature .pic img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; transition: transform .6s cubic-bezier(.2, .7, .2, 1); }
+  .feature:hover .pic img { transform: scale(1.025); }
+  .feature h3 { font-size: clamp(36px, 3.6vw, 52px); margin: 4px 0 18px; }
+  .feature p { margin: 0 0 14px; color: var(--dim); }
+  .feature .tags { margin-top: 20px; font: 600 14px/1 var(--text); letter-spacing: .12em; text-transform: uppercase; color: var(--bone); display: flex; flex-wrap: wrap; gap: 8px; }
+  .feature .tags span { border: 1px solid var(--line); padding: 8px 10px; }
+  @media (max-width: 900px) { .feature { grid-template-columns: 1fr; gap: 18px; } .feature .n { font-size: 48px; } }
+
+  /* everything in it: a ruled list, like the game's menu columns */
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 40px; }
+  .col { border-top: 2px solid var(--bone); padding-top: 16px; }
+  .col ul { list-style: none; margin: 22px 0 0; padding: 0; }
+  .col li { padding: 0 0 22px; }
+  .col li b { display: block; font: 600 26px/1.1 var(--text); color: var(--bone); margin-bottom: 4px; }
+  .col li span { color: var(--ash); font-size: 17px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr 1fr; gap: 30px 30px; } }
+  @media (max-width: 560px) { .cols { grid-template-columns: 1fr; } }
+
+  /* pictures */
+  .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .gallery a { position: relative; display: block; overflow: hidden; background: #111; }
+  .gallery img { width: 100%; height: 100%; aspect-ratio: 16 / 10; object-fit: cover; transition: transform .6s cubic-bezier(.2, .7, .2, 1), filter .3s; filter: saturate(.92); }
+  .gallery a:hover img { transform: scale(1.03); filter: none; }
+  .gallery a:first-child { grid-column: span 2; grid-row: span 2; }
+  .gallery a:first-child img { aspect-ratio: auto; }
+  .gallery figcaption { position: absolute; left: 0; bottom: 0; font: 900 13px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; padding: 10px 14px; background: var(--bone); color: var(--ink); box-shadow: inset 4px 0 0 var(--rust); }
+  @media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } .gallery a:first-child { grid-column: auto; grid-row: auto; } }
+
+  /* download */
+  .dl { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 2px solid var(--bone); }
+  .dl a { display: block; padding: 30px 30px 28px 0; text-decoration: none; color: var(--bone); border-bottom: 1px solid var(--line); transition: background .15s; position: relative; }
+  .dl a + a { padding-left: 30px; border-left: 1px solid var(--line); }
+  .dl a:hover { background: rgba(241, 236, 226, .04); }
+  .dl h3 { font-size: 56px; }
+  .dl p { margin: 10px 0 22px; color: var(--ash); }
+  .dl .go { font: 900 16px/1 var(--text); letter-spacing: .1em; text-transform: uppercase; color: var(--rust); }
+  .dl a:hover .go { color: var(--bone); }
+  @media (max-width: 860px) { .dl { grid-template-columns: 1fr; } .dl a + a { padding-left: 0; border-left: 0; } }
+  .browser { margin-top: 40px; display: flex; flex-wrap: wrap; align-items: center; gap: 22px 40px; padding: 34px 36px; background: var(--bone); color: var(--ink); box-shadow: inset 8px 0 0 var(--rust); }
+  .browser h3 { font-size: 42px; color: var(--ink); }
+  .browser p { margin: 6px 0 0; color: #4d474c; max-width: 640px; }
+  .browser .btn { margin-left: auto; background: var(--ink); color: var(--bone); border-color: var(--ink); box-shadow: inset 6px 0 0 var(--rust); padding-left: 28px; }
+  .browser .btn:hover { background: #000; color: #fff; }
+  .note { color: var(--ash); font-size: 17px; margin-top: 26px; max-width: 900px; }
+  .note b { color: var(--bone); font-weight: 600; }
+
+  /* controls */
+  .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; }
+  @media (max-width: 860px) { .keys { grid-template-columns: 1fr; gap: 40px; } }
+  .keys .col .label { margin-bottom: 18px; }
+  .row { display: grid; grid-template-columns: 210px 1fr; gap: 16px; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); color: var(--dim); font-size: 18px; }
+  .row .k { display: flex; flex-wrap: wrap; gap: 6px; }
+  @media (max-width: 500px) { .row { grid-template-columns: 1fr; gap: 6px; } }
+  kbd { font: 900 14px/1 var(--text); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); background: var(--bone); padding: 6px 9px 5px; }
+
+  .source { display: grid; grid-template-columns: 1fr auto; gap: 30px; align-items: end; }
+  .source p { margin: 0; color: var(--dim); font-size: 21px; max-width: 760px; }
+  @media (max-width: 760px) { .source { grid-template-columns: 1fr; } }
+
+  footer { margin-top: 110px; border-top: 2px solid var(--bone); padding: 34px 0 60px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 36px; align-items: center; }
+  footer .tag { color: var(--ash); font-size: 16px; }
+  footer .fl { display: flex; gap: 26px; margin-left: auto; }
+  footer .fl a { font: 600 15px/1 var(--text); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); text-decoration: none; }
+  footer .fl a:hover { color: var(--bone); }
+
+  /* things come in as you scroll (only with JavaScript, and never left hidden) */
+  .js .reveal { opacity: 0; transform: translateY(20px); transition: opacity .6s ease, transform .6s cubic-bezier(.2, .7, .2, 1); }
+  .js .reveal.in { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .js .reveal { opacity: 1; transform: none; transition: none; } html { scroll-behavior: auto; } h1 svg path { animation: none; } }
+  h1 svg path { animation: wave 3s linear infinite; }
+  @keyframes wave { to { transform: translateX(-40px); } }
+</style>
+</head>
+<body>
+<script>document.documentElement.className = "js";</script>
+
+<nav id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="icon.png" alt="">MARTIAN <span>SEAS</span></a>
+    <div class="links">
+      <a href="#new">What's new</a><a href="#features">The game</a><a href="#gallery">Pictures</a><a href="#download">Download</a><a href="#controls">Controls</a>
+      <a href="https://github.com/developer1-vd/Martian_Seas">GitHub</a>
+    </div>
+    <a class="btn small primary" href="play.html">Play now</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="bg" role="img" aria-label="Golden hour on Mars in Martian Seas"></div>
+  <div class="wrap">
+    <div class="kicker">A shooter on the red planet &middot; Version 1.3</div>
+    <h1>Martian<br><span class="seas">Seas<svg viewBox="0 0 120 24" aria-hidden="true"><path d="M-40 12 q10 -10 20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0 t20 0" fill="none" stroke="#f1ece2" stroke-width="4"/></svg></span></h1>
+    <p class="lede">A free 3D shooter on Mars. <strong>Battle bots and friends, build your own guns and game modes,</strong> then go and explore Mars and the stars beyond it.</p>
+    <div class="cta">
+      <a class="btn primary" href="play.html"><span class="k">Enter</span>Play in your browser</a>
+      <a class="btn" href="#download">Download the game</a>
+    </div>
+    <div class="platforms"><span>Windows</span><span>macOS</span><span>Linux</span><span>Browser</span><span>Xbox &amp; PlayStation controllers</span></div>
+  </div>
+</header>
+
+<div class="wrap reveal">
+  <div class="facts">
+    <div><b>Free</b><span>no ads, no catch</span></div>
+    <div><b>8</b><span>game modes, plus your own</span></div>
+    <div><b>6</b><span>languages</span></div>
+    <div><b>3</b><span>renderers: OpenGL, Vulkan, WebGL</span></div>
+  </div>
+</div>
+
+<section id="new">
+  <div class="wrap">
+    <div class="head reveal">
+      <div><div class="label"><b>01</b>What's new</div><h2>Bigger, brighter,<br>more yours</h2></div>
+      <p>A new look for the whole game, guns you design down to the last number, modes with your own rules, and kitbashing in the middle of a fight.</p>
+    </div>
+
+    <div class="feature reveal">
+      <div class="n">A</div>
+      <div class="pic"><img src="img/vivid.jpg" alt="The Vivid look at golden hour" loading="lazy"></div>
+      <div>
+        <div class="label">The Vivid look</div>
+        <h3>Sun-drenched, dawn to dusk</h3>
+        <p>Rich colour and punchy contrast, teal shadows and golden highlights, heat shimmering over the distance and streaks off the sun. Mornings and evenings turn gold, with long shadows across the dunes.</p>
+        <div class="tags"><span>Heat shimmer</span><span>Sun streaks</span><span>Golden hour</span><span>Photo mode &middot; F2</span></div>
+      </div>
+    </div>
+
+    <div class="feature reveal">
+      <div class="n">B</div>
+      <div class="pic"><img src="img/own-gun.jpg" alt="Making a gun of its own" loading="lazy"></div>
+      <div>
+        <div class="label">Guns of your own</div>
+        <h3>Set every number yourself</h3>
+        <p>Damage, fire rate, pellets, spread, range, blast, beam, pierce and ammo, with no built-in gun underneath. The screen shows what it really does in a game.</p>
+        <p>It stays fair: never stronger than the strongest gun in the shop, worked out the same way by every machine in a match.</p>
+        <div class="tags"><span>Particle maker</span><span>Kitbash looks</span><span>Your own model</span><span>Shot sounds</span></div>
+      </div>
+    </div>
+
+    <div class="feature reveal">
+      <div class="n">C</div>
+      <div class="pic"><img src="img/mode-maker.jpg" alt="The Mode maker" loading="lazy"></div>
+      <div>
+        <div class="label">Custom modes</div>
+        <h3>Your rules, your match</h3>
+        <p>Teams or every one for themselves, lives, the score to win, the time limit, gravity, damage, one gun for everyone or fists and grenades only, time paradoxes and the doomsday rocket. Name it, save it, play it against bots or host it for friends.</p>
+      </div>
+    </div>
+
+    <div class="feature reveal">
+      <div class="n">D</div>
+      <div class="pic"><img src="img/kitbash.jpg" alt="Kitbashing in a match" loading="lazy"></div>
+      <div>
+        <div class="label">Kitbashing, live</div>
+        <h3>Snap parts on mid-fight</h3>
+        <p>Knocked-out players drop parts off their guns. Grab them, press <kbd>K</kbd>, and bolt a scope, a drum magazine or a blade onto the gun in your hands; everyone sees it. Or spend a part on a barricade: real cover, until a blast knocks it down.</p>
+      </div>
+    </div>
+
+    <div class="feature reveal">
+      <div class="n">E</div>
+      <div class="pic"><img src="img/start.jpg" alt="The new home screen" loading="lazy"></div>
+      <div>
+        <div class="label">A new home screen</div>
+        <h3>A poster, not a template</h3>
+        <p>Set in the same faces as this page, with the menu laid out in four columns and a bar that slides to your pick. Plug in an Xbox or PlayStation controller and play it all from the sofa.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="head reveal">
+      <div><div class="label"><b>02</b>The game</div><h2>One game,<br>a whole planet</h2></div>
+      <p>Shoot it out, build things, or just go for a walk at sunset.</p>
+    </div>
+    <div class="cols reveal">
+      <div class="col"><div class="label"><b>01</b>Fight</div>
+        <ul>
+          <li><b>Battle the bots</b><span>Free For All, Team Deathmatch, Last Man Standing, Gun Game, King of the Hill.</span></li>
+          <li><b>Survival</b><span>Everyone against worlds crashing into Mars.</span></li>
+        </ul></div>
+      <div class="col"><div class="label"><b>02</b>Together</div>
+        <ul>
+          <li><b>Play with friends</b><span>Host a game and friends join; bots fill the empty places.</span></li>
+          <li><b>Chat and voice</b><span>Text chat and push-to-talk voice, kept friendly by an auto-censor and moderation.</span></li>
+        </ul></div>
+      <div class="col"><div class="label"><b>03</b>Explore</div>
+        <ul>
+          <li><b>Explore Mars</b><span>Jezero, Gale, Valles Marineris, Olympus Mons and more, by day and night.</span></li>
+          <li><b>Explore space</b><span>Star systems of planets and moons to land on, and a black hole.</span></li>
+          <li><b>Time paradoxes</b><span>The old Martian seas come back, the clock freezes, or a doomsday rocket lifts off.</span></li>
+        </ul></div>
+      <div class="col"><div class="label"><b>04</b>Make</div>
+        <ul>
+          <li><b>Make everything</b><span>Guns, suits, emotes, bodies and animations, with a model editor and an animator.</span></li>
+          <li><b>Wingsuits and rovers</b><span>Glide, jetpack, drive rovers and a Sky Skiff, and send out rover bots.</span></li>
+        </ul></div>
+    </div>
+  </div>
+</section>
+
+<section id="gallery">
+  <div class="wrap">
+    <div class="head reveal">
+      <div><div class="label"><b>03</b>Pictures</div><h2>Straight out<br>of the game</h2></div>
+      <p>No mock-ups: every picture here is the game running.</p>
+    </div>
+    <div class="gallery reveal">
+      <a href="img/golden-hour.jpg"><img src="img/golden-hour.jpg" alt="Golden hour on Mars" loading="lazy"><figcaption>Golden hour</figcaption></a>
+      <a href="img/start.jpg"><img src="img/start.jpg" alt="The home screen" loading="lazy"><figcaption>Home screen</figcaption></a>
+      <a href="martian_seas_preview.png"><img src="martian_seas_preview.png" alt="Martian Seas on Mars" loading="lazy"><figcaption>On the surface</figcaption></a>
+      <a href="guns_preview.png"><img src="guns_preview.png" alt="The guns" loading="lazy"><figcaption>The guns</figcaption></a>
+      <a href="img/menu.jpg"><img src="img/menu.jpg" alt="The pause menu" loading="lazy"><figcaption>Settings</figcaption></a>
+      <a href="img/kitbash.jpg"><img src="img/kitbash.jpg" alt="A match" loading="lazy"><figcaption>In a match</figcaption></a>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="head reveal">
+      <div><div class="label"><b>04</b>Download</div><h2>Get the<br>full game</h2></div>
+      <p>Multiplayer, voice chat, online accounts and file import for the editors are in the downloads.</p>
+    </div>
+    <div class="dl reveal">
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.4.0/MartianSeas-windows-x64.zip"><h3>Windows</h3><p>64-bit, Windows 10 or later</p><span class="go">Download &rarr;</span></a>
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.4.0/MartianSeas-macos-universal.zip"><h3>macOS</h3><p>Apple silicon and Intel, macOS 11 or later</p><span class="go">Download &rarr;</span></a>
+      <a href="https://github.com/developer1-vd/Martian_Seas/releases/download/v1.4.0/MartianSeas-linux-x64.zip"><h3>Linux</h3><p>64-bit, X11 or XWayland</p><span class="go">Download &rarr;</span></a>
+    </div>
+    <div class="browser reveal">
+      <div><h3>No download? Play in your browser.</h3><p>Battles against bots and exploring Mars and space, saved in your browser. Needs WebGL 2: Chrome, Edge, Firefox or Safari.</p></div>
+      <a class="btn" href="play.html">Play the demo</a>
+    </div>
+    <p class="note reveal">Each download has two versions: <b>martian_seas</b> (OpenGL, start with this one) and <b>martian_seas_vk</b> (Vulkan). They are not code-signed, so Windows and macOS ask before the first run; HOW-TO-PLAY.txt in the zip says what to click. Older and newer versions: <a href="https://github.com/developer1-vd/Martian_Seas/releases">all releases</a>.</p>
+  </div>
+</section>
+
+<section id="controls">
+  <div class="wrap">
+    <div class="head reveal">
+      <div><div class="label"><b>05</b>Controls</div><h2>Pick it up<br>and play</h2></div>
+      <p>Keyboard and mouse, a controller, or a touch screen.</p>
+    </div>
+    <div class="keys reveal">
+      <div class="col"><div class="label"><b>A</b>Keyboard and mouse</div>
+        <div class="row"><span class="k"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>move</div>
+        <div class="row"><span class="k"><kbd>Mouse</kbd></span>aim and fire; right click to strike</div>
+        <div class="row"><span class="k"><kbd>Space</kbd></span>jump; hold for the jetpack</div>
+        <div class="row"><span class="k"><kbd>G</kbd><kbd>F</kbd></span>wingsuit; get in a vehicle</div>
+        <div class="row"><span class="k"><kbd>Z</kbd><kbd>B</kbd></span>grenade; rover bot</div>
+        <div class="row"><span class="k"><kbd>K</kbd></span>kitbash: snap on parts, put up barricades</div>
+        <div class="row"><span class="k"><kbd>1</kbd>&ndash;<kbd>9</kbd><kbd>Q</kbd></span>change gun; your pistol</div>
+        <div class="row"><span class="k"><kbd>V</kbd><kbd>F2</kbd></span>camera; photo mode</div>
+        <div class="row"><span class="k"><kbd>Esc</kbd></span>menu: settings, players, leave</div>
+      </div>
+      <div class="col"><div class="label"><b>B</b>Xbox and PlayStation</div>
+        <div class="row"><span class="k"><kbd>Left stick</kbd></span>move</div>
+        <div class="row"><span class="k"><kbd>Right stick</kbd></span>look</div>
+        <div class="row"><span class="k"><kbd>RT</kbd><kbd>R2</kbd></span>fire</div>
+        <div class="row"><span class="k"><kbd>A</kbd><kbd>Cross</kbd></span>jump and jetpack</div>
+        <div class="row"><span class="k"><kbd>LT</kbd><kbd>L2</kbd></span>wingsuit</div>
+        <div class="row"><span class="k"><kbd>LB</kbd><kbd>RB</kbd></span>grenade; rover bot</div>
+        <div class="row"><span class="k"><kbd>X</kbd><kbd>Square</kbd></span>get in a vehicle</div>
+        <div class="row"><span class="k"><kbd>Y</kbd><kbd>Triangle</kbd></span>your pistol</div>
+        <div class="row"><span class="k"><kbd>D-pad</kbd></span>change gun; emotes</div>
+        <div class="row"><span class="k"><kbd>Menu</kbd></span>pause and settings</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head reveal" style="margin-bottom:34px">
+      <div><div class="label"><b>06</b>Source</div><h2>Open on<br>GitHub</h2></div>
+      <p>Written in C++17 with <a href="https://www.raylib.com/">raylib</a>, with an OpenGL and a Vulkan renderer; the browser demo is the same code compiled to WebAssembly.</p>
+    </div>
+    <div class="source reveal">
+      <p>The code, how to build it and how to run your own servers are all on GitHub.</p>
+      <a class="btn" href="https://github.com/developer1-vd/Martian_Seas">See the code &rarr;</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="icon.png" alt="">MARTIAN <span>SEAS</span></a>
+    <span class="tag">A shooter on the red planet.</span>
+    <div class="fl"><a href="play.html">Play</a><a href="https://github.com/developer1-vd/Martian_Seas/releases">Releases</a><a href="https://github.com/developer1-vd/Martian_Seas">GitHub</a></div>
+  </div>
+</footer>
+
+<script>
+  // The top bar turns solid once you scroll; things fade in as they come into view.
+  (function () {
+    var nav = document.getElementById("nav");
+    var onScroll = function () { nav.classList.toggle("solid", scrollY > 30); };
+    addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    var items = document.querySelectorAll(".reveal");
+    setTimeout(function () { items.forEach(function (e) { e.classList.add("in"); }); }, 4000);  // never leave anything hidden
+    if (!("IntersectionObserver" in window)) { items.forEach(function (e) { e.classList.add("in"); }); return; }
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
+    }, { rootMargin: "0px 0px -8% 0px" });
+    items.forEach(function (e) { io.observe(e); });
+  })();
+</script>
+</body>
+</html>
