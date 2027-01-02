@@ -2765,6 +2765,7 @@ struct Tutorial {
     float lastYaw = 0, lastPitch = 0, lastX = 0, lastY = 0, lastFlash = 0;
     int startCam = 0;
     bool started = false;
+    float shownT = 0;  // the card slides in at the start
     static constexpr int kSteps = DONE;
 
     void begin(const Look& look, const Player& me) {
@@ -2778,6 +2779,7 @@ struct Tutorial {
     void update(const World& w, const Input& in, const Look& look, bool bigMap, float dt) {
         const Player& me = w.players[0];
         if (!started) begin(look, me);
+        shownT += dt;
         float dYaw = std::fabs(wrapAngle(look.yaw - lastYaw)) + std::fabs(look.pitch - lastPitch);
         float moved = std::hypot(me.x - lastX, me.y - lastY);
         bool shot = me.flash > lastFlash + 0.01f;
@@ -2829,7 +2831,7 @@ struct Tutorial {
         };
         const Text& T = kSteps_[std::clamp(step, 0, int(DONE))];
         float a = doneT >= 0 ? 1 - std::clamp((doneT - 2.8f) / 0.7f, 0.0f, 1.0f) : 1.0f;
-        float in = ui::ease(step == LOOK ? stepT / 0.4f : 1.0f);
+        float in = ui::ease(shownT / 0.4f);
         a *= in;
         if (a <= 0.01f) return;
         const float W = 860, H = 164, X = RW() / 2 - W / 2, Y = 150 - (1 - in) * 20;
@@ -2873,6 +2875,7 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     const bool tutorial = gTutorialNext && port < 0 && mode == Mode::FFA;
     gTutorialNext = false;
     Tutorial tut;
+    if (const char* e = std::getenv("MARTIAN_SEAS_TUTSTEP")) tut.step = std::clamp(std::atoi(e), 0, int(Tutorial::DONE) - 1);  // testing
     struct ClearOverlay { ~ClearOverlay() { gOverlay = nullptr; } } clearOverlay;
     if (tutorial) gOverlay = [&tut] { tut.draw(); };
     gWheel.prof = &prof;
@@ -10123,7 +10126,7 @@ int runGame(const std::string& ownerAccount) {
             if (const char* e = std::getenv("MARTIAN_SEAS_TAA"); e && *e == '0') gfx.taa = false;
             if (const char* e = std::getenv("MARTIAN_SEAS_MOTIONBLUR"); e && *e == '0') gfx.motionBlur = false;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);
-            // For testing: MARTIAN_SEAS_START=mars|space|ffa|host|moon|rocky|ice|lava|ocean jumps straight in.
+            // For testing: MARTIAN_SEAS_START=mars|space|ffa|tutorial|host|moon|rocky|ice|lava|ocean jumps straight in.
             if (const char* st = std::getenv("MARTIAN_SEAS_START"); st && !gQuit) {
                 std::string a = st;
                 Where wh = randomWhere();
