@@ -117,6 +117,7 @@ const Row kTable[] = {
     {"Motion blur", "Desenfoque de movimiento", "Flou de mouvement", "Bewegungsunschärfe", "Desfoque de movimento", "Размытие в движении"},
     {"High", "Alta", "Élevée", "Hoch", "Alta", "Высокая"},
     {"Standard", "Estándar", "Standard", "Standard", "Padrão", "Стандарт"},
+    {"Low", "Baja", "Basse", "Niedrig", "Baixa", "Низкая"},
     {"Auto quality", "Calidad automática", "Qualité auto", "Automatische Qualität", "Qualidade automática", "Автокачество"},
     {"Camera on foot", "Cámara a pie", "Caméra à pied", "Kamera zu Fuß", "Câmera a pé", "Камера пешком"},
     {"Camera in space", "Cámara en el espacio", "Caméra dans l'espace", "Kamera im All", "Câmera no espaço", "Камера в космосе"},

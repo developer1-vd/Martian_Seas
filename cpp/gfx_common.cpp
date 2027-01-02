@@ -686,13 +686,22 @@ void benchFrame(float dt) {
     }
 }
 
+float Gfx::nextQuality(float q, int dir) {
+    static const float kLevels[] = {0.75f, 1.0f, 1.5f, 2.0f};
+    int i = 0;
+    while (i < 3 && kLevels[i] < q - 0.01f) ++i;
+    i = std::clamp(i + (dir > 0 ? 1 : -1), 0, 3);
+    return std::min(kLevels[i], kMaxQuality);
+}
+
 void Gfx::adaptQuality(float dt) {
-    // If frames take too long for a few seconds, draw fewer pixels.
+    // If frames take too long for a few seconds, draw fewer pixels: a level at
+    // a time down to Low, then the costly effects go.
     if (dt > 1.0f / 40) slowTime += dt;
     else slowTime = std::max(0.0f, slowTime - dt * 0.5f);
-    if (slowTime > 3 && (ssaa > 1.0f || fancy)) {
-        if (ssaa > 1.0f) ssaa = std::max(1.0f, ssaa - 0.5f);
-        else fancy = false;  // last: the reflections, light shafts and ambient occlusion
+    if (slowTime > 3 && (ssaa > 0.76f || fancy)) {
+        if (ssaa > 0.76f) ssaa = nextQuality(ssaa, -1);
+        else fancy = false;  // last: the reflections, light shafts, ambient occlusion and moving lights
         slowTime = 0;
         fastTime = 0;
     }
@@ -700,9 +709,9 @@ void Gfx::adaptQuality(float dt) {
     // should not leave the picture soft for the rest of the game).
     if (dt < 1.0f / 70) fastTime += dt;
     else fastTime = 0;
-    if (fastTime > 8 && (ssaa < 2.0f || !fancy)) {
+    if (fastTime > 8 && (ssaa < kMaxQuality - 0.01f || !fancy)) {
         if (!fancy) fancy = true;
-        else ssaa = std::min(2.0f, ssaa + 0.5f);
+        else ssaa = nextQuality(ssaa, 1);
         fastTime = 0;
     }
 }

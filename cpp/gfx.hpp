@@ -93,7 +93,16 @@ struct Gfx {
 
     // supersampling: the 3D scene is drawn at up to 2x the window size, in HDR
     RenderTexture2D target{};
+    // The quality level: 0.75 Low, 1 Standard, 1.5 High, 2 Ultra. Without TAA it is
+    // how many times the window's width the scene is drawn; with TAA, see renderScale().
+#if defined(__EMSCRIPTEN__)
+    float ssaa = 1.0f;
+    static constexpr float kMaxQuality = 1.0f;  // the browser demo: up to Standard
+#else
     float ssaa = 2.0f;
+    static constexpr float kMaxQuality = 2.0f;
+#endif
+    static float nextQuality(float q, int dir);  // one level up (dir > 0) or down, within Low..kMaxQuality
     float exposure = 1.0f;
     bool postFx = true;   // bloom + filmic tone mapping (off = plain clamp)
     bool shadows = true;  // sun shadows on the Martian surface

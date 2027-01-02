@@ -2032,7 +2032,7 @@ void fpsCorner() {
 // "Label: value" for menus.
 std::string opt(const char* label, const std::string& value) { return std::string(tr(label)) + ": " + value; }
 std::string onOff(bool on) { return tr(on ? "on" : "off"); }
-std::string qualityName() { return tr(gfx.ssaa >= 2 ? "Ultra" : gfx.ssaa >= 1.5f ? "High" : "Standard"); }
+std::string qualityName() { return tr(gfx.ssaa >= 2 ? "Ultra" : gfx.ssaa >= 1.5f ? "High" : gfx.ssaa >= 1 ? "Standard" : "Low"); }
 
 // Every language, each written in itself, so anyone can find their own.
 void languageMenu() {
@@ -2086,7 +2086,7 @@ bool pauseMenu(bool space, const std::function<void()>& players = nullptr) {
                 else settings.camMode = (settings.camMode + 1) % CAM_COUNT;
                 break;
             case GRAPHICS:
-                gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f;
+                gfx.ssaa = gfx.ssaa >= Gfx::kMaxQuality - 0.01f ? 0.75f : Gfx::nextQuality(gfx.ssaa, 1);
                 gfx.fancy = true;
                 settings.autoQuality = false;
                 break;
@@ -9653,7 +9653,7 @@ void settingsMenu() {
         switch (c) {
             case BACK: return;
             case LANG: languageMenu(); break;
-            case GRAPHICS: gfx.ssaa = gfx.ssaa >= 2 ? 1.0f : gfx.ssaa >= 1.5f ? 2.0f : 1.5f; gfx.fancy = true; settings.autoQuality = false; break;
+            case GRAPHICS: gfx.ssaa = gfx.ssaa >= Gfx::kMaxQuality - 0.01f ? 0.75f : Gfx::nextQuality(gfx.ssaa, 1); gfx.fancy = true; settings.autoQuality = false; break;
             case AUTOQ: settings.autoQuality = !settings.autoQuality; break;
             case CAMFOOT: settings.camMode = (settings.camMode + 1) % CAM_COUNT; break;
             case CAMSPACE: settings.spaceCam = (settings.spaceCam + 1) % SCAM_COUNT; break;
@@ -10123,6 +10123,7 @@ int runGame(const std::string& ownerAccount) {
             std::string dailyFor;
             if (std::getenv("MARTIAN_SEAS_NOFX")) gfx.fancy = false;  // for comparing screenshots
             if (std::getenv("MARTIAN_SEAS_FIXED_QUALITY")) settings.autoQuality = false, gfx.ssaa = 1.0f;
+            if (const char* q = std::getenv("MARTIAN_SEAS_QUALITY")) settings.autoQuality = false, gfx.ssaa = std::clamp(float(std::atof(q)), 0.75f, 2.0f);
             if (const char* e = std::getenv("MARTIAN_SEAS_TAA"); e && *e == '0') gfx.taa = false;
             if (const char* e = std::getenv("MARTIAN_SEAS_MOTIONBLUR"); e && *e == '0') gfx.motionBlur = false;
             if (const char* c = std::getenv("MARTIAN_SEAS_CAM")) settings.camMode = std::clamp(std::atoi(c), 0, CAM_COUNT - 1);

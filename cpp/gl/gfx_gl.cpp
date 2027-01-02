@@ -1267,7 +1267,8 @@ void Gfx::unload() {
 // ---------------------------------------------------------------------------
 void Gfx::ensureTarget() {
     int sw = std::max(1, GetScreenWidth()), sh = std::max(1, GetScreenHeight());
-    float scale = taaActive() ? (ssaa >= 2 ? 1.5f : 1.0f) : ssaa;  // TAA smooths the edges: far fewer pixels needed
+    // TAA smooths the edges, so far fewer pixels are needed: Low 0.75, Standard 1, High 1.25, Ultra 1.5
+    float scale = taaActive() ? (ssaa >= 2 ? 1.5f : ssaa >= 1.5f ? 1.25f : ssaa >= 1 ? 1.0f : 0.75f) : ssaa;
     int w = std::max(1, int(sw * scale)), h = std::max(1, int(sh * scale));
     // Never above 4K-class sizes, so huge windows stay fast.
     float cap = std::min(1.0f, 4096.0f / std::max(w, h));
@@ -1481,7 +1482,9 @@ void Gfx::present() {
         EndTextureMode();
         taaIdx_ = next;
         scene = taaHist[next].texture;
-        if (motionBlur && !taaFresh_) {
+        bool still = true;  // the view didn't move: no blur pass at all
+        for (int i = 0; i < 16 && still; ++i) still = std::fabs(MatrixToFloat(taaCurVP_)[i] - MatrixToFloat(taaPrevVP_)[i]) < 1e-5f;
+        if (motionBlur && !taaFresh_ && !still) {
             static int B[7] = {-2};
             if (B[0] == -2) {
                 const char* n[7] = {"depthTex", "nearTex", "invVP", "prevVP", "texel", "gunOn", "shutter"};
