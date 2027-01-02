@@ -252,6 +252,7 @@ float drawLogo(float x, float y, float s, float t, bool centred, bool tagline = 
 // While a surface match's pause menu is open: draws the match (its 3D, no HUD)
 // for the menus to sit on, blurred; set by drawSurfaceFrame.
 std::function<void(float dt)> gGameBack;
+std::function<void()> gOverlay;  // drawn over a surface frame, under the FPS corner (the tutorial's card)
 bool gGameBackOn = false;
 double gGameBackT0 = 0;
 
@@ -2560,6 +2561,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     static bool photo = std::getenv("MARTIAN_SEAS_NOHUD") != nullptr;  // photo mode: F2 hides the HUD
     if (!gSocial.typing && IsKeyPressed(KEY_F2)) photo = !photo;
     if (photo) {
+        if (gOverlay) gOverlay();
         if (gModified) modifiedTag();
         EndDrawing();
         return;
@@ -2586,6 +2588,7 @@ void drawSurfaceFrame(SurfaceView& sv, Hud& hud, const World& w, int myId, const
     hud.camToastDraw(dt);
     if (!gSocial.typing && IsKeyPressed(KEY_M)) hud.bigMap = !hud.bigMap;
     hud.fullMap(w, sv, viewId, yaw);
+    if (gOverlay) gOverlay();
     fpsCorner();
     if (me.hurt > 0) rect(0, 0, RW(), 1080, {200, 0, 0, (unsigned char)(me.hurt * 200)});
     if (gModified) modifiedTag();
@@ -2738,8 +2741,140 @@ bool pickWhere(Where& out, const Profile& prof) {
 }
 
 Rules gNextRules;  // the next battle's custom mode (the Mode maker), used once
+// ---------------------------------------------------------------------------
+// The tutorial: a practice match with just you (no bots), and a card that
+// walks you through the controls one at a time. Each step ticks off when you
+// do it (or after half a minute, for controls your device doesn't have).
+// ---------------------------------------------------------------------------
+bool gTutorialNext = false;   // the next runLocal is the tutorial
+bool gAfterTutorial = false;  // it ended with "Play Free For All"
+std::string tutorialFile() { return dataDir() + "/tutorial-seen.txt"; }
+bool tutorialSeen() { return std::ifstream(tutorialFile()).good(); }
+void markTutorialSeen() {
+    makeDirs(dataDir());
+    std::ofstream(tutorialFile()) << "seen\n";
+}
+
+struct Tutorial {
+    enum Step { LOOK, WALK, JUMP, JETPACK, SHOOT, PISTOL, MELEE, GRENADE, CAMERA, MAP, DONE };
+    int step = LOOK;
+    float progress = 0;   // towards finishing this step
+    float stepT = 0;      // seconds on this step
+    float tick = -1;      // the tick after a step: counts up to 0.9 s, then the next step
+    float doneT = -1;     // seconds since the last step
+    float lastYaw = 0, lastPitch = 0, lastX = 0, lastY = 0, lastFlash = 0;
+    int startCam = 0;
+    bool started = false;
+    static constexpr int kSteps = DONE;
+
+    void begin(const Look& look, const Player& me) {
+        lastYaw = look.yaw, lastPitch = look.pitch, lastX = me.x, lastY = me.y, lastFlash = me.flash;
+        startCam = settings.camMode;
+        started = true;
+    }
+    void next() {
+        tick = 0;
+    }
+    void update(const World& w, const Input& in, const Look& look, bool bigMap, float dt) {
+        const Player& me = w.players[0];
+        if (!started) begin(look, me);
+        float dYaw = std::fabs(wrapAngle(look.yaw - lastYaw)) + std::fabs(look.pitch - lastPitch);
+        float moved = std::hypot(me.x - lastX, me.y - lastY);
+        bool shot = me.flash > lastFlash + 0.01f;
+        lastYaw = look.yaw, lastPitch = look.pitch, lastX = me.x, lastY = me.y, lastFlash = me.flash;
+        if (doneT >= 0) { doneT += dt; return; }
+        if (tick >= 0) {
+            tick += dt;
+            if (tick > 0.9f) {
+                tick = -1, progress = 0, stepT = 0;
+                ++step;
+                startCam = settings.camMode;
+                if (step == DONE) doneT = 0;
+            }
+            return;
+        }
+        stepT += dt;
+        if (!me.alive) return;
+        switch (step) {
+            case LOOK: progress += dYaw / 2.2f; break;
+            case WALK: if (moved < 2) progress += moved / 6; break;
+            case JUMP: if (in.up && me.z > w.groundAt(me.x, me.y) + 0.35f) progress = 1; break;
+            case JETPACK: if (me.thrusting) progress += dt / 0.8f; break;
+            case SHOOT: if (shot) progress += 0.34f; break;
+            case PISTOL: if (in.swap) progress = 1; break;
+            case MELEE: if (in.melee) progress = 1; break;
+            case GRENADE: if (in.grenade) progress = 1; break;
+            case CAMERA: if (settings.camMode != startCam) progress = 1; break;
+            case MAP: if (bigMap) progress = 1; break;
+        }
+        if (progress >= 1 || stepT > 30) progress = 1, next();
+    }
+    bool finished() const { return doneT > 3.5f; }
+
+    // The card, near the top of the screen.
+    void draw() const {
+        struct Text { const char* title; const char* what; std::string key; };
+        static const Text kSteps_[] = {
+            {"Look around", "Move the mouse to look around.", ""},
+            {"Walk", "Walk with {0}.", "W A S D"},
+            {"Jump", "Press {0} to jump.", "Space"},
+            {"Jetpack", "Jump, then hold {0} in the air to fly.", "Space"},
+            {"Shoot", "Click to shoot. Hold the button to keep firing.", ""},
+            {"Pistol", "Press {0} to swap to your pistol and back.", "Q"},
+            {"Melee", "Right-click or press {0} to hit up close.", "X"},
+            {"Grenade", "Press {0} to throw a grenade.", "Z"},
+            {"Camera", "Press {0} to change the camera.", "V"},
+            {"Map", "Press {0} for the big map, and again to close it.", "M"},
+            {"All done!", "Press {0} any time for the menu. Good luck out there.", "Esc"},
+        };
+        const Text& T = kSteps_[std::clamp(step, 0, int(DONE))];
+        float a = doneT >= 0 ? 1 - std::clamp((doneT - 2.8f) / 0.7f, 0.0f, 1.0f) : 1.0f;
+        float in = ui::ease(step == LOOK ? stepT / 0.4f : 1.0f);
+        a *= in;
+        if (a <= 0.01f) return;
+        const float W = 860, H = 164, X = RW() / 2 - W / 2, Y = 150 - (1 - in) * 20;
+        ui::panel(X, Y, W, H, a);
+        std::string head = step < DONE ? trf("TUTORIAL  {0} / {1}", {std::to_string(step + 1), std::to_string(kSteps)}) : std::string(tr("TUTORIAL"));
+        gfx.text(head, X + 34, Y + 22, 19, fade(kGold, a), true);
+        bool ticked = tick >= 0 || step == DONE;
+        Color titleC = ticked ? Color{120, 230, 140, 255} : kText;
+        gfx.text(tr(T.title), X + 34, Y + 50, 40, fade(titleC, a), true);
+        if (ticked) {  // a tick beside the title
+            float tx = X + 44 + gfx.textWidth(tr(T.title), 40, true), ty = Y + 70;
+            float s = ui::ease((tick >= 0 ? tick : 1.0f) / 0.25f);
+            DrawLineEx({(tx) * K(), (ty) * K()}, {(tx + 10 * s) * K(), (ty + 10 * s) * K()}, 5 * K(), fade({120, 230, 140, 255}, a));
+            if (s > 0.5f) DrawLineEx({(tx + 10) * K(), (ty + 10) * K()}, {(tx + 10 + 20 * (s - 0.5f) * 2) * K(), (ty + 10 - 22 * (s - 0.5f) * 2) * K()}, 5 * K(),
+                                     fade({120, 230, 140, 255}, a));
+        }
+        // the instruction, with its key as a keycap
+        std::string what = tr(T.what);
+        size_t at = what.find("{0}");
+        float x = X + 36, y = Y + 104;
+        if (at == std::string::npos || T.key.empty()) {
+            gfx.text(what, x, y + 3, 24, fade(kDim, a));
+        } else {
+            std::string before = what.substr(0, at), after = what.substr(at + 3);
+            gfx.text(before, x, y + 3, 24, fade(kDim, a));
+            x += gfx.textWidth(before, 24) + 4;
+            x += ui::keycap(T.key, x, y + 2, a) + 4;
+            gfx.text(after, x, y + 3, 24, fade(kDim, a));
+        }
+        // how far along this step, and the whole tutorial
+        if (step < DONE) {
+            float p = tick >= 0 ? 1.0f : std::clamp(progress, 0.0f, 1.0f);
+            rect(X + 24, Y + H - 8, (W - 48), 3, fade({255, 255, 255, 30}, a));
+            rect(X + 24, Y + H - 8, (W - 48) * (step + p) / kSteps, 3, fade(kGold, a));
+        }
+    }
+};
+
 Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, Where where = randomWhere()) {
     if (gModified && (port >= 0 || mode == Mode::Explore)) return Next::Menu;  // a modified copy: bot matches only
+    const bool tutorial = gTutorialNext && port < 0 && mode == Mode::FFA;
+    gTutorialNext = false;
+    Tutorial tut;
+    struct ClearOverlay { ~ClearOverlay() { gOverlay = nullptr; } } clearOverlay;
+    if (tutorial) gOverlay = [&tut] { tut.draw(); };
     gWheel.prof = &prof;
     loadingFrame(mode != Mode::Explore ? tr("Building the arena...") : where.globe.mars() ? tr("Landing on Mars...")
                                                                                   : trf("Landing on {0}...", {where.globe.name}));
@@ -2761,6 +2896,11 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
     }
     gNextRules = Rules{};
     w.setupPlayers(prof.name, (prof.isOwner() || prof.testMode()) && mode != Mode::Explore);
+    if (tutorial) {  // just you: nobody to knock you out while you learn
+        w.players.resize(1);
+        w.feed.clear();
+        w.addFeed(tr("Tutorial: just you on Mars. Take your time."), 8);
+    }
     if (!prof.guest) {  // the suit you bought, and the gun you start with
         std::string err;
         if (!prof.walletReady()) prof.loadWallet(err);
@@ -3067,6 +3207,10 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
             for (int id : w.cheaters)  // anti-cheat caught an aimbot (never the host: their game decides)
                 if (Remote* r = remoteFor(id)) cheatKick(*r, "aimbot: snapped dead onto targets again and again");
             w.cheaters.clear();
+            if (tutorial) {
+                tut.update(w, inputs[0], look, hud.bigMap, dt);
+                w.timeLeft = std::max(w.timeLeft, 120.0f);  // no clock running out on you
+            }
             static const bool testKO = std::getenv("MARTIAN_SEAS_KO") != nullptr;  // for screenshots: go down every few seconds
             static float koT = 0;
             if (testKO && w.players[0].alive && (koT += dt) > 1.5f) { koT = 0; w.knockOut(0); }
@@ -3139,6 +3283,18 @@ Next runLocal(Mode mode, Profile& prof, int port, const std::string& greeting, W
 
         serve(dt, true);
         drawSurfaceFrame(sv, hud, w, 0, look, time, dt, netInfo, nearLander);
+        if (tutorial && tut.finished()) {
+            markTutorialSeen();
+            gOverlay = nullptr;
+            EnableCursor();
+            captured = false;
+            gGameBackOn = gGameBack != nullptr;  // the practice ground stays in view, blurred
+            gGameBackT0 = GetTime();
+            int c = Menu::choose(tr("Tutorial complete"), {tr("Play Free For All"), tr("Back to the menu")});
+            gGameBackOn = false;
+            gAfterTutorial = c == 0;
+            break;
+        }
     }
     EnableCursor();
     if (lfd >= 0) gSocial.end();
@@ -9520,7 +9676,7 @@ void settingsMenu() {
 // ---------------------------------------------------------------------------
 // Start screen: the logo and every option on one screen
 // ---------------------------------------------------------------------------
-enum class Start { FFA, TDM, LMS, GunGame, Hill, Survival, Custom, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit };
+enum class Start { FFA, TDM, LMS, GunGame, Hill, Survival, Custom, Host, Join, Mars, Space, Shop, Account, Settings, Language, Quit, Tutorial };
 
 struct StartTile {
     std::string title, sub;
@@ -9747,6 +9903,7 @@ Start startScreen(const Profile& prof, int& sel) {
         {"",
          {{tr(prof.guest ? "Log in" : "Account"), prof.guest ? std::string(tr("guest now: log in to save stats")) : trf(prof.onlineAcct ? "signed in online as {0}" : "signed in as {0}", {prof.isOwner() ? std::string(tr("Boss")) : prof.name}),
            Start::Account, {100, 225, 120, 255}},
+          {tr("Tutorial"), tr("learn the controls in two minutes"), Start::Tutorial, {120, 230, 140, 255}},
           {tr("Settings"), tr("graphics, cameras, mouse"), Start::Settings, {170, 165, 175, 255}},
           {tr("Language"), langName(gLang), Start::Language, {240, 200, 90, 255}},
           {tr("Quit"), tr("back to Earth"), Start::Quit, {255, 95, 75, 255}}}},
@@ -9976,6 +10133,7 @@ int runGame(const std::string& ownerAccount) {
                           : a == "ocean" ? STYLE_OCEAN : GLOBE_MARS - 1;
                 if (a == "space") next = runSpace(prof, true);
                 else if (a == "ffa") next = runLocal(Mode::FFA, prof, -1, "", wh);
+                else if (a == "tutorial") { gTutorialNext = true; next = runLocal(Mode::FFA, prof, -1, "", wh); }
                 else if (a == "host") next = runLocal(Mode::FFA, prof, kDefaultPort, "", wh);  // hosting a match
                 else if (a == "join") {  // MARTIAN_SEAS_JOIN=host:port joins it; without it, the Join menu
                     std::string h = "127.0.0.1", ps = std::to_string(kDefaultPort);
@@ -10017,6 +10175,18 @@ int runGame(const std::string& ownerAccount) {
                     dailyFor = prof.who();
                     sendQueuedCrashReports(prof);
                     dailyReward(prof);
+                }
+                static bool offered = false;  // new here: offer the tutorial, once
+                if (!offered && !tutorialSeen() && !std::getenv("MARTIAN_SEAS_START")) {
+                    offered = true;
+                    markTutorialSeen();
+                    if (Menu::choose(tr("New to Martian Seas?"), {tr("Take the tutorial (2 minutes)"), tr("Skip it")}) == 0) {
+                        gTrip = Trip{};
+                        gTutorialNext = true;
+                        next = runLocal(Mode::FFA, prof, -1, "");
+                        if (gAfterTutorial && next == Next::Menu && !gQuit) { gAfterTutorial = false; next = runLocal(Mode::FFA, prof, -1, ""); }
+                        continue;
+                    }
                 }
                 Start act = startScreen(prof, sel);
                 if (gQuit) break;
@@ -10077,6 +10247,13 @@ int runGame(const std::string& ownerAccount) {
                     case Start::Settings: settingsMenu(); break;
                     case Start::Language: languageMenu(); break;
                     case Start::Quit: gQuit = true; break;
+                    case Start::Tutorial:
+                        gTrip = Trip{};
+                        gTutorialNext = true;
+                        next = runLocal(Mode::FFA, prof, -1, "");
+                        if (gAfterTutorial && next == Next::Menu && !gQuit) { gAfterTutorial = false; next = runLocal(Mode::FFA, prof, -1, ""); }
+                        gAfterTutorial = false;
+                        break;
                 }
             }
         }
