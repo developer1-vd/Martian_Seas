@@ -3,7 +3,10 @@
 Players need the same version to play together: a game from another version
 says so when you try to join.
 
-## Unreleased
+## v1.4.0
+
+The graphics overhaul: a new sky, materials, terrain, water, weather, moving
+lights, smoother edges and better characters, plus a tutorial for new players.
 
 - **Tutorial.** New players get a practice match on Mars with just them (no
   bots) and a card that walks through the controls one at a time: looking,
